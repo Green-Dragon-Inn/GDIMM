@@ -1,0 +1,356 @@
+using System.Buffers.Binary;
+using System.Text;
+
+namespace Gdimm.Core;
+
+public static class BytePatcher
+{
+    public sealed record Compiled(byte[] Pattern, bool[] PatternWild, byte[] Replace, bool[] ReplaceKeep);
+
+    static (byte[] Bytes, bool[] Wild) ParsePattern(string text)
+    {
+        var tokens = text.Split([' ', '\t', ','], StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length == 1 && tokens[0].Length > 2)
+        {
+            // "0f84??00" without spaces
+            var joined = tokens[0];
+            if (joined.Length % 2 != 0) throw new GdimmException($"'{text}' has an odd number of digits");
+            tokens = Enumerable.Range(0, joined.Length / 2).Select(i => joined.Substring(i * 2, 2)).ToArray();
+        }
+        var bytes = new byte[tokens.Length];
+        var wild = new bool[tokens.Length];
+        for (var i = 0; i < tokens.Length; i++)
+        {
+            if (tokens[i] is "??" or "?") wild[i] = true;
+            else if (tokens[i].Length == 2 && Uri.IsHexDigit(tokens[i][0]) && Uri.IsHexDigit(tokens[i][1])) bytes[i] = Convert.ToByte(tokens[i], 16);
+            else throw new GdimmException($"'{text}': '{tokens[i]}' is neither a hex byte nor ??");
+        }
+        return (bytes, wild);
+    }
+
+    public static Compiled Compile(FindPatch patch)
+    {
+        var (pattern, wild) = ParsePattern(patch.Pattern);
+        var (replace, keep) = ParsePattern(patch.Replace);
+        if (pattern.Length == 0) throw new GdimmException("the pattern is empty");
+        if (pattern.Length != replace.Length) throw new GdimmException("pattern and replace must have the same number of bytes");
+        if (wild.Count(w => !w) < 4) throw new GdimmException("the pattern needs at least 4 fixed bytes, or it would match almost anywhere");
+        if (patch.Occurrences < 1) throw new GdimmException("occurrences must be 1 or more");
+        return new Compiled(pattern, wild, replace, keep);
+    }
+
+    static List<int> FindAll(byte[] data, byte[] pattern, bool[] wild)
+    {
+        var found = new List<int>();
+        var anchor = Array.FindIndex(wild, w => !w);
+        var first = pattern[anchor];
+        var span = data.AsSpan();
+        var from = anchor;
+        while (from <= data.Length - (pattern.Length - anchor))
+        {
+            var hit = span[from..].IndexOf(first);
+            if (hit < 0) break;
+            var start = from + hit - anchor;
+            var ok = start + pattern.Length <= data.Length;
+            for (var i = 0; ok && i < pattern.Length; i++)
+                if (!wild[i] && data[start + i] != pattern[i]) ok = false;
+            if (ok) found.Add(start);
+            from += hit + 1;
+        }
+        return found;
+    }
+
+    /// <summary>Changes data in place. Bytes that already have their new value are left alone, so two mods may bring the same patch.</summary>
+    public static void Apply(byte[] data, PatchOp op, string fileShown)
+    {
+        foreach (var patch in op.Bytes)
+        {
+            var what = patch.Name is null ? $"the patch at {patch.Offset}" : $"the patch '{patch.Name}'";
+            if (patch.Offset + patch.Old.Length > data.Length)
+                throw new GdimmException($"{fileShown} is too short for {what}: this isn't the version of the game the mod was made for");
+            var there = data.AsSpan((int)patch.Offset, patch.Old.Length);
+            if (there.SequenceEqual(patch.New)) continue;
+            if (!there.SequenceEqual(patch.Old))
+                throw new GdimmException($"{fileShown}: {what} expects {Hex.Of(patch.Old)} but the file has {Hex.Of(there)}: this isn't the version of the game the mod was made for, or another mod changed the same bytes");
+            patch.New.CopyTo(there);
+        }
+        foreach (var patch in op.Find)
+        {
+            var what = patch.Name is null ? $"the pattern {patch.Pattern}" : $"the patch '{patch.Name}'";
+            var compiled = Compile(patch);
+            var hits = FindAll(data, compiled.Pattern, compiled.PatternWild);
+            if (hits.Count == 0)
+            {
+                // already patched? look for the replacement, with the kept bytes as wildcards
+                var done = FindAll(data, compiled.Replace, compiled.ReplaceKeep);
+                if (done.Count == patch.Occurrences) continue;
+                throw new GdimmException($"{fileShown}: {what} was not found: this isn't a version of the game the mod supports");
+            }
+            if (hits.Count != patch.Occurrences)
+                throw new GdimmException($"{fileShown}: {what} was found {hits.Count} times, the mod expects {patch.Occurrences}");
+            foreach (var hit in hits)
+                for (var i = 0; i < compiled.Replace.Length; i++)
+                    if (!compiled.ReplaceKeep[i]) data[hit + i] = compiled.Replace[i];
+        }
+    }
+}
+
+/// <summary>
+/// A binary difference between two versions of a file. A mod that changes the game's exe ships this instead of the exe:
+/// it is small, it holds none of the game's own code, and it only applies to exactly the file it was made from.
+/// </summary>
+public static class Delta
+{
+    static readonly byte[] Magic = "GDELTA1\n"u8.ToArray();
+    const int Block = 32;
+    const int MinMatch = 24;
+
+    public sealed record Header(long SourceSize, string SourceSha256, long TargetSize, string TargetSha256);
+
+    public static byte[] Create(byte[] source, byte[] target)
+    {
+        using var output = new MemoryStream();
+        output.Write(Magic);
+        Span<byte> number = stackalloc byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(number, source.Length);
+        output.Write(number);
+        output.Write(System.Security.Cryptography.SHA256.HashData(source));
+        BinaryPrimitives.WriteInt64LittleEndian(number, target.Length);
+        output.Write(number);
+        output.Write(System.Security.Cryptography.SHA256.HashData(target));
+
+        // where each block of the source starts, by its hash
+        var index = new Dictionary<uint, List<int>>();
+        for (var at = 0; at + Block <= source.Length; at += Block)
+        {
+            var h = HashOf(source, at);
+            if (!index.TryGetValue(h, out var list)) index[h] = list = [];
+            if (list.Count < 8) list.Add(at);
+        }
+
+        uint power = 1;
+        for (var i = 1; i < Block; i++) power *= 31;
+
+        var position = 0;
+        var literalStart = 0;
+        uint rolling = 0;
+        var rollingAt = -1;
+        while (position < target.Length)
+        {
+            var bestOffset = -1;
+            var bestLength = 0;
+            if (position < source.Length)
+            {
+                // most changed files keep most bytes where they were
+                var same = source.AsSpan(position).CommonPrefixLength(target.AsSpan(position));
+                if (same >= MinMatch) { bestOffset = position; bestLength = same; }
+            }
+            if (bestLength < Block && position + Block <= target.Length)
+            {
+                if (rollingAt == position - 1 && rollingAt >= 0)
+                    rolling = (rolling - (uint)target[position - 1] * power) * 31u + (uint)target[position + Block - 1];
+                else
+                    rolling = HashOf(target, position);
+                rollingAt = position;
+                if (index.TryGetValue(rolling, out var candidates))
+                {
+                    foreach (var candidate in candidates)
+                    {
+                        var length = source.AsSpan(candidate).CommonPrefixLength(target.AsSpan(position));
+                        if (length > bestLength) { bestOffset = candidate; bestLength = length; }
+                    }
+                }
+            }
+            if (bestLength >= MinMatch)
+            {
+                // the match may reach back into bytes that were about to be stored as they are
+                while (bestOffset > 0 && position > literalStart && source[bestOffset - 1] == target[position - 1])
+                {
+                    bestOffset--; position--; bestLength++;
+                }
+                Literal(output, target, literalStart, position - literalStart);
+                output.WriteByte(1);
+                Varint(output, bestOffset);
+                Varint(output, bestLength);
+                position += bestLength;
+                literalStart = position;
+                rollingAt = -1;
+            }
+            else position++;
+        }
+        Literal(output, target, literalStart, target.Length - literalStart);
+        output.WriteByte(0);
+        return output.ToArray();
+    }
+
+    public static Header ReadHeader(ReadOnlySpan<byte> delta)
+    {
+        if (delta.Length < Magic.Length + 80 || !delta[..Magic.Length].SequenceEqual(Magic))
+            throw new GdimmException("not a GDIMM delta file (make one with: gdimm delta ORIGINAL MODIFIED -o FILE)");
+        var p = Magic.Length;
+        var sourceSize = BinaryPrimitives.ReadInt64LittleEndian(delta[p..]);
+        var sourceHash = Hex.Of(delta.Slice(p + 8, 32));
+        var targetSize = BinaryPrimitives.ReadInt64LittleEndian(delta[(p + 40)..]);
+        var targetHash = Hex.Of(delta.Slice(p + 48, 32));
+        if (sourceSize < 0 || targetSize is < 0 or > int.MaxValue) throw new GdimmException("the delta file is damaged");
+        return new Header(sourceSize, sourceHash, targetSize, targetHash);
+    }
+
+    public static byte[] Apply(byte[] source, byte[] delta)
+    {
+        var header = ReadHeader(delta);
+        if (source.Length != header.SourceSize || Hashing.Sha256(source) != header.SourceSha256)
+            throw new GdimmException("the file is not the one this change was made from");
+        var target = new byte[header.TargetSize];
+        var written = 0;
+        var p = Magic.Length + 80;
+        while (true)
+        {
+            if (p >= delta.Length) throw new GdimmException("the delta file is damaged (it ends too early)");
+            var tag = delta[p++];
+            if (tag == 0) break;
+            if (tag == 1)
+            {
+                var offset = ReadVarint(delta, ref p);
+                var length = ReadVarint(delta, ref p);
+                if (offset + length > source.Length || written + length > target.Length) throw new GdimmException("the delta file is damaged");
+                Buffer.BlockCopy(source, (int)offset, target, written, (int)length);
+                written += (int)length;
+            }
+            else if (tag == 2)
+            {
+                var length = ReadVarint(delta, ref p);
+                if (p + length > delta.Length || written + length > target.Length) throw new GdimmException("the delta file is damaged");
+                Buffer.BlockCopy(delta, p, target, written, (int)length);
+                p += (int)length;
+                written += (int)length;
+            }
+            else throw new GdimmException("the delta file is damaged");
+        }
+        if (written != target.Length || Hashing.Sha256(target) != header.TargetSha256)
+            throw new GdimmException("the delta file is damaged (the result is not the file it should make)");
+        return target;
+    }
+
+    static uint HashOf(byte[] data, int at)
+    {
+        uint h = 0;
+        for (var i = 0; i < Block; i++) h = h * 31u + (uint)data[at + i];
+        return h;
+    }
+
+    static void Literal(Stream output, byte[] data, int start, int length)
+    {
+        if (length <= 0) return;
+        output.WriteByte(2);
+        Varint(output, length);
+        output.Write(data, start, length);
+    }
+
+    static void Varint(Stream output, long value)
+    {
+        var v = (ulong)value;
+        while (v >= 0x80)
+        {
+            output.WriteByte((byte)(v | 0x80));
+            v >>= 7;
+        }
+        output.WriteByte((byte)v);
+    }
+
+    static long ReadVarint(byte[] data, ref int p)
+    {
+        ulong value = 0;
+        for (var shift = 0; shift < 63; shift += 7)
+        {
+            if (p >= data.Length) throw new GdimmException("the delta file is damaged");
+            var b = data[p++];
+            value |= (ulong)(b & 0x7f) << shift;
+            if ((b & 0x80) == 0) return (long)value;
+        }
+        throw new GdimmException("the delta file is damaged");
+    }
+}
+
+/// <summary>Sets values in an .ini/.cfg file and leaves every other line, comment and the line endings as they were.</summary>
+public static class IniEditor
+{
+    public static byte[] Apply(byte[] original, IEnumerable<(string Section, string Key, string Value)> changes)
+    {
+        Encoding encoding = Encoding.Latin1;      // keeps every byte of a file that has no byte-order mark
+        var skip = 0;
+        if (original.Length >= 3 && original[0] == 0xEF && original[1] == 0xBB && original[2] == 0xBF) { encoding = new UTF8Encoding(true); skip = 3; }
+        else if (original.Length >= 2 && original[0] == 0xFF && original[1] == 0xFE) { encoding = new UnicodeEncoding(false, true); skip = 2; }
+        else if (IsUtf8(original)) encoding = new UTF8Encoding(false);
+
+        var text = encoding.GetString(original, skip, original.Length - skip);
+        var newline = text.Contains("\r\n") ? "\r\n" : "\n";
+        var lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        var endsWithNewline = text.EndsWith('\n');
+        if (endsWithNewline || text.Length == 0) lines.RemoveAt(lines.Count - 1);
+
+        foreach (var (section, key, value) in changes)
+        {
+            // the lines of the section: [start, end)
+            var start = 0;
+            var found = section.Length == 0;
+            if (!found)
+            {
+                for (var i = 0; i < lines.Count; i++)
+                {
+                    var t = lines[i].Trim();
+                    if (t.StartsWith('[') && t.EndsWith(']') && t[1..^1].Trim().Equals(section, StringComparison.OrdinalIgnoreCase))
+                    {
+                        start = i + 1;
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (!found)
+            {
+                if (lines.Count > 0 && lines[^1].Trim().Length > 0) lines.Add("");
+                lines.Add("[" + section + "]");
+                lines.Add(key + "=" + value);
+                continue;
+            }
+            var end = start;
+            while (end < lines.Count && !lines[end].TrimStart().StartsWith('[')) end++;
+
+            var set = false;
+            for (var i = start; i < end && !set; i++)
+            {
+                var line = lines[i];
+                var trimmed = line.TrimStart();
+                if (trimmed.StartsWith(';') || trimmed.StartsWith('#') || trimmed.StartsWith("//")) continue;
+                var eq = line.IndexOf('=');
+                if (eq < 0 || !line[..eq].Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) continue;
+                var afterEq = line[(eq + 1)..];
+                var padding = afterEq.Length - afterEq.TrimStart().Length;
+                lines[i] = line[..(eq + 1)] + afterEq[..padding] + value;
+                set = true;
+            }
+            if (set) continue;
+            var insertAt = end;
+            while (insertAt > start && lines[insertAt - 1].Trim().Length == 0) insertAt--;
+            lines.Insert(insertAt, key + "=" + value);
+        }
+
+        var result = string.Join(newline, lines) + (endsWithNewline || original.Length == 0 ? newline : "");
+        return [.. encoding.GetPreamble(), .. encoding.GetBytes(result)];
+    }
+
+    static bool IsUtf8(byte[] data)
+    {
+        if (data.All(b => b < 0x80)) return false;      // plain ASCII: Latin-1 does the same and can't fail
+        try
+        {
+            new UTF8Encoding(false, throwOnInvalidBytes: true).GetCharCount(data);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+}

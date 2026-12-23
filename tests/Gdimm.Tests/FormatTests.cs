@@ -1,0 +1,248 @@
+using System.IO.Compression;
+using System.Text;
+using Gdimm.Core;
+using Xunit;
+
+namespace Gdimm.Tests;
+
+public class FormatTests
+{
+    static string Manifest(string install = """[ { "op": "copy", "from": "files", "to": "{game}" } ]""", string version = "1.0.0", string extra = "") => $$"""
+        { "format": "gdimm-1", "id": "a.mod", "name": "A", "version": "{{version}}", "game": {{Sandbox.GameJson}}, {{extra}} "install": {{install}} }
+        """;
+
+    [Theory]
+    [InlineData("1.10", "1.9", 1)]
+    [InlineData("1.2", "1.2.0", 0)]
+    [InlineData("2.0.0-beta1", "2.0.0", -1)]
+    [InlineData("1.5.1-dev.ab12cd34", "1.5.0", 1)]
+    [InlineData("1.0.0.1", "1.0.0", 1)]
+    public void Versions_compare_number_by_number(string a, string b, int expected) =>
+        Assert.Equal(expected, Math.Sign(ModVersion.Parse(a).CompareTo(ModVersion.Parse(b))));
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("v1.0")]
+    [InlineData("1.0 final")]
+    [InlineData("latest")]
+    [InlineData("1..0")]
+    [InlineData("1.2.3.4.5")]
+    public void A_version_that_cant_be_compared_is_refused(string version) =>
+        Assert.Throws<GdimmException>(() => Core.Manifest.Parse(Manifest(version: version), "mod.json"));
+
+    [Fact]
+    public void Version_ranges()
+    {
+        Assert.True(VersionRange.Parse(">=1.2 <2").Allows(ModVersion.Parse("1.10.3")));
+        Assert.False(VersionRange.Parse(">=1.2 <2").Allows(ModVersion.Parse("2.0")));
+        Assert.True(VersionRange.Parse("1.5.0").Allows(ModVersion.Parse("1.5")));
+        Assert.Equal("1.3.0", ModVersion.Parse("1.2.7").Bump("minor").ToString());
+    }
+
+    [Theory]
+    [InlineData("{game}/../outside.dll")]
+    [InlineData("{game}/sub/../../outside.dll")]
+    [InlineData("/etc/passwd")]
+    [InlineData("C:/Windows/System32/evil.dll")]
+    [InlineData("{game}/C:/evil.dll")]
+    [InlineData("{home}/.bashrc")]
+    [InlineData("{game}/.gdimm/state.json")]
+    [InlineData("{game}/CON.txt")]
+    [InlineData("{game}")]
+    public void A_path_that_leaves_its_folder_is_refused(string path)
+    {
+        var e = Assert.Throws<GdimmException>(() => Core.Manifest.Parse(Manifest($$"""[ { "op": "remove", "file": "{{path}}" } ]"""), "mod.json"));
+        Assert.Contains("install[0]", e.Message);
+    }
+
+    [Fact]
+    public void Every_problem_in_a_manifest_is_reported_at_once_with_where_it_is()
+    {
+        var e = Assert.Throws<GdimmException>(() => Core.Manifest.Parse("""
+            { "format": "gdimm-1", "id": "Bad Id", "name": "A", "game": { "name": "G" },
+              "install": [ { "op": "explode" }, { "op": "patch", "file": "{game}/a.exe", "bytes": [ { "offset": 1, "old": "00", "new": "0000" } ] } ] }
+            """, "mod.json"));
+        Assert.Contains("version: is missing", e.Message);
+        Assert.Contains("id:", e.Message);
+        Assert.Contains("game.probe", e.Message);
+        Assert.Contains("install[0].op", e.Message);
+        Assert.Contains("install[1].bytes[0]", e.Message);
+    }
+
+    [Fact]
+    public void A_newer_package_format_says_so()
+    {
+        var e = Assert.Throws<GdimmException>(() => Core.Manifest.Parse("""{ "format": "gdimm-2", "id": "a.mod" }""", "mod.json"));
+        Assert.Contains("needs a newer GDIMM", e.Message);
+    }
+
+    [Fact]
+    public void Packing_the_same_folder_twice_gives_the_same_file_byte_for_byte()
+    {
+        using var sb = new Sandbox();
+        var dir = sb.ModFolder("a.mod", "1.0.0", """[ { "op": "copy", "from": "files", "to": "{game}" } ]""", Sandbox.Files(("files/b.dll", "b"), ("files/a/a.dll", "a")));
+        var one = Path.Combine(sb.Root, "one.gdimod");
+        var two = Path.Combine(sb.Root, "two.gdimod");
+        Package.Pack(dir, one);
+        File.SetLastWriteTimeUtc(Path.Combine(dir, "files", "b.dll"), DateTime.UtcNow.AddDays(3));
+        Package.Pack(dir, two);
+        Assert.Equal(File.ReadAllBytes(one), File.ReadAllBytes(two));
+    }
+
+    [Fact]
+    public void The_content_id_follows_what_the_mod_does_not_what_it_says_about_itself()
+    {
+        using var sb = new Sandbox();
+        string Id(string version, string content, string description) =>
+            Package.Open(sb.ModFolder("a.mod", version, """[ { "op": "copy", "from": "files", "to": "{game}" } ]""", Sandbox.Files(("files/a.dll", content)), $"\"description\": \"{description}\"")).ContentId;
+        var baseline = Id("1.0.0", "one", "first");
+        Assert.Equal(baseline, Id("1.0.1", "one", "reworded"));      // same files and steps: the same build
+        Assert.NotEqual(baseline, Id("1.0.0", "two", "first"));      // same version number, other files: another build
+    }
+
+    [Fact]
+    public void A_damaged_download_is_refused_when_it_is_added()
+    {
+        using var sb = new Sandbox();
+        var file = Path.Combine(sb.Root, "a.gdimod");
+        Package.Pack(sb.ModFolder("a.mod", "1.0.0", """[ { "op": "copy", "from": "files", "to": "{game}" } ]""", Sandbox.Files(("files/a.dll", new string('x', 3000)))), file);
+        using (var zip = ZipFile.Open(file, ZipArchiveMode.Update))
+        {
+            zip.GetEntry("files/a.dll")!.Delete();
+            using var s = zip.CreateEntry("files/a.dll").Open();
+            s.Write(Encoding.UTF8.GetBytes(new string('y', 3000)));      // same size, other contents
+        }
+        Assert.Contains("damaged", Assert.Throws<GdimmException>(() => sb.Manager.Add(file)).Message);
+        Assert.Empty(sb.Manager.Library());
+
+        File.WriteAllText(file, "this is not a zip");
+        Assert.Contains("damaged or not a mod", Assert.Throws<GdimmException>(() => sb.Manager.Add(file)).Message);
+    }
+
+    [Fact]
+    public void A_step_that_names_a_file_the_package_doesnt_have_is_refused()
+    {
+        using var sb = new Sandbox();
+        var dir = sb.ModFolder("a.mod", "1.0.0", """[ { "op": "copy", "from": "files/missing.dll", "to": "{game}/missing.dll" } ]""");
+        Assert.Contains("not in the package", Assert.Throws<GdimmException>(() => Package.Open(dir)).Message);
+    }
+
+    [Fact]
+    public void A_zip_of_several_mods_adds_them_all()
+    {
+        using var sb = new Sandbox();
+        var bundle = Path.Combine(sb.Root, "bundle.zip");
+        using (var zip = ZipFile.Open(bundle, ZipArchiveMode.Create))
+        {
+            foreach (var id in new[] { "a.mod", "b.mod" })
+            {
+                var file = Path.Combine(sb.Root, id + ".gdimod");
+                Package.Pack(sb.ModFolder(id, "1.0.0", """[ { "op": "copy", "from": "files", "to": "{game}" } ]""", Sandbox.Files(("files/" + id + ".dll", id))), file);
+                zip.CreateEntryFromFile(file, "mods/" + id + ".gdimod");
+            }
+        }
+        Assert.Equal(2, sb.Manager.Add(bundle).Count);
+        Assert.Equal(["a.mod", "b.mod"], sb.Manager.ModsFor(Sandbox.Key).Select(p => p.Manifest.Id).Order());
+    }
+
+    [Fact]
+    public void The_fingerprint_counts_what_every_player_needs_and_nothing_else()
+    {
+        var sim = new AppliedMod("sim.mod", "Sim", "1.0.0", "aaaaaaaa", Multiplayer.Everyone, new Dictionary<string, string>());
+        var ui = new AppliedMod("ui.mod", "UI", "1.0.0", "bbbbbbbb", Multiplayer.Local, new Dictionary<string, string>());
+        Assert.Equal(Fingerprint.Vanilla, Fingerprint.Of([]));
+        Assert.Equal(Fingerprint.Vanilla, Fingerprint.Of([ui]));
+        Assert.Matches("^[0-9A-F]{4}-[0-9A-F]{4}$", Fingerprint.Of([sim]));
+        Assert.Equal(Fingerprint.Of([sim]), Fingerprint.Of([ui, sim]));
+        Assert.Equal(Fingerprint.Of([sim]), Fingerprint.Of([sim with { Version = "1.0.1", Name = "Renamed" }]));      // the same files under another label
+        Assert.NotEqual(Fingerprint.Of([sim]), Fingerprint.Of([sim with { ContentId = "cccccccc" }]));
+        Assert.NotEqual(Fingerprint.Of([sim]), Fingerprint.Of([sim with { Settings = new Dictionary<string, string> { ["cap"] = "2000" } }]));
+    }
+
+    [Fact]
+    public void A_friends_pasted_status_is_compared_mod_by_mod()
+    {
+        var settings = new Dictionary<string, string> { ["cap"] = "2000", ["exclude"] = "Bert, Saruman (both)" };
+        List<AppliedMod> mine =
+        [
+            new("coop.mod", "Co-op Campaign", "3.14.0", "11111111", Multiplayer.Everyone, new Dictionary<string, string>()),
+            new("cap.mod", "Unit cap", "1.1.0", "22222222", Multiplayer.Everyone, settings),
+            new("same.mod", "Same", "1.0.0", "33333333", Multiplayer.Everyone, new Dictionary<string, string>()),
+            new("colours.mod", "My colours", "1.0.0", "44444444", Multiplayer.Local, new Dictionary<string, string>()),
+        ];
+        List<AppliedMod> theirs =
+        [
+            new("coop.mod", "Co-op Campaign", "3.13.0", "99999999", Multiplayer.Everyone, new Dictionary<string, string>()),
+            new("cap.mod", "Unit cap", "1.1.0", "22222222", Multiplayer.Everyone, new Dictionary<string, string>()),
+            new("same.mod", "Same", "1.0.0", "3333333f", Multiplayer.Everyone, new Dictionary<string, string>()),
+            new("extra.mod", "Shared economy", "1.0.1", "55555555", Multiplayer.Everyone, new Dictionary<string, string>()),
+        ];
+        var pasted = "Jello: here's mine\n> " + Fingerprint.Report("Supreme Commander 2", theirs).Replace("\n", "\r\n> ");      // as it comes out of a chat
+        var parsed = Fingerprint.ParseReport(pasted)!;
+        Assert.Equal(Fingerprint.Of(theirs), parsed.Fingerprint);
+        Assert.Equal(4, parsed.Mods.Count);
+
+        var differences = Fingerprint.Compare(mine, parsed);
+        Assert.Equal(4, differences.Count);
+        Assert.Contains(differences, d => d.Contains("you have 3.14.0, they have 3.13.0"));
+        Assert.Contains(differences, d => d.Contains("different settings") && d.Contains("cap=2000"));
+        Assert.Contains(differences, d => d.Contains("same version number, but different files"));
+        Assert.Contains(differences, d => d.Contains("They have Shared economy"));
+        Assert.Empty(Fingerprint.Compare(mine, Fingerprint.ParseReport(Fingerprint.Report("x", mine))!));
+        Assert.Equal("Bert, Saruman (both)", Fingerprint.ParseReport(Fingerprint.Report("x", mine))!.Mods.Single(m => m.Id == "cap.mod").Settings["exclude"]);
+        Assert.Null(Fingerprint.ParseReport("lol what"));
+    }
+
+    [Fact]
+    public void An_ini_edit_keeps_comments_spacing_line_ends_and_encoding()
+    {
+        var original = Encoding.Latin1.GetBytes("; settings for Jörg\r\n[Display]\r\n; the mode\r\nMode = fullscreen\r\n\r\n[Game]\r\nSolo=1\r\n");
+        var edited = IniEditor.Apply(original, [("display", "mode", "windowed"), ("Game", "New", "5"), ("Log", "Level", "2"), ("", "Top", "1")]);
+        Assert.Equal("; settings for Jörg\r\nTop=1\r\n[Display]\r\n; the mode\r\nMode = windowed\r\n\r\n[Game]\r\nSolo=1\r\nNew=5\r\n\r\n[Log]\r\nLevel=2\r\n", Encoding.Latin1.GetString(edited));
+        Assert.Equal("[A]\nk=v\n", Encoding.UTF8.GetString(IniEditor.Apply([], [("A", "k", "v")])));
+    }
+
+    [Fact]
+    public void Steam_files_are_read_and_the_same_library_reached_twice_counts_once()
+    {
+        using var sb = new Sandbox();
+        var steam = Path.Combine(sb.Root, "steam");
+        var second = Path.Combine(sb.Root, "second library");
+        Directory.CreateDirectory(Path.Combine(steam, "steamapps", "common", "My Game"));
+        Directory.CreateDirectory(Path.Combine(second, "steamapps", "common", "Other Game", "bin"));
+        Directory.CreateDirectory(Path.Combine(second, "steamapps", "compatdata", "222", "pfx"));
+        File.WriteAllText(Path.Combine(steam, "steamapps", "libraryfolders.vdf"), $$"""
+            "libraryfolders"
+            {
+                // a comment
+                "0" { "path" "{{steam.Replace("\\", "\\\\")}}" "apps" { "111" "5" } }
+                "1" { "path" "{{second.Replace("\\", "\\\\")}}" }
+            }
+            """);
+        File.WriteAllText(Path.Combine(steam, "steamapps", "appmanifest_111.acf"), """ "AppState" { "appid" "111" "name" "My \"Game\"" "installdir" "My Game" "buildid" "42" } """);
+        File.WriteAllText(Path.Combine(second, "steamapps", "appmanifest_222.acf"), """ "AppState" { "appid" "222" "name" "Other Game" "installdir" "Other Game" "buildid" "7" "UserConfig" { "language" "english" } } """);
+        File.WriteAllText(Path.Combine(second, "steamapps", "appmanifest_333.acf"), """ "AppState" { "appid" "333" "name" "Not installed" "installdir" "Gone" } """);
+        File.WriteAllText(Path.Combine(second, "steamapps", "common", "Other Game", "bin", "other.exe"), "x");
+        Environment.SetEnvironmentVariable("GDIMM_STEAM_ROOTS", steam + Path.PathSeparator + steam + Path.DirectorySeparatorChar);
+
+        var games = Steam.Games();
+        Assert.Equal(2, games.Count);
+        Assert.Equal("My \"Game\"", games.Single(g => g.AppId == 111).Name);
+        Assert.Equal("42", games.Single(g => g.AppId == 111).BuildId);
+        Assert.Equal(Path.Combine(second, "steamapps", "compatdata", "222", "pfx"), Steam.ProtonPrefix(222));
+
+        Environment.SetEnvironmentVariable("GDIMM_PREFIX", null);
+        var game = new GameRef("steam:222", 222, "Other Game", ["bin/other.exe"], []);
+        var ctx = GameContext.Locate(game, null, out _)!;
+        Assert.Equal("7", ctx.BuildId);
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal("proton", ctx.Platform);
+            Assert.EndsWith(Path.Combine("pfx", "drive_c", "users", "steamuser", "Documents"), ctx.RootDir("documents", out _));
+            Assert.Null(ctx.RootDir("config", out var why));
+            Assert.Contains("when", why);
+        }
+        Assert.Null(GameContext.Locate(new GameRef("steam:222", 222, "Other Game", ["wrong.exe"], []), null, out var whyNot));
+        Assert.Contains("doesn't look like", whyNot);
+    }
+}

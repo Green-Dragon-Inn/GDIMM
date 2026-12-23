@@ -1,0 +1,592 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace Gdimm.Core;
+
+/// <summary>Who needs a mod for a multiplayer game to work.</summary>
+public enum Multiplayer
+{
+    /// <summary>Only changes your own game or screen. Not part of the fingerprint.</summary>
+    Local,
+    /// <summary>Only the host needs it. Not part of the fingerprint.</summary>
+    Host,
+    /// <summary>Every player needs the same build with the same settings.</summary>
+    Everyone,
+}
+
+public sealed record GameRef(string Key, int? SteamAppId, string Name, IReadOnlyList<string> Probe, IReadOnlyList<string> TestedBuilds);
+
+public sealed record Requirement(string Id, VersionRange? Range);
+
+public enum SettingType { Integer, Boolean, Choice, Text }
+
+public sealed record SettingChoice(string Value, string Label);
+
+public sealed record SettingDef(
+    string Id, string Label, SettingType Type, string Default, long? Min, long? Max,
+    IReadOnlyList<SettingChoice> Choices, string? Note, string TrueText, string FalseText)
+{
+    /// <summary>null when the value is fine, else what is wrong with it.</summary>
+    public string? Check(string value)
+    {
+        switch (Type)
+        {
+            case SettingType.Integer:
+                if (!long.TryParse(value, out var n)) return $"{Label}: '{value}' is not a whole number";
+                if (Min is { } min && n < min) return $"{Label}: the smallest value is {min}";
+                if (Max is { } max && n > max) return $"{Label}: the largest value is {max}";
+                return null;
+            case SettingType.Boolean:
+                return value is "true" or "false" ? null : $"{Label}: use true or false";
+            case SettingType.Choice:
+                return Choices.Any(c => c.Value == value) ? null : $"{Label}: '{value}' is not one of {string.Join(", ", Choices.Select(c => c.Value))}";
+            default:
+                return value.Contains('\n') || value.Contains('\r') ? $"{Label}: one line only" : null;
+        }
+    }
+
+    /// <summary>The value as it is written into the game's files.</summary>
+    public string Render(string value) => Type == SettingType.Boolean ? (value == "true" ? TrueText : FalseText) : value;
+}
+
+/// <summary>A step is only done when all of this holds.</summary>
+public sealed record Condition(IReadOnlyList<string>? Platforms, IReadOnlyDictionary<string, string>? Settings);
+
+public enum CopyMode
+{
+    /// <summary>The mod's file wins; what was there before is kept as the original and put back when the mod goes.</summary>
+    Replace,
+    /// <summary>A file the player may edit: it is installed if missing, and the player's own edits are never overwritten.</summary>
+    Config,
+    /// <summary>The file must not exist in the game already.</summary>
+    New,
+}
+
+/// <summary>A place in one of the folders a mod may write to, e.g. "{game}/x86/mods/RandomAI.dll".</summary>
+public sealed record TargetPath(string Root, string Rel)
+{
+    public static readonly string[] Roots = ["game", "documents", "appdata", "localappdata", "locallow", "config", "data"];
+
+    /// <summary>Two spellings of one file (Windows doesn't tell them apart) give the same key.</summary>
+    public string Key => Root + ":" + Rel.ToLowerInvariant();
+
+    public override string ToString() => "{" + Root + "}/" + Rel;
+
+    public TargetPath Combine(string relative) => new(Root, Rel.Length == 0 ? relative : Rel + "/" + relative);
+
+    public static TargetPath Parse(string text, bool allowRootItself = false)
+    {
+        var match = Regex.Match(text, @"^\{([a-z]+)\}(?:[/\\](.*))?$", RegexOptions.Singleline);
+        if (!match.Success) throw new GdimmException($"'{text}': a path starts with the folder it is in, like {{game}}/bin/file.dll");
+        var root = match.Groups[1].Value;
+        if (!Roots.Contains(root)) throw new GdimmException($"'{text}': unknown folder {{{root}}} (known: {string.Join(", ", Roots.Select(r => "{" + r + "}"))})");
+        var rel = match.Groups[2].Success ? PathRules.Normalize(match.Groups[2].Value, text) : "";
+        if (rel.Length == 0 && !allowRootItself) throw new GdimmException($"'{text}': name a file or folder inside {{{root}}}");
+        return new TargetPath(root, rel);
+    }
+}
+
+public static class PathRules
+{
+    static readonly HashSet<string> Reserved = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
+    /// <summary>
+    /// A relative path with forward slashes that can't leave its folder and works on Windows and Linux.
+    /// Mods come from other people: this is what keeps a package from writing outside the folders it names.
+    /// </summary>
+    public static string Normalize(string path, string shownAs)
+    {
+        var parts = path.Split('/', '\\');
+        var kept = new List<string>();
+        foreach (var part in parts)
+        {
+            if (part.Length == 0) continue;
+            if (part is "." or "..") throw new GdimmException($"'{shownAs}': '.' and '..' are not allowed in paths");
+            if (part.IndexOfAny([':', '*', '?', '"', '<', '>', '|', '\0']) >= 0 || part.Any(char.IsControl))
+                throw new GdimmException($"'{shownAs}': '{part}' has a character that file names can't have");
+            if (part.EndsWith('.') || part.EndsWith(' ') || part.StartsWith(' '))
+                throw new GdimmException($"'{shownAs}': '{part}' starts or ends with a space or dot");
+            var stem = part.Split('.')[0];
+            if (Reserved.Contains(stem)) throw new GdimmException($"'{shownAs}': '{part}' is a reserved name on Windows");
+            if (part.Equals(".gdimm", StringComparison.OrdinalIgnoreCase)) throw new GdimmException($"'{shownAs}': .gdimm is the manager's own folder");
+            kept.Add(part);
+        }
+        return string.Join('/', kept);
+    }
+}
+
+public sealed record BytePatch(long Offset, byte[] Old, byte[] New, string? Name);
+
+/// <summary>Find a byte pattern ("0f 84 ?? ?? 00 00", ?? is any byte) and overwrite it ("eb 56 ?? ?? 90 90", ?? keeps the byte).</summary>
+public sealed record FindPatch(string Pattern, string Replace, int Occurrences, string? Name);
+
+public abstract record Op(Condition? When);
+public sealed record CopyOp(string From, TargetPath To, CopyMode Mode, Condition? When) : Op(When);
+public sealed record RemoveOp(TargetPath File, Condition? When) : Op(When);
+public sealed record PatchOp(TargetPath File, IReadOnlyList<string> Expect, IReadOnlyList<BytePatch> Bytes, IReadOnlyList<FindPatch> Find, Condition? When) : Op(When);
+public sealed record DeltaOp(TargetPath File, string Patch, Condition? When) : Op(When);
+public sealed record IniOp(TargetPath File, IReadOnlyList<(string Section, string Key, string Value)> Set, Condition? When) : Op(When);
+public sealed record DllOverrideOp(IReadOnlyDictionary<string, string> Dlls, Condition? When) : Op(When);
+
+/// <summary>mod.json: everything the manager knows about a mod. It is data only: a package can't run code.</summary>
+public sealed class Manifest
+{
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+    public required ModVersion Version { get; init; }
+    public required IReadOnlyList<string> Authors { get; init; }
+    public required string Description { get; init; }
+    public required IReadOnlyList<string> Changes { get; init; }
+    public string? Homepage { get; init; }
+    public string? AfterInstall { get; init; }
+    public string? SourceCommit { get; init; }
+    public required GameRef Game { get; init; }
+    public required Multiplayer Multiplayer { get; init; }
+    public required IReadOnlyList<Requirement> Requires { get; init; }
+    public required IReadOnlyList<string> Conflicts { get; init; }
+    public ModVersion? MinManager { get; init; }
+    public required IReadOnlyList<SettingDef> Settings { get; init; }
+    public required IReadOnlyList<Op> Install { get; init; }
+    public required JsonObject Json { get; init; }
+
+    public static readonly Regex IdPattern = new(@"^[a-z0-9][a-z0-9._-]{1,63}$");
+
+    public static Manifest Parse(string json, string shownAs)
+    {
+        JsonNode? node;
+        try
+        {
+            node = JsonNode.Parse(json, documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        }
+        catch (JsonException e)
+        {
+            throw new GdimmException($"{shownAs} is not valid JSON: {e.Message}");
+        }
+        if (node is not JsonObject root) throw new GdimmException($"{shownAs}: expected a JSON object");
+        var reader = new Reader();
+        var manifest = reader.Read(root);
+        if (reader.Errors.Count > 0)
+            throw new GdimmException($"{shownAs} has {(reader.Errors.Count == 1 ? "a problem" : reader.Errors.Count + " problems")}:\n  " + string.Join("\n  ", reader.Errors));
+        return manifest!;
+    }
+
+    sealed class Reader
+    {
+        public readonly List<string> Errors = [];
+
+        void Error(string where, string what) => Errors.Add($"{where}: {what}");
+
+        string? Str(JsonObject o, string key, string where, bool required = false)
+        {
+            if (o[key] is null)
+            {
+                if (required) Error(where + key, "is missing");
+                return null;
+            }
+            if (o[key] is JsonValue v && v.TryGetValue<string>(out var s)) return s;
+            Error(where + key, "must be text in quotes");
+            return null;
+        }
+
+        List<string> StrList(JsonObject o, string key, string where)
+        {
+            var list = new List<string>();
+            switch (o[key])
+            {
+                case null:
+                    break;
+                case JsonValue v when v.TryGetValue<string>(out var single):
+                    list.Add(single);
+                    break;
+                case JsonArray a:
+                    foreach (var item in a)
+                    {
+                        if (item is JsonValue iv && iv.TryGetValue<string>(out var s)) list.Add(s);
+                        else Error(where + key, "must be a list of texts");
+                    }
+                    break;
+                default:
+                    Error(where + key, "must be a list of texts");
+                    break;
+            }
+            return list;
+        }
+
+        static string Scalar(JsonNode? node) => node switch
+        {
+            null => "",
+            JsonValue v when v.TryGetValue<string>(out var s) => s,
+            JsonValue v when v.TryGetValue<bool>(out var b) => b ? "true" : "false",
+            _ => node.ToJsonString(),
+        };
+
+        T? Try<T>(string where, Func<T> parse) where T : class
+        {
+            try { return parse(); }
+            catch (GdimmException e) { Error(where, e.Message); return null; }
+        }
+
+        public Manifest? Read(JsonObject root)
+        {
+            var format = Str(root, "format", "", required: true);
+            if (format is not null && format != ManagerInfo.Format)
+            {
+                Error("format", $"this manager reads \"{ManagerInfo.Format}\", the package says \"{format}\": it needs a newer GDIMM");
+                return null;
+            }
+
+            var id = Str(root, "id", "", required: true) ?? "";
+            if (id.Length > 0 && !IdPattern.IsMatch(id)) Error("id", $"'{id}' must be 2-64 of a-z 0-9 . _ - and start with a letter or digit (example: gome.randomai)");
+
+            var name = Str(root, "name", "", required: true) ?? "";
+            if (name.Trim().Length == 0 && root["name"] is not null) Error("name", "is empty");
+
+            ModVersion? version = null;
+            var versionText = Str(root, "version", "", required: true);
+            if (versionText is not null) version = Try("version", () => ModVersion.Parse(versionText));
+
+            ModVersion? minManager = null;
+            if (Str(root, "min_manager", "") is { } mm) minManager = Try("min_manager", () => ModVersion.Parse(mm));
+
+            var multiplayer = Multiplayer.Local;
+            switch (Str(root, "multiplayer", ""))
+            {
+                case null or "local": break;
+                case "host": multiplayer = Multiplayer.Host; break;
+                case "everyone": multiplayer = Multiplayer.Everyone; break;
+                case var other: Error("multiplayer", $"'{other}' must be \"everyone\" (all players need it), \"host\" or \"local\""); break;
+            }
+
+            var game = ReadGame(root);
+            var settings = ReadSettings(root);
+            var requires = ReadRequires(root);
+            var install = ReadInstall(root, settings);
+
+            if (Errors.Count > 0 || version is null || game is null) return null;
+            string? commit = null;
+            if (root["build"] is JsonObject build) commit = Str(build, "commit", "build.");
+            return new Manifest
+            {
+                Id = id, Name = name.Trim(), Version = version,
+                Authors = StrList(root, "authors", ""),
+                Description = Str(root, "description", "") ?? "",
+                Changes = StrList(root, "changes", ""),
+                Homepage = Str(root, "homepage", ""),
+                AfterInstall = Str(root, "after_install", ""),
+                SourceCommit = commit,
+                Game = game, Multiplayer = multiplayer, Requires = requires,
+                Conflicts = StrList(root, "conflicts", ""),
+                MinManager = minManager, Settings = settings, Install = install, Json = root,
+            };
+        }
+
+        GameRef? ReadGame(JsonObject root)
+        {
+            if (root["game"] is not JsonObject g)
+            {
+                Error("game", "is missing: say which game this is for, e.g. { \"steam_appid\": 12810, \"name\": \"Overlord II\", \"probe\": \"Overlord2.exe\" }");
+                return null;
+            }
+            int? appId = null;
+            if (g["steam_appid"] is JsonValue av)
+            {
+                if (av.TryGetValue<int>(out var n) && n > 0) appId = n;
+                else Error("game.steam_appid", "must be the number from the game's Steam store address");
+            }
+            var customId = Str(g, "id", "game.");
+            if (appId is null && customId is null) Error("game", "needs steam_appid (or an id of your own for a game that isn't on Steam)");
+            if (customId is not null && !IdPattern.IsMatch(customId)) Error("game.id", "must be 2-64 of a-z 0-9 . _ -");
+            var gameName = Str(g, "name", "game.", required: true) ?? "";
+            var probes = new List<string>();
+            foreach (var p in StrList(g, "probe", "game."))
+            {
+                if (Try("game.probe", () => PathRules.Normalize(p, p)) is { Length: > 0 } clean) probes.Add(clean);
+            }
+            if (probes.Count == 0) Error("game.probe", "name a file that is always in the game folder (usually its exe), so a wrong folder is noticed");
+            var key = appId is { } a ? "steam:" + a : "game:" + customId;
+            return new GameRef(key, appId, gameName, probes, StrList(g, "tested_builds", "game."));
+        }
+
+        List<Requirement> ReadRequires(JsonObject root)
+        {
+            var list = new List<Requirement>();
+            if (root["requires"] is null) return list;
+            if (root["requires"] is not JsonArray arr)
+            {
+                Error("requires", "must be a list");
+                return list;
+            }
+            for (var i = 0; i < arr.Count; i++)
+            {
+                var where = $"requires[{i}]";
+                string? reqId;
+                string? range = null;
+                if (arr[i] is JsonValue v && v.TryGetValue<string>(out var plain)) reqId = plain;
+                else if (arr[i] is JsonObject o)
+                {
+                    reqId = Str(o, "id", where + ".", required: true);
+                    range = Str(o, "version", where + ".");
+                }
+                else
+                {
+                    Error(where, "must be a mod id or { \"id\": ..., \"version\": \">=1.0\" }");
+                    continue;
+                }
+                if (reqId is null) continue;
+                VersionRange? parsed = null;
+                if (range is not null) parsed = Try(where + ".version", () => VersionRange.Parse(range));
+                list.Add(new Requirement(reqId, parsed));
+            }
+            return list;
+        }
+
+        List<SettingDef> ReadSettings(JsonObject root)
+        {
+            var list = new List<SettingDef>();
+            if (root["settings"] is null) return list;
+            if (root["settings"] is not JsonArray arr)
+            {
+                Error("settings", "must be a list");
+                return list;
+            }
+            for (var i = 0; i < arr.Count; i++)
+            {
+                var where = $"settings[{i}].";
+                if (arr[i] is not JsonObject o)
+                {
+                    Error($"settings[{i}]", "must be an object");
+                    continue;
+                }
+                var id = Str(o, "id", where, required: true) ?? "";
+                if (id.Length > 0 && !Regex.IsMatch(id, "^[A-Za-z0-9_]{1,48}$")) Error(where + "id", "must be letters, digits and _");
+                if (list.Any(s => s.Id == id)) Error(where + "id", $"'{id}' is used twice");
+                var type = Str(o, "type", where, required: true) switch
+                {
+                    "integer" => SettingType.Integer,
+                    "boolean" => SettingType.Boolean,
+                    "choice" => SettingType.Choice,
+                    "text" => SettingType.Text,
+                    null => SettingType.Text,
+                    var other => Fail(where + "type", $"'{other}' must be integer, boolean, choice or text"),
+                };
+                var choices = new List<SettingChoice>();
+                if (o["choices"] is JsonArray ca)
+                {
+                    foreach (var c in ca)
+                    {
+                        if (c is JsonObject co) choices.Add(new SettingChoice(Scalar(co["value"]), Str(co, "label", where + "choices.") ?? Scalar(co["value"])));
+                        else choices.Add(new SettingChoice(Scalar(c), Scalar(c)));
+                    }
+                }
+                if (type == SettingType.Choice && choices.Count == 0) Error(where + "choices", "a choice needs its list of choices");
+                if (o["default"] is null) Error(where + "default", "is missing");
+                long? Num(string key) => o[key] is JsonValue nv && nv.TryGetValue<long>(out var n) ? n : null;
+                var def = new SettingDef(id, Str(o, "label", where) ?? id, type, Scalar(o["default"]), Num("min"), Num("max"), choices,
+                    Str(o, "note", where), Str(o, "true", where) ?? "1", Str(o, "false", where) ?? "0");
+                if (o["default"] is not null && def.Check(def.Default) is { } problem) Error(where + "default", problem);
+                list.Add(def);
+            }
+            return list;
+
+            SettingType Fail(string where, string what)
+            {
+                Error(where, what);
+                return SettingType.Text;
+            }
+        }
+
+        Condition? ReadWhen(JsonObject o, string where, List<SettingDef> settings)
+        {
+            if (o["when"] is null) return null;
+            if (o["when"] is not JsonObject w)
+            {
+                Error(where + "when", "must be an object like { \"platform\": [\"windows\"] }");
+                return null;
+            }
+            List<string>? platforms = null;
+            Dictionary<string, string>? wanted = null;
+            foreach (var pair in w)
+            {
+                switch (pair.Key)
+                {
+                    case "platform":
+                        platforms = StrList(w, "platform", where + "when.");
+                        foreach (var p in platforms)
+                            if (p is not ("windows" or "proton" or "linux")) Error(where + "when.platform", $"'{p}' must be windows, proton (the Windows game on Linux) or linux (the game's own Linux version)");
+                        break;
+                    case "setting":
+                        wanted = [];
+                        if (pair.Value is JsonObject so)
+                        {
+                            foreach (var s in so)
+                            {
+                                if (settings.All(d => d.Id != s.Key)) Error(where + "when.setting", $"there is no setting '{s.Key}'");
+                                wanted[s.Key] = Scalar(s.Value);
+                            }
+                        }
+                        else Error(where + "when.setting", "must be an object like { \"windowed\": true }");
+                        break;
+                    default:
+                        Error(where + "when." + pair.Key, "unknown condition (known: platform, setting)");
+                        break;
+                }
+            }
+            return new Condition(platforms, wanted);
+        }
+
+        List<Op> ReadInstall(JsonObject root, List<SettingDef> settings)
+        {
+            var ops = new List<Op>();
+            if (root["install"] is not JsonArray arr)
+            {
+                Error("install", "is missing: the list of steps that put the mod into the game");
+                return ops;
+            }
+            for (var i = 0; i < arr.Count; i++)
+            {
+                var where = $"install[{i}].";
+                if (arr[i] is not JsonObject o)
+                {
+                    Error($"install[{i}]", "must be an object");
+                    continue;
+                }
+                var when = ReadWhen(o, where, settings);
+                TargetPath? Target(string key, bool rootOk = false)
+                {
+                    var text = Str(o, key, where, required: true);
+                    return text is null ? null : Try(where + key, () => TargetPath.Parse(text, rootOk));
+                }
+                switch (Str(o, "op", where, required: true))
+                {
+                    case null:
+                        break;
+                    case "copy":
+                    {
+                        var from = Str(o, "from", where, required: true);
+                        var to = Target("to", rootOk: true);
+                        var mode = Str(o, "mode", where) switch
+                        {
+                            null or "replace" => CopyMode.Replace,
+                            "config" => CopyMode.Config,
+                            "new" => CopyMode.New,
+                            var other => FailMode(where, other),
+                        };
+                        var cleanFrom = from is null ? null : Try(where + "from", () => PathRules.Normalize(from, from));
+                        if (cleanFrom is { Length: 0 }) Error(where + "from", "name a file or folder inside the package");
+                        if (cleanFrom is { Length: > 0 } && to is not null) ops.Add(new CopyOp(cleanFrom, to, mode, when));
+                        break;
+                    }
+                    case "remove":
+                        if (Target("file") is { } removed) ops.Add(new RemoveOp(removed, when));
+                        break;
+                    case "patch":
+                    {
+                        var file = Target("file");
+                        var bytes = new List<BytePatch>();
+                        var find = new List<FindPatch>();
+                        if (o["bytes"] is JsonArray ba)
+                        {
+                            for (var b = 0; b < ba.Count; b++)
+                            {
+                                var bw = $"{where}bytes[{b}].";
+                                if (ba[b] is not JsonObject bo) { Error(bw, "must be an object"); continue; }
+                                if (bo["offset"] is not JsonValue ov || !ov.TryGetValue<long>(out var offset) || offset < 0) { Error(bw + "offset", "must be the position in the file, counted in bytes from 0"); continue; }
+                                var oldHex = Str(bo, "old", bw, required: true);
+                                var newHex = Str(bo, "new", bw, required: true);
+                                if (oldHex is null || newHex is null) continue;
+                                var oldBytes = Try(bw + "old", () => Hex.Parse(oldHex));
+                                var newBytes = Try(bw + "new", () => Hex.Parse(newHex));
+                                if (oldBytes is null || newBytes is null) continue;
+                                if (oldBytes.Length != newBytes.Length || oldBytes.Length == 0) { Error(bw, "old and new must have the same number of bytes (a patch can't change the file's size; use a delta for that)"); continue; }
+                                bytes.Add(new BytePatch(offset, oldBytes, newBytes, Str(bo, "name", bw)));
+                            }
+                        }
+                        if (o["find"] is JsonArray fa)
+                        {
+                            for (var f = 0; f < fa.Count; f++)
+                            {
+                                var fw = $"{where}find[{f}].";
+                                if (fa[f] is not JsonObject fo) { Error(fw, "must be an object"); continue; }
+                                var pattern = Str(fo, "pattern", fw, required: true);
+                                var replace = Str(fo, "replace", fw, required: true);
+                                if (pattern is null || replace is null) continue;
+                                var count = fo["occurrences"] is JsonValue cv && cv.TryGetValue<int>(out var c) ? c : 1;
+                                var patch = new FindPatch(pattern, replace, count, Str(fo, "name", fw));
+                                if (Try(fw, () => BytePatcher.Compile(patch)) is not null) find.Add(patch);
+                            }
+                        }
+                        if (bytes.Count + find.Count == 0) Error(where, "a patch needs \"bytes\" or \"find\"");
+                        var expect = StrList(o, "expect", where).Select(e => e.ToLowerInvariant()).ToList();
+                        foreach (var e in expect)
+                            if (!Regex.IsMatch(e, "^[0-9a-f]{64}$")) Error(where + "expect", "must be SHA-256 hashes of the original file (64 hex digits; 'gdimm sha256 FILE' prints one)");
+                        if (file is not null) ops.Add(new PatchOp(file, expect, bytes, find, when));
+                        break;
+                    }
+                    case "delta":
+                    {
+                        var file = Target("file");
+                        var patch = Str(o, "patch", where, required: true);
+                        var clean = patch is null ? null : Try(where + "patch", () => PathRules.Normalize(patch, patch));
+                        if (file is not null && clean is { Length: > 0 }) ops.Add(new DeltaOp(file, clean, when));
+                        break;
+                    }
+                    case "ini":
+                    {
+                        var file = Target("file");
+                        var set = new List<(string, string, string)>();
+                        if (o["set"] is JsonObject sections)
+                        {
+                            foreach (var section in sections)
+                            {
+                                if (section.Value is not JsonObject keys) { Error(where + "set." + section.Key, "must be an object of key: value"); continue; }
+                                foreach (var kv in keys)
+                                {
+                                    var value = Scalar(kv.Value);
+                                    foreach (Match m in Regex.Matches(value, @"\{setting\.([A-Za-z0-9_]+)\}"))
+                                        if (settings.All(s => s.Id != m.Groups[1].Value)) Error($"{where}set.{section.Key}.{kv.Key}", $"there is no setting '{m.Groups[1].Value}'");
+                                    set.Add((section.Key, kv.Key, value));
+                                }
+                            }
+                        }
+                        if (set.Count == 0) Error(where + "set", "is missing: { \"Section\": { \"Key\": \"value\" } }");
+                        if (file is not null) ops.Add(new IniOp(file, set, when));
+                        break;
+                    }
+                    case "dll-override":
+                    {
+                        var dlls = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        if (o["dlls"] is JsonObject d)
+                        {
+                            foreach (var kv in d)
+                            {
+                                var value = Scalar(kv.Value);
+                                if (!Regex.IsMatch(kv.Key, @"^\*?[A-Za-z0-9_.+-]{1,64}$")) Error(where + "dlls", $"'{kv.Key}' is not a DLL name (write winhttp, not winhttp.dll)");
+                                else if (kv.Key.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) Error(where + "dlls", $"write '{kv.Key[..^4]}', without .dll");
+                                if (value is not ("native,builtin" or "builtin,native" or "native" or "builtin" or "")) Error(where + "dlls." + kv.Key, "must be \"native,builtin\" (the usual one), \"native\", \"builtin\", \"builtin,native\" or \"\" (off)");
+                                dlls[kv.Key] = value;
+                            }
+                        }
+                        if (dlls.Count == 0) Error(where + "dlls", "is missing: { \"winhttp\": \"native,builtin\" }");
+                        ops.Add(new DllOverrideOp(dlls, when));
+                        break;
+                    }
+                    case var other:
+                        Error(where + "op", $"'{other}' is not a step this manager knows (copy, remove, patch, delta, ini, dll-override)");
+                        break;
+                }
+            }
+            return ops;
+
+            CopyMode FailMode(string where, string? other)
+            {
+                Error(where + "mode", $"'{other}' must be replace, config or new");
+                return CopyMode.Replace;
+            }
+        }
+    }
+}

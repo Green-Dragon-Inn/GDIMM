@@ -1,0 +1,216 @@
+using System.Diagnostics;
+
+namespace Gdimm.Core;
+
+/// <summary>One game on this PC: where it is, which kind of build it is, and where its other folders are.</summary>
+public sealed class GameContext
+{
+    public GameRef Game { get; }
+    public string GameDir { get; }
+    /// <summary>"windows", "proton" (the Windows game on Linux) or "linux" (the game's own Linux version).</summary>
+    public string Platform { get; }
+    public string? PrefixDir { get; }
+    public string? BuildId { get; }
+    public string StateDir => Path.Combine(GameDir, ".gdimm");
+
+    public GameContext(GameRef game, string gameDir, string platform, string? prefixDir, string? buildId)
+    {
+        Game = game;
+        GameDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(gameDir));
+        Platform = platform;
+        PrefixDir = prefixDir;
+        BuildId = buildId;
+    }
+
+    /// <summary>The probe file found in the folder (in the spelling it has there), or null when this isn't the game.</summary>
+    public static string? MatchProbe(GameRef game, string dir)
+    {
+        foreach (var probe in game.Probe)
+        {
+            var path = ResolveIn(dir, probe);
+            if (File.Exists(path)) return probe;
+        }
+        return null;
+    }
+
+    /// <summary>Finds the game: the folder the player chose, else Steam.</summary>
+    public static GameContext? Locate(GameRef game, string? chosenDir, out string whyNot)
+    {
+        whyNot = "";
+        string? dir = null;
+        string? buildId = null;
+        if (!string.IsNullOrEmpty(chosenDir))
+        {
+            if (!Directory.Exists(chosenDir)) { whyNot = $"The folder chosen for {game.Name} is gone: {chosenDir}"; return null; }
+            dir = chosenDir;
+        }
+        if (game.SteamAppId is { } appId)
+        {
+            var steam = Steam.Games().FirstOrDefault(g => g.AppId == appId);
+            if (steam is not null)
+            {
+                dir ??= steam.Dir;
+                if (SamePath(dir, steam.Dir)) buildId = steam.BuildId;
+            }
+        }
+        if (dir is null)
+        {
+            whyNot = game.SteamAppId is null
+                ? $"Choose the folder {game.Name} is installed in."
+                : $"{game.Name} was not found in Steam. Install it, or choose its folder.";
+            return null;
+        }
+        var probe = MatchProbe(game, dir);
+        if (probe is null)
+        {
+            whyNot = $"{dir} doesn't look like {game.Name}: there is no {string.Join(" or ", game.Probe)} in it.";
+            return null;
+        }
+        string platform;
+        string? prefix = null;
+        if (OperatingSystem.IsWindows()) platform = "windows";
+        else
+        {
+            var windowsBuild = probe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || probe.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+            platform = windowsBuild ? "proton" : "linux";
+            if (windowsBuild)
+            {
+                prefix = Environment.GetEnvironmentVariable("GDIMM_PREFIX");
+                if (string.IsNullOrEmpty(prefix)) prefix = game.SteamAppId is { } id ? Steam.ProtonPrefix(id) : null;
+            }
+        }
+        return new GameContext(game, dir, platform, prefix, buildId);
+    }
+
+    static bool SamePath(string a, string b) =>
+        string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    /// <summary>The folder a {root} stands for on this PC, or null with the reason when this game has no such folder here.</summary>
+    public string? RootDir(string root, out string whyNot)
+    {
+        whyNot = "";
+        if (root == "game") return GameDir;
+        switch (Platform)
+        {
+            case "windows":
+                var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                switch (root)
+                {
+                    case "documents": return Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                    case "appdata": return Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                    case "localappdata": return local;
+                    case "locallow": return Path.Combine(Path.GetDirectoryName(local) ?? local, "LocalLow");
+                }
+                break;
+            case "proton":
+                if (root is "documents" or "appdata" or "localappdata" or "locallow")
+                {
+                    if (PrefixDir is null)
+                    {
+                        whyNot = $"{Game.Name} has no Proton folder yet. Start the game once from Steam, close it, then try again.";
+                        return null;
+                    }
+                    var user = Path.Combine(PrefixDir, "drive_c", "users", "steamuser");
+                    return root switch
+                    {
+                        "documents" => FirstExisting(Path.Combine(user, "Documents"), Path.Combine(user, "My Documents")),
+                        "appdata" => FirstExisting(Path.Combine(user, "AppData", "Roaming"), Path.Combine(user, "Application Data")),
+                        "localappdata" => FirstExisting(Path.Combine(user, "AppData", "Local"), Path.Combine(user, "Local Settings", "Application Data")),
+                        _ => Path.Combine(user, "AppData", "LocalLow"),
+                    };
+                }
+                break;
+            default:
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                switch (root)
+                {
+                    case "config": return Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") is { Length: > 0 } c ? c : Path.Combine(home, ".config");
+                    case "data": return Environment.GetEnvironmentVariable("XDG_DATA_HOME") is { Length: > 0 } d ? d : Path.Combine(home, ".local", "share");
+                }
+                break;
+        }
+        whyNot = $"{{{root}}} doesn't exist for {(Platform == "linux" ? "the Linux version of a game" : "a Windows game")}; the mod needs a \"when\" for this step.";
+        return null;
+    }
+
+    static string FirstExisting(params string[] paths) => paths.FirstOrDefault(Directory.Exists) ?? paths[0];
+
+    /// <summary>
+    /// The path below dir in the spelling that exists there. Windows games don't tell "Mods" from "mods"; Linux does,
+    /// and a second folder with other capitals would never be seen by the game.
+    /// </summary>
+    public static string ResolveIn(string dir, string relative)
+    {
+        var path = dir;
+        foreach (var part in relative.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var exact = Path.Combine(path, part);
+            if (!OperatingSystem.IsWindows() && !File.Exists(exact) && !Directory.Exists(exact) && Directory.Exists(path))
+            {
+                string? match = null;
+                try
+                {
+                    match = Directory.EnumerateFileSystemEntries(path).Select(Path.GetFileName).FirstOrDefault(n => string.Equals(n, part, StringComparison.OrdinalIgnoreCase));
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                if (match is not null) exact = Path.Combine(path, match);
+            }
+            path = exact;
+        }
+        return path;
+    }
+
+    public string Resolve(TargetPath target)
+    {
+        var root = RootDir(target.Root, out var whyNot) ?? throw new GdimmException(whyNot);
+        var path = ResolveIn(root, target.Rel);
+        // a link inside the game folder could still lead elsewhere
+        var full = Path.GetFullPath(path);
+        if (!full.StartsWith(Path.GetFullPath(root) + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new GdimmException($"{target} would end up outside its folder");
+        return full;
+    }
+
+    /// <summary>The names of running programs that belong to this game, so files aren't changed under it.</summary>
+    public IReadOnlyList<string> RunningProcesses()
+    {
+        var found = new List<string>();
+        var exeNames = Game.Probe.Where(p => p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)).Select(p => p.Split('/')[^1]).ToList();
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var process in Process.GetProcesses())
+            {
+                try
+                {
+                    var file = process.MainModule?.FileName;
+                    if (file is not null && file.StartsWith(GameDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) found.Add(Path.GetFileName(file));
+                }
+                catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { }
+                finally { process.Dispose(); }
+            }
+            return found;
+        }
+        if (!Directory.Exists("/proc")) return found;
+        var self = Environment.ProcessId.ToString();
+        var windowsStyle = GameDir.Replace('/', '\\');
+        foreach (var dir in Directory.EnumerateDirectories("/proc"))
+        {
+            var pid = Path.GetFileName(dir);
+            if (pid == self || !pid.All(char.IsAsciiDigit)) continue;
+            try
+            {
+                var commandLine = File.ReadAllText(Path.Combine(dir, "cmdline")).Replace('\0', ' ');
+                if (commandLine.Length == 0) continue;
+                if (commandLine.Contains("gdimm", StringComparison.OrdinalIgnoreCase)) continue;
+                var first = commandLine.Split(' ')[0];
+                var inGameDir = first.StartsWith(GameDir + "/", StringComparison.Ordinal) || commandLine.Contains(windowsStyle + "\\", StringComparison.OrdinalIgnoreCase);
+                var byName = exeNames.Any(n => first.EndsWith("\\" + n, StringComparison.OrdinalIgnoreCase) || first.EndsWith("/" + n, StringComparison.OrdinalIgnoreCase));
+                if (inGameDir || (byName && commandLine.Contains(Path.GetFileName(GameDir), StringComparison.OrdinalIgnoreCase)))
+                    found.Add(Path.GetFileName(first.Replace('\\', '/')));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        return [.. found.Distinct()];
+    }
+}

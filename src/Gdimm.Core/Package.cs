@@ -1,0 +1,246 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Gdimm.Core;
+
+public sealed record PayloadFile(string Path, long Size, string Sha256);
+
+/// <summary>
+/// A mod: one .gdimod file (a zip with mod.json, index.json and the mod's files), or the same thing as a folder.
+/// </summary>
+public sealed class Package
+{
+    public string Location { get; }
+    public bool IsFolder { get; }
+    public Manifest Manifest { get; }
+    public IReadOnlyDictionary<string, PayloadFile> Files { get; }
+
+    /// <summary>
+    /// Eight hex digits that name what this build does to the game: the steps, the settings and every file's contents.
+    /// The name, description and version number are not part of it, so two builds that say "1.5.0" but differ are told apart,
+    /// and a re-release with only a new description is the same build.
+    /// </summary>
+    public string ContentId { get; }
+
+    public string Label => $"{Manifest.Name} {Manifest.Version}";
+
+    Package(string location, bool isFolder, Manifest manifest, Dictionary<string, PayloadFile> files)
+    {
+        Location = location;
+        IsFolder = isFolder;
+        Manifest = manifest;
+        Files = files;
+        ContentId = ComputeContentId(manifest, files.Values);
+        CheckReferences();
+    }
+
+    static readonly DateTimeOffset ZipTime = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    public static bool LooksLikePackage(string path) =>
+        Directory.Exists(path) ? File.Exists(Path.Combine(path, "mod.json")) : path.EndsWith(ManagerInfo.PackageExtension, StringComparison.OrdinalIgnoreCase);
+
+    public static Package Open(string path)
+    {
+        var shown = Path.GetFileName(path.TrimEnd('/', '\\'));
+        if (Directory.Exists(path))
+        {
+            var manifestPath = Path.Combine(path, "mod.json");
+            if (!File.Exists(manifestPath)) throw new GdimmException($"{shown}: there is no mod.json in this folder");
+            var manifest = Manifest.Parse(File.ReadAllText(manifestPath), shown + "/mod.json");
+            var files = new Dictionary<string, PayloadFile>(StringComparer.Ordinal);
+            foreach (var file in PayloadOf(path))
+            {
+                var full = Path.Combine(path, file.Replace('/', Path.DirectorySeparatorChar));
+                files[file] = new PayloadFile(file, new FileInfo(full).Length, Hashing.Sha256File(full));
+            }
+            return new Package(Path.GetFullPath(path), true, manifest, files);
+        }
+        if (!File.Exists(path)) throw new GdimmException($"{path}: no such file");
+        try
+        {
+            using var zip = ZipFile.OpenRead(path);
+            var manifestEntry = zip.GetEntry("mod.json") ?? throw new GdimmException($"{shown} is not a GDIMM mod: there is no mod.json in it");
+            var indexEntry = zip.GetEntry("index.json") ?? throw new GdimmException($"{shown} is not a GDIMM mod: there is no index.json in it (build it with 'gdimm pack')");
+            var manifest = Manifest.Parse(ReadText(manifestEntry), shown);
+            var files = new Dictionary<string, PayloadFile>(StringComparer.Ordinal);
+            if (JsonNode.Parse(ReadText(indexEntry)) is not JsonObject index || index["files"] is not JsonObject list)
+                throw new GdimmException($"{shown} is damaged: its index.json can't be read");
+            foreach (var pair in list)
+            {
+                var clean = PathRules.Normalize(pair.Key, pair.Key);
+                if (clean != pair.Key || pair.Value is not JsonObject info) throw new GdimmException($"{shown} is damaged: bad index entry '{pair.Key}'");
+                var size = info["size"]?.GetValue<long>() ?? -1;
+                var sha = info["sha256"]?.GetValue<string>() ?? "";
+                var entry = zip.GetEntry(pair.Key);
+                if (entry is null || entry.Length != size || sha.Length != 64)
+                    throw new GdimmException($"{shown} is damaged: '{pair.Key}' is missing or has the wrong size. Download it again");
+                files[pair.Key] = new PayloadFile(pair.Key, size, sha);
+            }
+            return new Package(Path.GetFullPath(path), false, manifest, files);
+        }
+        catch (InvalidDataException)
+        {
+            throw new GdimmException($"{shown} is damaged or not a mod file. Download it again");
+        }
+        catch (JsonException)
+        {
+            throw new GdimmException($"{shown} is damaged: its index.json can't be read");
+        }
+    }
+
+    static string ReadText(ZipArchiveEntry entry)
+    {
+        if (entry.Length > 4 * 1024 * 1024) throw new GdimmException($"{entry.FullName} is far too big to be real");
+        using var reader = new StreamReader(entry.Open(), Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+
+    static IEnumerable<string> PayloadOf(string folder)
+    {
+        foreach (var full in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
+        {
+            var rel = Path.GetRelativePath(folder, full).Replace('\\', '/');
+            if (rel is "mod.json" or "index.json") continue;
+            if (rel.Split('/').Any(part => part.StartsWith('.'))) continue;       // .git, .gitignore, ...
+            if (rel.EndsWith(ManagerInfo.PackageExtension, StringComparison.OrdinalIgnoreCase)) continue;
+            yield return PathRules.Normalize(rel, rel);
+        }
+    }
+
+    static string ComputeContentId(Manifest manifest, IEnumerable<PayloadFile> files)
+    {
+        var sb = new StringBuilder("gdimm-content-1\n");
+        sb.Append("id=").Append(manifest.Id).Append('\n');
+        sb.Append("game=").Append(manifest.Game.Key).Append('\n');
+        foreach (var key in new[] { "multiplayer", "requires", "conflicts", "settings", "install" })
+            sb.Append(key).Append('=').Append(CanonicalJson.Of(manifest.Json[key])).Append('\n');
+        foreach (var file in files.OrderBy(f => f.Path, StringComparer.Ordinal))
+            sb.Append(file.Path).Append('|').Append(file.Size).Append('|').Append(file.Sha256).Append('\n');
+        return Hashing.Sha256Text(sb.ToString())[..8];
+    }
+
+    /// <summary>The package's files a "copy" step names: the file itself, or everything below the folder.</summary>
+    public IEnumerable<(PayloadFile File, string Relative)> Expand(string from)
+    {
+        if (Files.TryGetValue(from, out var single))
+        {
+            yield return (single, "");
+            yield break;
+        }
+        var prefix = from + "/";
+        foreach (var file in Files.Values.Where(f => f.Path.StartsWith(prefix, StringComparison.Ordinal)).OrderBy(f => f.Path, StringComparer.Ordinal))
+            yield return (file, file.Path[prefix.Length..]);
+    }
+
+    void CheckReferences()
+    {
+        var problems = new List<string>();
+        foreach (var op in Manifest.Install)
+        {
+            switch (op)
+            {
+                case CopyOp copy when !Expand(copy.From).Any():
+                    problems.Add($"a copy step names '{copy.From}', which is not in the package");
+                    break;
+                case DeltaOp delta when !Files.ContainsKey(delta.Patch):
+                    problems.Add($"a delta step names '{delta.Patch}', which is not in the package");
+                    break;
+            }
+        }
+        if (problems.Count > 0) throw new GdimmException($"{Label}: " + string.Join("; ", problems));
+    }
+
+    public Stream OpenFile(string path)
+    {
+        if (!Files.ContainsKey(path)) throw new GdimmException($"{Label}: '{path}' is not in the package");
+        if (IsFolder) return File.OpenRead(Path.Combine(Location, path.Replace('/', Path.DirectorySeparatorChar)));
+        var zip = ZipFile.OpenRead(Location);
+        return new OwningStream(zip.GetEntry(path)!.Open(), zip);
+    }
+
+    public byte[] ReadFile(string path)
+    {
+        using var stream = OpenFile(path);
+        using var memory = new MemoryStream();
+        stream.CopyTo(memory);
+        var data = memory.ToArray();
+        if (Hashing.Sha256(data) != Files[path].Sha256) throw new GdimmException($"{Label} is damaged ('{path}' is not what its index says). Download it again");
+        return data;
+    }
+
+    /// <summary>Reads every file and compares it with the index. Done once, when a mod is added.</summary>
+    public void VerifyAll()
+    {
+        foreach (var file in Files.Values)
+        {
+            using var stream = OpenFile(file.Path);
+            if (Hashing.Sha256(stream) != file.Sha256) throw new GdimmException($"{Label} is damaged ('{file.Path}' is not what its index says). Download it again");
+        }
+    }
+
+    sealed class OwningStream(Stream inner, IDisposable owner) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override int Read(Span<byte> buffer) => inner.Read(buffer);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { inner.Dispose(); owner.Dispose(); }
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>
+    /// Makes the .gdimod from a folder with mod.json. The same folder always gives the same file, byte for byte.
+    /// </summary>
+    public static Package Pack(string folder, string outputFile, Func<JsonObject, bool>? stamp = null)
+    {
+        var source = Open(folder);
+        var manifestBytes = File.ReadAllBytes(Path.Combine(folder, "mod.json"));
+        if (stamp is not null)
+        {
+            // the packaged mod.json may differ from the folder's in what doesn't change the mod: the version label, the build note
+            var json = (JsonObject)JsonNode.Parse(manifestBytes, documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })!;
+            if (stamp(json)) manifestBytes = Encoding.UTF8.GetBytes(json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
+        }
+        var tmp = outputFile + ".gdimm-new";
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputFile))!);
+        using (var stream = new FileStream(tmp, FileMode.Create))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
+        {
+            void Add(string name, byte[] data)
+            {
+                var entry = zip.CreateEntry(name, CompressionLevel.SmallestSize);
+                entry.LastWriteTime = ZipTime;
+                using var s = entry.Open();
+                s.Write(data);
+            }
+            Add("mod.json", manifestBytes);
+            var index = new JsonObject();
+            foreach (var file in source.Files.Values.OrderBy(f => f.Path, StringComparer.Ordinal))
+                index[file.Path] = new JsonObject { ["size"] = file.Size, ["sha256"] = file.Sha256 };
+            var indexJson = new JsonObject { ["packed_by"] = "gdimm " + ManagerInfo.Version, ["content_id"] = source.ContentId, ["files"] = index };
+            Add("index.json", Encoding.UTF8.GetBytes(indexJson.ToJsonString(new JsonSerializerOptions { WriteIndented = true })));
+            foreach (var file in source.Files.Values.OrderBy(f => f.Path, StringComparer.Ordinal))
+            {
+                var entry = zip.CreateEntry(file.Path, CompressionLevel.SmallestSize);
+                entry.LastWriteTime = ZipTime;
+                using var s = entry.Open();
+                using var input = source.OpenFile(file.Path);
+                input.CopyTo(s);
+            }
+        }
+        File.Move(tmp, outputFile, overwrite: true);
+        return Open(outputFile);
+    }
+}

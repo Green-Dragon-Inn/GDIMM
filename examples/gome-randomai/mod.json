@@ -1,0 +1,35 @@
+{
+  "format": "gdimm-1",
+  "id": "gome.randomai",
+  "name": "RandomAI",
+  "version": "1.5.0",
+  "authors": ["SpookyJello"],
+  "description": "AI bots get random guardians instead of the same few every match: any guardian you can pick in the game, DLC guardians and skins included.",
+  "changes": [
+    "Every bot, on both teams, can be any guardian",
+    "Class fill: each bot takes a class its team is still missing",
+    "No copies of a guardian a player has picked"
+  ],
+  "game": { "steam_appid": 111900, "name": "Guardians of Middle-earth", "probe": "x86/GOME.exe" },
+  "multiplayer": "everyone",
+  "requires": [ { "id": "gome.loader", "version": ">=1.0" } ],
+  "after_install": "The bot picks are listed in x86/mods/RandomAI.log.",
+  "settings": [
+    { "id": "class_fill", "label": "Class fill (one of each class per team)", "type": "boolean", "default": true },
+    { "id": "skins", "label": "Bots can wear any skin", "type": "boolean", "default": true },
+    { "id": "unreleased", "label": "Also use unreleased guardians", "type": "boolean", "default": false,
+      "note": "Possibly unfinished; may crash." },
+    { "id": "exclude", "label": "Guardians bots never get", "type": "text", "default": "",
+      "note": "Comma separated, e.g. Bert, Saruman, Gloin" }
+  ],
+  "install": [
+    { "op": "copy", "from": "files/RandomAI.dll", "to": "{game}/x86/mods/RandomAI.dll" },
+    { "op": "copy", "from": "files/RandomAI.ini", "to": "{game}/x86/mods/RandomAI.ini" },
+    { "op": "ini", "file": "{game}/x86/mods/RandomAI.ini", "set": { "RandomAI": {
+        "KeepClasses": "{setting.class_fill}",
+        "Skins": "{setting.skins}",
+        "Unreleased": "{setting.unreleased}",
+        "Exclude": "{setting.exclude}"
+    } } }
+  ]
+}

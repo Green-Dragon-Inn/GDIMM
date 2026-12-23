@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>gdimm</AssemblyName>
+    <RootNamespace>Gdimm.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Gdimm.Core/Gdimm.Core.csproj" />
+  </ItemGroup>
+</Project>

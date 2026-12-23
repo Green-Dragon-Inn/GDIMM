@@ -1,0 +1,16 @@
+{
+  "format": "gdimm-1",
+  "id": "gome.goldmenu",
+  "name": "GoldMenu",
+  "version": "1.0.0",
+  "authors": ["SpookyJello"],
+  "description": "A gold menu for Guardians of Middle-earth.",
+  "game": { "steam_appid": 111900, "name": "Guardians of Middle-earth", "probe": "x86/GOME.exe" },
+  "multiplayer": "everyone",
+  "install": [
+    // this one brings the loader itself instead of asking for gome.loader:
+    // the same file from two mods is shared, and stays while either is on
+    { "op": "copy", "from": "files/x86", "to": "{game}/x86" },
+    { "op": "dll-override", "dlls": { "xinput1_3": "native,builtin" } }
+  ]
+}

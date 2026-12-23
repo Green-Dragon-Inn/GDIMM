@@ -1,0 +1,19 @@
+{
+  "format": "gdimm-1",
+  "id": "overlord2.cheatmenu",
+  "name": "Developer Cheat Menu",
+  "version": "1.0.0",
+  "authors": ["NorthernCalamari"],
+  "description": "Brings back the developer cheat menu that is still inside the PC version of Overlord II. F8 in a level opens and closes it.",
+  "changes": ["Chapter jumps and unlocks change the story progress of the running game: use a save you can lose."],
+  "game": { "steam_appid": 12810, "name": "Overlord II", "probe": "Overlord2.exe" },
+  "multiplayer": "local",
+  "settings": [
+    { "id": "key", "label": "Key that opens the menu (Windows key code)", "type": "integer", "default": 119, "min": 1, "max": 254, "note": "119 is F8." },
+    { "id": "log", "label": "Write cheatmenu.log", "type": "boolean", "default": false }
+  ],
+  "install": [
+    { "op": "copy", "from": "files/cheatmenu.asi", "to": "{game}/cheatmenu.asi" },
+    { "op": "ini", "file": "{game}/cheatmenu.ini", "set": { "CheatMenu": { "Key": "{setting.key}", "Log": "{setting.log}" } } }
+  ]
+}

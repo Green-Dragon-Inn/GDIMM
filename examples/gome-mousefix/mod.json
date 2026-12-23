@@ -1,0 +1,16 @@
+{
+  "format": "gdimm-1",
+  "id": "gome.mousefix",
+  "name": "MouseFix",
+  "version": "1.2.0",
+  "authors": ["SpookyJello"],
+  "description": "Fixes the frozen or stuck in-game mouse cursor, and lets Alt+Tab and the Windows key work.",
+  "game": { "steam_appid": 111900, "name": "Guardians of Middle-earth", "probe": "x86/GOME.exe" },
+  "multiplayer": "local",
+  "requires": [ "gome.loader" ],
+  "install": [
+    { "op": "copy", "from": "files/MouseFix.dll", "to": "{game}/x86/mods/MouseFix.dll" },
+    // no settings in the manager for this one: the player edits the file, and their edits are kept
+    { "op": "copy", "from": "files/MouseFix.ini", "to": "{game}/x86/mods/MouseFix.ini", "mode": "config" }
+  ]
+}

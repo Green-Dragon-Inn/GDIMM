@@ -1,0 +1,376 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace Gdimm.Core;
+
+/// <summary>
+/// The multiplayer fingerprint: eight characters that are the same for two players exactly when the mods that every
+/// player needs are the same builds with the same settings. Friends compare it before they start a game.
+/// </summary>
+public static class Fingerprint
+{
+    public const string Vanilla = "NORMAL";
+
+    public static string Of(IEnumerable<AppliedMod> applied)
+    {
+        var lines = applied.Where(a => a.Multiplayer == Multiplayer.Everyone)
+            .OrderBy(a => a.Id, StringComparer.Ordinal)
+            .Select(a => $"{a.Id}|{a.ContentId}|{a.SettingsText}").ToList();
+        if (lines.Count == 0) return Vanilla;
+        var hash = Hashing.Sha256Text("gdimm-fp1\n" + string.Join('\n', lines)).ToUpperInvariant();
+        return hash[..4] + "-" + hash[4..8];
+    }
+
+    /// <summary>Text to paste into a chat: the fingerprint and the list of mods behind it.</summary>
+    public static string Report(string gameName, IReadOnlyList<AppliedMod> applied)
+    {
+        var sb = new StringBuilder();
+        sb.Append($"GDIMM {ManagerInfo.Version} | {gameName} | fingerprint {Of(applied)}\n");
+        foreach (var mod in applied.OrderBy(a => a.Id, StringComparer.Ordinal))
+        {
+            var mark = mod.Multiplayer == Multiplayer.Everyone ? "+" : "~";
+            sb.Append($"{mark} {mod.Id} {mod.Version} [{mod.ContentId}]{(mod.SettingsText.Length > 0 ? " " + mod.SettingsText : "")}  ({mod.Name})\n");
+        }
+        if (applied.Count == 0) sb.Append("(no mods)\n");
+        if (applied.Any(a => a.Multiplayer != Multiplayer.Everyone)) sb.Append("~ = only on this PC; not part of the fingerprint\n");
+        return sb.ToString();
+    }
+
+    public sealed record Reported(string Fingerprint, IReadOnlyList<AppliedMod> Mods);
+
+    public static Reported? ParseReport(string text)
+    {
+        var head = Regex.Match(text, @"fingerprint\s+([0-9A-F]{4}-[0-9A-F]{4}|NORMAL)");
+        if (!head.Success) return null;
+        var mods = new List<AppliedMod>();
+        foreach (Match m in Regex.Matches(text, @"^[>\s]*([+~])\s+(\S+)\s+(\S+)\s+\[([0-9a-f]{8})\](?:[ ]([^\s(][^\s]*))?(?:\s+\((.*)\))?\s*$", RegexOptions.Multiline))
+        {
+            var settings = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var pair in m.Groups[5].Value.Split(';', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var eq = pair.IndexOf('=');
+                if (eq > 0) settings[pair[..eq]] = Uri.UnescapeDataString(pair[(eq + 1)..]);
+            }
+            mods.Add(new AppliedMod(m.Groups[2].Value, m.Groups[6].Success ? m.Groups[6].Value : m.Groups[2].Value, m.Groups[3].Value, m.Groups[4].Value,
+                m.Groups[1].Value == "+" ? Multiplayer.Everyone : Multiplayer.Local, settings));
+        }
+        return new Reported(head.Groups[1].Value, mods);
+    }
+
+    /// <summary>What differs between my game and a friend's pasted report, in plain sentences. Empty when you can play together.</summary>
+    public static IReadOnlyList<string> Compare(IReadOnlyList<AppliedMod> mine, Reported theirs)
+    {
+        var differences = new List<string>();
+        var my = mine.Where(a => a.Multiplayer == Multiplayer.Everyone).ToDictionary(a => a.Id);
+        var their = theirs.Mods.Where(a => a.Multiplayer == Multiplayer.Everyone).ToDictionary(a => a.Id);
+        foreach (var id in my.Keys.Union(their.Keys).OrderBy(k => k, StringComparer.Ordinal))
+        {
+            my.TryGetValue(id, out var a);
+            their.TryGetValue(id, out var b);
+            if (b is null) differences.Add($"You have {a!.Name} {a.Version}; they don't.");
+            else if (a is null) differences.Add($"They have {b.Name} {b.Version}; you don't.");
+            else if (a.Version != b.Version) differences.Add($"{a.Name}: you have {a.Version}, they have {b.Version}.");
+            else if (a.ContentId != b.ContentId)
+                differences.Add($"{a.Name} {a.Version}: same version number, but different files (yours is build {a.ContentId}, theirs {b.ContentId}). One of you has an older download; get the same file.");
+            else if (a.SettingsText != b.SettingsText)
+                differences.Add($"{a.Name}: different settings (yours: {(a.SettingsText.Length > 0 ? a.SettingsText : "defaults")}; theirs: {(b.SettingsText.Length > 0 ? b.SettingsText : "defaults")}).");
+        }
+        return differences;
+    }
+}
+
+/// <summary>A mod in the library, and how it stands with the game.</summary>
+public sealed record ModInfo(Package Package, bool Enabled, AppliedMod? Applied, IReadOnlyDictionary<string, string> Settings)
+{
+    public Manifest Manifest => Package.Manifest;
+    public string Id => Package.Manifest.Id;
+
+    public string Status => Applied is null
+        ? Enabled ? "will be put in" : "off"
+        : !Enabled ? "will be taken out"
+        : Applied.ContentId != Package.ContentId ? (Applied.Version == Manifest.Version.ToString() ? "other build (Apply updates it)" : $"{Applied.Version} in the game (Apply updates it)")
+        : Applied.SettingsText != EnabledMod.Of(Package, Settings).ToApplied().SettingsText ? "settings changed (Apply)"
+        : "on";
+}
+
+public sealed record GameInfo(GameRef Game, GameContext? Context, string WhyNot, int ModCount);
+
+public sealed record AddResult(Package Package, string Message);
+
+/// <summary>Everything the window and the command line do goes through here.</summary>
+public sealed class Manager
+{
+    public string Home { get; }
+    public string ModsDir => Path.Combine(Home, "mods");
+    public HashCache Hashes { get; } = new();
+    readonly string _configFile;
+    JsonObject _config;
+    List<Package>? _library;
+    public List<string> LibraryProblems { get; } = [];
+
+    public Manager(string? home = null)
+    {
+        Home = Path.GetFullPath(home ?? DefaultHome());
+        Directory.CreateDirectory(ModsDir);
+        _configFile = Path.Combine(Home, "config.json");
+        _config = new JsonObject();
+        if (File.Exists(_configFile))
+        {
+            try { _config = JsonNode.Parse(File.ReadAllText(_configFile)) as JsonObject ?? new JsonObject(); }
+            catch (JsonException) { File.Copy(_configFile, _configFile + ".unreadable", overwrite: true); }
+        }
+    }
+
+    /// <summary>GDIMM_HOME, else a "gdimm-data" folder next to the program (a portable copy), else the user's own data folder.</summary>
+    public static string DefaultHome()
+    {
+        if (Environment.GetEnvironmentVariable("GDIMM_HOME") is { Length: > 0 } fromEnvironment) return fromEnvironment;
+        var portable = Path.Combine(AppContext.BaseDirectory, "gdimm-data");
+        if (Directory.Exists(portable)) return portable;
+        if (OperatingSystem.IsWindows()) return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GDIMM");
+        var data = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        if (string.IsNullOrEmpty(data)) data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
+        return Path.Combine(data, "gdimm");
+    }
+
+    // ---- the library: every mod file the player has added
+
+    public IReadOnlyList<Package> Library()
+    {
+        if (_library is not null) return _library;
+        LibraryProblems.Clear();
+        var newest = new Dictionary<string, Package>(StringComparer.Ordinal);
+        foreach (var file in Directory.EnumerateFiles(ModsDir, "*" + ManagerInfo.PackageExtension, SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
+        {
+            try
+            {
+                var package = Package.Open(file);
+                var key = package.Manifest.Game.Key + "/" + package.Manifest.Id;
+                if (!newest.TryGetValue(key, out var have) || package.Manifest.Version > have.Manifest.Version) newest[key] = package;
+            }
+            catch (GdimmException e)
+            {
+                LibraryProblems.Add(e.Message);
+            }
+        }
+        return _library = [.. newest.Values.OrderBy(p => p.Manifest.Name, StringComparer.OrdinalIgnoreCase)];
+    }
+
+    public void Refresh() => _library = null;
+
+    public IReadOnlyList<Package> ModsFor(string gameKey) => [.. Library().Where(p => p.Manifest.Game.Key == gameKey)];
+
+    static string SafeName(string text) => Regex.Replace(text, @"[^A-Za-z0-9._ -]", "_").Trim();
+
+    /// <summary>Adds a .gdimod, or every .gdimod inside a zip, to the library. A newer version replaces the one that is there.</summary>
+    public IReadOnlyList<AddResult> Add(string path, bool allowOlder = false)
+    {
+        var results = new List<AddResult>();
+        if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && File.Exists(path))
+        {
+            var tmp = Path.Combine(Path.GetTempPath(), "gdimm-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmp);
+            try
+            {
+                using var zip = ZipFile.OpenRead(path);
+                var inside = zip.Entries.Where(e => e.Name.EndsWith(ManagerInfo.PackageExtension, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (inside.Count == 0) throw new GdimmException($"{Path.GetFileName(path)} has no {ManagerInfo.PackageExtension} file in it. If it is a mod made for something else, it can't be added as it is.");
+                foreach (var entry in inside)
+                {
+                    var extracted = Path.Combine(tmp, Guid.NewGuid().ToString("N") + ManagerInfo.PackageExtension);
+                    entry.ExtractToFile(extracted);
+                    results.AddRange(Add(extracted, allowOlder));
+                }
+            }
+            catch (InvalidDataException)
+            {
+                throw new GdimmException($"{Path.GetFileName(path)} is damaged. Download it again.");
+            }
+            finally
+            {
+                Directory.Delete(tmp, recursive: true);
+            }
+            return results;
+        }
+
+        var package = Package.Open(path);
+        if (package.IsFolder) throw new GdimmException($"{path} is a folder: build it into a mod file first (gdimm pack \"{path}\").");
+        package.VerifyAll();
+        var m = package.Manifest;
+        var existing = ModsFor(m.Game.Key).FirstOrDefault(p => p.Manifest.Id == m.Id);
+        string message;
+        if (existing is null) message = $"Added {package.Label} for {m.Game.Name}.";
+        else if (existing.ContentId == package.ContentId && existing.Manifest.Version.Equals(m.Version))
+        {
+            results.Add(new AddResult(existing, $"{package.Label} is already in the list."));
+            return results;
+        }
+        else if (m.Version > existing.Manifest.Version) message = $"Updated {m.Name}: {existing.Manifest.Version} → {m.Version}.";
+        else if (m.Version.Equals(existing.Manifest.Version))
+            message = $"Replaced {package.Label} with another build of the same version number ({existing.ContentId} → {package.ContentId}). Whoever made it forgot to raise the version: check that your friends have this same file.";
+        else if (allowOlder) message = $"Went back from {m.Name} {existing.Manifest.Version} to {m.Version}.";
+        else throw new GdimmException($"{m.Name} {existing.Manifest.Version} is already in the list, and this file is the older {m.Version}. (To go back to it anyway: remove the newer one first.)");
+
+        var dir = Path.Combine(ModsDir, SafeName(m.Game.Key.Replace(':', '-') + " " + m.Game.Name));
+        Directory.CreateDirectory(dir);
+        var destination = Path.Combine(dir, SafeName($"{m.Id} {m.Version}") + ManagerInfo.PackageExtension);
+        File.Copy(path, destination + ".gdimm-new", overwrite: true);
+        if (existing is not null && File.Exists(existing.Location)) File.Delete(existing.Location);
+        File.Move(destination + ".gdimm-new", destination, overwrite: true);
+        Refresh();
+        var added = ModsFor(m.Game.Key).First(p => p.Manifest.Id == m.Id);
+        results.Add(new AddResult(added, message));
+        return results;
+    }
+
+    /// <summary>Takes a mod's file out of the library. It has to be out of the game first.</summary>
+    public void Remove(string gameKey, string modId)
+    {
+        var package = ModsFor(gameKey).FirstOrDefault(p => p.Manifest.Id == modId) ?? throw new GdimmException($"There is no mod '{modId}' in the list.");
+        var ctx = Locate(package.Manifest.Game, out _);
+        if (ctx is not null && GameState.Load(ctx, Hashes).Applied.Any(a => a.Id == modId))
+            throw new GdimmException($"{package.Manifest.Name} is still in the game. Switch it off and press Apply first.");
+        File.Delete(package.Location);
+        SetEnabled(gameKey, modId, false);
+        Refresh();
+    }
+
+    // ---- the player's choices (config.json): which mods are on, their settings, a game folder chosen by hand
+
+    JsonObject GameConfig(string gameKey)
+    {
+        if (_config["games"] is not JsonObject games) _config["games"] = games = new JsonObject();
+        if (games[gameKey] is not JsonObject game) games[gameKey] = game = new JsonObject();
+        return game;
+    }
+
+    void SaveConfig() => AtomicFile.WriteAllText(_configFile, _config.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+
+    public IReadOnlyList<string> EnabledIds(string gameKey) =>
+        [.. (GameConfig(gameKey)["enabled"] as JsonArray ?? []).Select(n => n!.GetValue<string>())];
+
+    public void SetEnabled(string gameKey, string modId, bool on)
+    {
+        var ids = EnabledIds(gameKey).Where(i => i != modId).ToList();
+        if (on) ids.Add(modId);
+        SetEnabledIds(gameKey, ids);
+    }
+
+    public void SetEnabledIds(string gameKey, IEnumerable<string> ids)
+    {
+        GameConfig(gameKey)["enabled"] = new JsonArray([.. ids.Distinct().OrderBy(i => i, StringComparer.Ordinal).Select(i => (JsonNode)i)]);
+        SaveConfig();
+    }
+
+    public IReadOnlyDictionary<string, string> SettingsOf(string gameKey, string modId)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (GameConfig(gameKey)["settings"] is JsonObject all && all[modId] is JsonObject mine)
+            foreach (var pair in mine) result[pair.Key] = pair.Value!.GetValue<string>();
+        return result;
+    }
+
+    public void SetSetting(string gameKey, string modId, string settingId, string? value)
+    {
+        var package = ModsFor(gameKey).FirstOrDefault(p => p.Manifest.Id == modId) ?? throw new GdimmException($"There is no mod '{modId}' in the list.");
+        var def = package.Manifest.Settings.FirstOrDefault(s => s.Id == settingId)
+            ?? throw new GdimmException($"{package.Manifest.Name} has no setting '{settingId}' (it has: {string.Join(", ", package.Manifest.Settings.Select(s => s.Id))}).");
+        if (value is not null && def.Check(value) is { } problem) throw new GdimmException(problem);
+        var game = GameConfig(gameKey);
+        if (game["settings"] is not JsonObject all) game["settings"] = all = new JsonObject();
+        if (all[modId] is not JsonObject mine) all[modId] = mine = new JsonObject();
+        if (value is null || value == def.Default) mine.Remove(settingId);
+        else mine[settingId] = value;
+        SaveConfig();
+    }
+
+    public string? ChosenDir(string gameKey) => GameConfig(gameKey)["dir"]?.GetValue<string>();
+
+    public void SetChosenDir(GameRef game, string? dir)
+    {
+        if (dir is not null && GameContext.MatchProbe(game, dir) is null)
+            throw new GdimmException($"{dir} doesn't look like {game.Name}: there is no {string.Join(" or ", game.Probe)} in it.");
+        if (dir is null) GameConfig(game.Key).Remove("dir");
+        else GameConfig(game.Key)["dir"] = Path.GetFullPath(dir);
+        SaveConfig();
+    }
+
+    // ---- games
+
+    public GameContext? Locate(GameRef game, out string whyNot) => GameContext.Locate(game, ChosenDir(game.Key), out whyNot);
+
+    /// <summary>The games there are mods for in the library.</summary>
+    public IReadOnlyList<GameInfo> Games()
+    {
+        var games = new List<GameInfo>();
+        foreach (var group in Library().GroupBy(p => p.Manifest.Game.Key))
+        {
+            // the newest mod's idea of the game (its name, its probe files) is used
+            var game = group.OrderByDescending(p => p.Manifest.Version).First().Manifest.Game;
+            var ctx = Locate(game, out var whyNot);
+            games.Add(new GameInfo(game, ctx, whyNot, group.Count()));
+        }
+        return [.. games.OrderBy(g => g.Game.Name, StringComparer.OrdinalIgnoreCase)];
+    }
+
+    public GameInfo Game(string gameKey) => Games().FirstOrDefault(g => g.Game.Key == gameKey) ?? throw new GdimmException($"There are no mods for '{gameKey}' in the list.");
+
+    /// <summary>A game by its key, its Steam number, or a part of its name.</summary>
+    public GameInfo FindGame(string text)
+    {
+        var games = Games();
+        var hits = games.Where(g => g.Game.Key == text || g.Game.SteamAppId?.ToString() == text).ToList();
+        if (hits.Count == 0) hits = [.. games.Where(g => g.Game.Name.Contains(text, StringComparison.OrdinalIgnoreCase))];
+        // "gome": the first part of its mods' ids, or the name's initials
+        if (hits.Count == 0)
+            hits = [.. games.Where(g => ModsFor(g.Game.Key).Any(p => p.Manifest.Id.StartsWith(text + ".", StringComparison.OrdinalIgnoreCase)) ||
+                string.Concat(g.Game.Name.Split([' ', '-', ':'], StringSplitOptions.RemoveEmptyEntries).Select(w => w[0])).Equals(text, StringComparison.OrdinalIgnoreCase))];
+        return hits.Count switch
+        {
+            1 => hits[0],
+            0 => throw new GdimmException($"No game in the list matches '{text}'. Games with mods: {(games.Count == 0 ? "none yet (add a mod first)" : string.Join(", ", games.Select(g => g.Game.Name)))}."),
+            _ => throw new GdimmException($"'{text}' matches several games: {string.Join(", ", hits.Select(g => g.Game.Name))}."),
+        };
+    }
+
+    public GameState State(GameContext ctx) => GameState.Load(ctx, Hashes);
+
+    public IReadOnlyList<ModInfo> Mods(GameInfo game)
+    {
+        var applied = game.Context is null ? [] : State(game.Context).Applied;
+        var enabled = EnabledIds(game.Game.Key);
+        return [.. ModsFor(game.Game.Key).Select(p => new ModInfo(p, enabled.Contains(p.Manifest.Id), applied.FirstOrDefault(a => a.Id == p.Manifest.Id), SettingsOf(game.Game.Key, p.Manifest.Id)))];
+    }
+
+    /// <summary>What Apply would do now. With allOff, what going back to the normal game would do.</summary>
+    public Plan Plan(GameInfo game, bool allOff = false)
+    {
+        var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
+        var state = State(ctx);
+        var enabled = new List<EnabledMod>();
+        if (!allOff)
+        {
+            var packages = ModsFor(game.Game.Key).ToDictionary(p => p.Manifest.Id);
+            foreach (var id in EnabledIds(game.Game.Key))
+                if (packages.TryGetValue(id, out var package)) enabled.Add(EnabledMod.Of(package, SettingsOf(game.Game.Key, id)));
+        }
+        var plan = Planner.Build(ctx, state, enabled, Hashes);
+        // a mod that is in the game but no longer in the list can still be taken out: its files and originals are on record
+        return plan;
+    }
+
+    public void Apply(Plan plan, Action<string>? progress = null)
+    {
+        var state = State(plan.Context);
+        Applier.Execute(plan, state, Hashes, progress);
+    }
+
+    public string Report(GameInfo game)
+    {
+        var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
+        return Fingerprint.Report(game.Game.Name, State(ctx).Applied);
+    }
+}
