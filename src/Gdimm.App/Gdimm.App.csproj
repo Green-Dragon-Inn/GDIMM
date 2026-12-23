@@ -6,6 +6,11 @@
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <NoWarn>$(NoWarn);CS0618</NoWarn>
+    <!-- the ATS convoy page is built in when the American Truck Sim project is next to this one -->
+    <AtsCore>$(MSBuildThisFileDirectory)../../../American Truck Sim/launcher/windows/Core.cs</AtsCore>
+  </PropertyGroup>
+  <PropertyGroup Condition="Exists('$(AtsCore)')">
+    <DefineConstants>$(DefineConstants);ATS_MODULE</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="11.3.*" />
@@ -15,5 +20,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Gdimm.Core/Gdimm.Core.csproj" />
+    <ProjectReference Include="../Gdimm.Modules.Ats/Gdimm.Modules.Ats.csproj" />
   </ItemGroup>
 </Project>

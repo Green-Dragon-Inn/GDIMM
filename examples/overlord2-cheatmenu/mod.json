@@ -9,7 +9,8 @@
   "game": { "steam_appid": 12810, "name": "Overlord II", "probe": "Overlord2.exe" },
   "multiplayer": "local",
   "settings": [
-    { "id": "key", "label": "Key that opens the menu (Windows key code)", "type": "integer", "default": 119, "min": 1, "max": 254, "note": "119 is F8." },
+    // the mod's ini wants a Windows key code (119); the player picks the key and never sees the number
+    { "id": "key", "label": "Key that opens the menu", "type": "key", "default": "F8" },
     { "id": "log", "label": "Write cheatmenu.log", "type": "boolean", "default": false }
   ],
   "install": [

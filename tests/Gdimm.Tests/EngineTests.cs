@@ -233,6 +233,66 @@ public class EngineTests
     }
 
     [Fact]
+    public void A_hotkey_is_chosen_by_name_and_written_the_way_the_mod_reads_it()
+    {
+        using var sb = new Sandbox();
+        const string extra = """
+            "settings": [ { "id": "menu", "label": "Menu key", "type": "key", "default": "F8" },
+                          { "id": "unity", "label": "Toggle key", "type": "key", "default": 45, "write": "name" } ]
+            """;
+        sb.AddMod("a.mod", "1.0.0", """[ { "op": "ini", "file": "{game}/mod.ini", "set": { "Keys": { "Menu": "{setting.menu}", "Toggle": "{setting.unity}" } } } ]""", null, extra);
+        var defs = sb.Manager.ModsFor(Sandbox.Key).Single().Manifest.Settings;
+        Assert.Equal("119", defs[0].Default);
+        Assert.Equal("F8", defs[0].Shown(defs[0].Default));
+        sb.Apply("a.mod");
+        Assert.Equal("[Keys]\nMenu=119\nToggle=Insert\n", sb.Read("mod.ini"));
+
+        sb.Manager.SetSetting(Sandbox.Key, "a.mod", "menu", "f10");        // by name, any capitals
+        sb.Manager.SetSetting(Sandbox.Key, "a.mod", "unity", "75");         // or by code
+        Assert.Contains("not a key", Assert.Throws<GdimmException>(() => sb.Manager.SetSetting(Sandbox.Key, "a.mod", "menu", "the any key")).Message);
+        sb.Apply("a.mod");
+        Assert.Equal("[Keys]\nMenu=121\nToggle=K\n", sb.Read("mod.ini"));
+        Assert.Equal("menu=121;unity=75", sb.State.Applied.Single().SettingsText);
+    }
+
+    [Fact]
+    public void A_game_that_isnt_on_Steam_is_found_in_the_folder_the_player_names_with_the_prefix_around_it()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var sb = new Sandbox();
+        Environment.SetEnvironmentVariable("GDIMM_PREFIX", null);
+        // a game installed into its own prefix, run by plain Wine: the user folder has the Linux user's name
+        var prefix = Path.Combine(sb.Root, "own-prefix", "pfx");
+        var gameDir = Path.Combine(prefix, "drive_c", "Games", "Test Game");
+        Directory.CreateDirectory(gameDir);
+        Directory.CreateDirectory(Path.Combine(prefix, "drive_c", "users", "Public"));
+        Directory.CreateDirectory(Path.Combine(prefix, "drive_c", "users", "frodo", "AppData", "Roaming"));
+        File.WriteAllText(Path.Combine(gameDir, "game.exe"), "the game");
+        File.WriteAllText(Path.Combine(prefix, "user.reg"), "WINE REGISTRY Version 2\n");
+        sb.AddMod("a.mod", "1.0.0", """[ { "op": "copy", "from": "files/options.ini", "to": "{appdata}/My Game Files/options.ini" }, { "op": "dll-override", "dlls": { "msvcr71": "native" } } ]""",
+            Sandbox.Files(("files/options.ini", "x=1")));
+
+        var game = sb.Manager.Library()[0].Manifest.Game;
+        Assert.Null(sb.Manager.Game(Sandbox.Key).Context);
+        Assert.Contains("Choose the folder", sb.Manager.Game(Sandbox.Key).WhyNot);
+        Assert.Contains("doesn't look like", Assert.Throws<GdimmException>(() => sb.Manager.SetChosenDir(game, sb.Root)).Message);
+        sb.Manager.SetChosenDir(game, gameDir);
+        var ctx = sb.Manager.Game(Sandbox.Key).Context!;
+        Assert.Equal("proton", ctx.Platform);
+        Assert.Equal(prefix, ctx.PrefixDir);
+
+        sb.Manager.SetEnabledIds(Sandbox.Key, ["a.mod"]);
+        sb.Manager.Apply(sb.Manager.Plan(sb.Manager.Game(Sandbox.Key)));
+        Assert.Equal("x=1", File.ReadAllText(Path.Combine(prefix, "drive_c", "users", "frodo", "AppData", "Roaming", "My Game Files", "options.ini")));
+        Assert.Equal("native", WineReg.Read(Path.Combine(prefix, "user.reg"))["msvcr71"]);
+
+        // a prefix named by hand wins; Proton's compatdata folder is accepted for its pfx
+        Assert.Contains("not a Wine or Proton prefix", Assert.Throws<GdimmException>(() => sb.Manager.SetChosenPrefix(game, sb.GameDir)).Message);
+        sb.Manager.SetChosenPrefix(game, sb.Root);          // sb.Root has the prefix in "pfx", like a compatdata folder
+        Assert.Equal(sb.Prefix, sb.Manager.Game(Sandbox.Key).Context!.PrefixDir);
+    }
+
+    [Fact]
     public void Byte_patches_apply_combine_and_come_out_again()
     {
         using var sb = new Sandbox();

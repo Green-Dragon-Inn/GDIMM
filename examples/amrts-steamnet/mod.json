@@ -15,6 +15,8 @@
         { "value": "borderless", "label": "Borderless (fills the screen, alt-tab friendly)" } ] },
     { "id": "resolution", "label": "Resolution", "type": "text", "default": "1920x1080",
       "note": "For example 1920x1080 or 1280x800; \"desktop\" for your desktop's size." },
+    { "id": "invite_key", "label": "Key that opens Steam's invite window", "type": "key", "default": "F8",
+      "note": "While you host. Needs the Steam overlay, which shows in windowed and borderless mode." },
     { "id": "solo_with_ai", "label": "The host can start alone against AI players", "type": "boolean", "default": true }
   ],
   "install": [
@@ -24,6 +26,7 @@
     { "op": "copy", "from": "files/dgVoodoo", "to": "{game}/dgVoodoo" },
     { "op": "copy", "from": "files/amrts_steamnet.ini", "to": "{game}/amrts_steamnet.ini" },
     { "op": "ini", "file": "{game}/amrts_steamnet.ini", "set": {
+        "Steam": { "InviteHotkey": "{setting.invite_key}" },
         "Display": { "Mode": "{setting.mode}", "Resolution": "{setting.resolution}" },
         "Game": { "SoloWithAI": "{setting.solo_with_ai}" } } },
 

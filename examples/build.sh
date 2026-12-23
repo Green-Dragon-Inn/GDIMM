@@ -42,4 +42,7 @@ pull "$A" dinput.dll "$STAGE/amrts-steamnet/windows/dinput.dll"
 stage overlord2-cheatmenu
 cp "$ROOT/../Overlord 2 Cheats/dist/cheatmenu.asi" "$STAGE/overlord2-cheatmenu/files/"
 
+# no files of its own: one Wine setting
+mkdir -p "$STAGE/bfme2-linux-sync-fix"; cp "$ROOT/examples/bfme2-linux-sync-fix/mod.json" "$STAGE/bfme2-linux-sync-fix/"
+
 for mod in "$STAGE"/*/; do "${GDIMM[@]}" pack "$mod" -o "$OUT/" --release | head -2; done

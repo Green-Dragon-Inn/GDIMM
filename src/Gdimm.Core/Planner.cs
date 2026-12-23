@@ -83,7 +83,7 @@ public sealed class Plan
         Count("put back", ChangeKind.Restore);
         Count("remove", ChangeKind.Delete);
         var settings = Changes.Count(c => c.Kind == ChangeKind.Setting);
-        if (settings > 0) parts.Add($"change {settings} Proton setting{(settings == 1 ? "" : "s")}");
+        if (settings > 0) parts.Add($"change {settings} Wine setting{(settings == 1 ? "" : "s")}");
         return parts.Count == 0 ? "Apply will update GDIMM's records." : "Apply will " + string.Join(", ", parts) + ".";
     }
 }
@@ -210,7 +210,7 @@ public static class Planner
                         {
                             if (!overrides.TryGetValue(dll, out var have)) overrides[dll] = (value, [mod.Id]);
                             else if (have.Value == value) have.Owners.Add(mod.Id);
-                            else Block($"{mod.Manifest.Name} and {byId[have.Owners[0]].Manifest.Name} want different Proton settings for {dll}.dll.", mod.Id, have.Owners[0]);
+                            else Block($"{mod.Manifest.Name} and {byId[have.Owners[0]].Manifest.Name} want different Wine settings for {dll}.dll.", mod.Id, have.Owners[0]);
                         }
                         break;
                 }
@@ -415,7 +415,9 @@ public static class Planner
         {
             if (wanted.Count > 0)
                 plan.Problems.Add(new Problem(Severity.Blocking,
-                    $"{byId[wanted.First().Value.Owners[0]].Manifest.Name} needs a Proton setting, and {ctx.Game.Name} has no Proton folder yet. Start the game once from Steam, close it, then Apply.",
+                    ctx.Game.SteamAppId is null || ctx.BuildId is null
+                        ? $"{byId[wanted.First().Value.Owners[0]].Manifest.Name} needs a Wine setting, and GDIMM doesn't know which Wine or Proton prefix {ctx.Game.Name} runs in. Choose it (the folder with drive_c and user.reg)."
+                        : $"{byId[wanted.First().Value.Owners[0]].Manifest.Name} needs a Proton setting, and {ctx.Game.Name} has no Proton folder yet. Start the game once from Steam, close it, then Apply.",
                     [.. wanted.SelectMany(w => w.Value.Owners).Distinct()]));
             return;
         }
@@ -427,14 +429,14 @@ public static class Planner
             plan.NewOverrides[dll] = new OverrideEntry(dll, previous, value, owners);
             if (now.GetValueOrDefault(dll) == value) continue;
             plan.OverrideEdits.Add((dll, value));
-            plan.Changes.Add(new Change(ChangeKind.Setting, $"Proton: load the mod's {dll}.dll", string.Join(", ", owners.Select(o => byId[o].Manifest.Name))));
+            plan.Changes.Add(new Change(ChangeKind.Setting, $"Wine: use the game folder's {dll}.dll", string.Join(", ", owners.Select(o => byId[o].Manifest.Name))));
         }
         foreach (var known in state.Overrides.Values)
         {
             if (wanted.ContainsKey(known.Dll)) continue;
             if (now.GetValueOrDefault(known.Dll) != known.Value) continue;      // changed by hand since: leave it
             plan.OverrideEdits.Add((known.Dll, known.Previous));
-            plan.Changes.Add(new Change(ChangeKind.Setting, $"Proton: {known.Dll}.dll as before", ""));
+            plan.Changes.Add(new Change(ChangeKind.Setting, $"Wine: {known.Dll}.dll as before", ""));
         }
         if (!plan.NewOverrides.Keys.OrderBy(k => k).SequenceEqual(state.Overrides.Keys.OrderBy(k => k), StringComparer.OrdinalIgnoreCase)) plan.AppliedChanged = true;
     }

@@ -104,7 +104,15 @@ see open questions.
 **The fingerprint is made from contents.** It hashes the build ids and non-default settings of the
 mods marked `"multiplayer": "everyone"`. Version numbers, names and local-only mods are not in it.
 So it can't be fooled by two different files that both say 1.5.0, and a UI mod doesn't make it
-differ. The Windows and Linux builds give the same fingerprint for the same mods (checked).
+differ. The Windows and Linux builds give the same fingerprint for the same mods (checked). In the
+window it is just "Fingerprint", in a box of its own: it is a check of the mod list, whatever the
+reason for comparing.
+
+**Games that aren't on Steam are the same thing with a folder chosen by hand.** A mod names the game
+by an id of our own instead of a Steam number, and the player points at the folder once. Nothing else
+in the engine cares where a game came from. On Linux the one extra thing is the Wine prefix, which
+Steam would have told us; a game installed inside its prefix (as BFME2 is) gives it away by its path.
+A game's own launcher stays out of this: the manager changes files, the launcher starts the game.
 
 **Versioning is enforced where the file is made.** We both forget to bump. So: `version` is
 required and must be comparable; a plain `gdimm pack` labels the build `-dev.<build id>` so it can't
@@ -113,7 +121,7 @@ contents, and records each release in a file that goes into git. On the receivin
 a known version number but other contents is accepted with a warning that names the problem, because
 the friend receiving it can't fix it.
 
-**The Proton DLL override is set in the prefix's registry**, not in Steam's launch options. Launch
+**The Wine DLL override is set in the prefix's registry**, not in Steam's launch options. Launch
 options live in a file Steam rewrites while it runs, per account. The registry of the game's prefix
 is only in use while the game runs, and is the same place `winecfg` writes to.
 
@@ -189,9 +197,54 @@ The SupCom manager's `sc2mod.json` maps almost one-to-one onto this, so its 13 m
 converted by a script rather than by hand. I'd do this next, because it is the proof that the design
 is as universal as it claims.
 
-What does **not** fit, and shouldn't be forced to: the ATS convoy launcher. It isn't a mod installer;
-it clones profiles, computes perk codes and starts the game from a trimmed copy. The useful overlap
-is small (finding Steam, the code-comparing idea). GDIMM could offer it a button, not replace it.
+## Modules
+
+A package is a list of file changes. The ATS convoy launcher is not that: it reads encrypted saves,
+edits perks in them, trades codes between players, and starts the game from a trimmed copy. No list
+of steps expresses it, and letting packages carry code to do it would give up everything the package
+format is for.
+
+So the manager has a second kind of thing: a **module**, a page for one game that is part of the
+manager itself (`IGameModule` in `src/Gdimm.App/Ui.cs`). A module gets a tab next to "Mods" on its
+game, the game's folder from the manager, the shared look, and a line at the bottom of the window to
+talk to the player.
+
+The first module is the ATS convoy launcher, and it is the argument for the idea:
+
+- The launcher's logic (`launcher/windows/Core.cs` in the American Truck Sim project, about 1,600
+  lines) is compiled into the manager **unchanged**. It was written in C# already, to run inside
+  PowerShell on Windows.
+- Today that logic exists twice, in C# and in Python, with a test that keeps the two in step, because
+  no single program ran on both systems without installing something. The manager is such a program.
+  The page (`AtsConvoyModule.cs`, about 350 lines) replaces both of the launcher's windows.
+- It uses the same convoy saves and the same codes, so players on the page and players on the old
+  launcher can be in one crew. A crew code made by the Python launcher was read by the page.
+
+What this costs:
+
+- **A module ships with the manager.** A new or changed module means a new manager for everyone,
+  where a mod is just a new file. That is right for the few tools that need it and wrong for
+  anything a package could do.
+- **The source is in the other project.** The manager's build takes `Core.cs` from
+  `../American Truck Sim` when it is there, and builds without the ATS page when it isn't. If the page
+  becomes the launcher, the file should move here and the PowerShell and Python editions retire.
+- **The launcher's version label** is filled in by its own build script. Compiled in here it says
+  `v0.0.0-dev`, which other players' lists show as a different build.
+
+Tested only as far as reading goes; see the README's status.
+
+## The window
+
+Reworked after the first look at it (2026-12-22):
+
+- **Dark, with rounded surfaces.** One charcoal background, cards a shade lighter, one green.
+- **One column instead of three panels.** The games are a strip across the top (it wraps when there
+  are many). A game's mods are cards; a card opens in place. Nothing is selected in one panel to be
+  shown in another.
+- **Three sections per mod**: Information, Mod settings, What changes. "Mod settings" is left out for
+  a mod that has none. The section stays the same while going from mod to mod.
+- **Apply and All off stay at the bottom**, with what Apply would do, because they act on the whole
+  game and not on one mod.
 
 ## Not built, with what I'd do
 
@@ -221,3 +274,8 @@ is small (finding Steam, the code-comparing idea). GDIMM could offer it a button
    differs becomes "the original" and is restored on All off. Putting the game back to stock first
    (Steam's Verify) is the clean start. Should the manager offer that check?
 6. **Is `.gdimod` the name?**
+7. **Should the fingerprint count every mod, or only the ones everyone needs?** Today a mod marked
+   as changing only your own game is left out, so a personal UI mod doesn't make two friends' codes
+   differ. If the fingerprint is to be a plain "do we have the same list", it should count them all.
+   Both are one line of code; the choice is what a mismatch should mean.
+8. **Should the ATS launcher move in?** See Modules.

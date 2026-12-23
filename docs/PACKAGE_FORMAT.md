@@ -48,7 +48,21 @@ Comments and trailing commas are allowed. Every problem in a `mod.json` is repor
 where it is (`install[2].to: …`).
 
 The probe also tells the manager what kind of game it is on Linux: an `.exe` means the Windows game
-under Proton, anything else the game's own Linux version.
+under Wine or Proton, anything else the game's own Linux version.
+
+### A game that isn't on Steam
+
+```json
+"game": { "id": "bfme2", "name": "The Battle for Middle-earth II", "probe": "lotrbfme2.exe" }
+```
+
+The game shows in the manager as soon as a mod for it is added, as "not found". The player chooses
+its folder once ("Change…" under the game's name, or `gdimm folder GAME DIR`); the probe makes sure it
+is the right one. A Steam game in an unusual place is pointed to the same way.
+
+On Linux, `{documents}`, `{appdata}` and `dll-override` need the game's Wine or Proton prefix. For a
+game installed inside its prefix (`…/pfx/drive_c/BFME2`) the manager finds it by itself. Otherwise
+the player chooses it the same way (`gdimm prefix GAME DIR`): the folder with `drive_c` in it.
 
 ## Paths
 
@@ -170,12 +184,17 @@ The step is only done when all of it holds. `platform` is any of `windows`, `pro
   { "id": "fog", "label": "Fog of war", "type": "boolean", "default": true, "true": "on", "false": "off" },
   { "id": "mode", "label": "How the game is shown", "type": "choice", "default": "fullscreen",
     "choices": [ { "value": "fullscreen", "label": "Fullscreen" }, { "value": "windowed", "label": "A window" } ] },
-  { "id": "exclude", "label": "Guardians bots never get", "type": "text", "default": "" }
+  { "id": "exclude", "label": "Guardians bots never get", "type": "text", "default": "" },
+  { "id": "menu_key", "label": "Key that opens the menu", "type": "key", "default": "F8" }
 ]
 ```
 
 The manager shows them in the window. They reach the game through `ini` steps and `when`. A boolean
-is written as `1`/`0` unless `true`/`false` say otherwise. For a mod with `"multiplayer":
+is written as `1`/`0` unless `true`/`false` say otherwise.
+
+A `key` is a keyboard key. The player picks it by pressing it and only ever sees its name. It is
+written as the Windows key code (`119` for F8), which is what most mods for Windows games read;
+`"write": "name"` writes `F8` instead. The default can be given either way. For a mod with `"multiplayer":
 "everyone"`, values that differ from the defaults count in the fingerprint.
 
 ## Versions

@@ -20,11 +20,12 @@ static class Program
           gdimm set GAME ID...             exactly these on, all others off
           gdimm alloff GAME                back to the normal game
           gdimm apply GAME                 make the game match the list again (after a game update, or Steam's Verify)
-          gdimm status GAME                what is in the game now, and the multiplayer fingerprint
+          gdimm status GAME                what is in the game now, and its fingerprint
           gdimm compare GAME [FILE]        compare with a friend's status (pasted, or from a file)
           gdimm option GAME ID [NAME [VALUE]]   a mod's settings; VALUE "default" resets one
           gdimm remove GAME ID             take a mod's file out of the list
           gdimm folder GAME [DIR|auto]     say where a game is, when Steam doesn't know it
+          gdimm prefix GAME [DIR|auto]     Linux: the Wine/Proton prefix of a game that Steam doesn't run
 
         FOR MOD MAKERS
           gdimm init DIR                   start a mod: writes an example mod.json
@@ -94,6 +95,15 @@ static class Program
                     Console.WriteLine("Removed.");
                     return 0;
                 case "folder": return Folder(manager, args);
+                case "prefix":
+                {
+                    Need(args, 1, "prefix GAME [DIR|auto]");
+                    var game = manager.FindGame(args[0]);
+                    if (args.Count > 1) manager.SetChosenPrefix(game.Game, args[1] == "auto" ? null : args[1]);
+                    game = manager.Game(game.Game.Key);
+                    Console.WriteLine(game.Context?.PrefixDir ?? (game.Context is null ? game.WhyNot : game.Context.Platform == "proton" ? "No prefix known for this game." : "This game doesn't run in Wine here."));
+                    return 0;
+                }
                 default:
                     throw new GdimmException($"'{command}' is not a command. 'gdimm help' lists them.");
             }
@@ -217,6 +227,7 @@ static class Program
         var game = manager.FindGame(args[0]);
         var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
         Console.WriteLine($"{ctx.GameDir}  [{ctx.Platform}{(ctx.BuildId is { Length: > 0 } b ? ", build " + b : "")}]");
+        if (ctx.Platform == "proton") Console.WriteLine("prefix: " + (ctx.PrefixDir ?? "not known (gdimm prefix GAME DIR)"));
         Console.Write(manager.Report(game));
         var plan = manager.Plan(game);
         foreach (var note in plan.Notes) Console.WriteLine("note: " + note);
@@ -262,9 +273,11 @@ static class Program
                 SettingType.Integer => $"a number{(def.Min is { } lo ? " from " + lo : "")}{(def.Max is { } hi ? " to " + hi : "")}",
                 SettingType.Boolean => "true or false",
                 SettingType.Choice => string.Join(" | ", def.Choices.Select(c => c.Value)),
+                SettingType.Key => "a key, like F8 or K",
                 _ => "text",
             };
-            Console.WriteLine($"{def.Id} = {values[def.Id]}{(values[def.Id] == def.Default ? "" : $"  (default {def.Default})")}\n    {def.Label}: {range}{(def.Note is null ? "" : "\n    " + def.Note)}");
+            string Show(string v) => def.Type == SettingType.Key ? def.Shown(v) : v;
+            Console.WriteLine($"{def.Id} = {Show(values[def.Id])}{(values[def.Id] == def.Default ? "" : $"  (default {Show(def.Default)})")}\n    {def.Label}: {range}{(def.Note is null ? "" : "\n    " + def.Note)}");
         }
         return 0;
     }

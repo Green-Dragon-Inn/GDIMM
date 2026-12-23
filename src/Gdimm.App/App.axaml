@@ -1,21 +1,38 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="Gdimm.App.App"
-             RequestedThemeVariant="Default">
+             RequestedThemeVariant="Dark">
   <Application.Resources>
-    <!-- the dragon's green, for ticks, the Apply button and the selection -->
-    <Color x:Key="SystemAccentColor">#2F7D4F</Color>
-    <Color x:Key="SystemAccentColorDark1">#28693F</Color>
-    <Color x:Key="SystemAccentColorDark2">#205533</Color>
-    <Color x:Key="SystemAccentColorDark3">#184127</Color>
-    <Color x:Key="SystemAccentColorLight1">#3F9562</Color>
-    <Color x:Key="SystemAccentColorLight2">#5BAE7C</Color>
-    <Color x:Key="SystemAccentColorLight3">#7FC79A</Color>
+    <!-- a dark, quiet look: charcoal surfaces, one green, rounded corners everywhere -->
+    <SolidColorBrush x:Key="BgBrush" Color="#1B1D21" />
+    <SolidColorBrush x:Key="BarBrush" Color="#141619" />
+    <SolidColorBrush x:Key="CardBrush" Color="#25282D" />
+    <SolidColorBrush x:Key="CardHoverBrush" Color="#2C3036" />
+    <SolidColorBrush x:Key="CardBorderBrush" Color="#33373E" />
+    <SolidColorBrush x:Key="InsetBrush" Color="#1E2125" />
+    <SolidColorBrush x:Key="DimBrush" Color="#9BA1AA" />
+    <SolidColorBrush x:Key="AccentBrush" Color="#3E9E68" />
+    <SolidColorBrush x:Key="AccentTextBrush" Color="#6FCF97" />
+    <SolidColorBrush x:Key="ProblemBrush" Color="#F2777C" />
+    <SolidColorBrush x:Key="WarnBrush" Color="#E3B062" />
+    <CornerRadius x:Key="ControlCornerRadius">7</CornerRadius>
+    <CornerRadius x:Key="OverlayCornerRadius">10</CornerRadius>
+    <FontFamily x:Key="Mono">Cascadia Mono,Consolas,DejaVu Sans Mono,monospace</FontFamily>
   </Application.Resources>
   <Application.Styles>
-    <FluentTheme />
+    <FluentTheme>
+      <FluentTheme.Palettes>
+        <ColorPaletteResources x:Key="Dark" Accent="#3E9E68" RegionColor="#1B1D21" AltHigh="#1B1D21" AltMedium="#1E2125"
+                               ChromeMedium="#25282D" ChromeMediumLow="#25282D" ChromeLow="#1E2125" ListLow="#2C3036" ListMedium="#33373E"
+                               BaseHigh="#E8EAED" ErrorText="#F2777C" />
+      </FluentTheme.Palettes>
+    </FluentTheme>
+
+    <Style Selector="Window">
+      <Setter Property="Background" Value="{StaticResource BgBrush}" />
+    </Style>
     <Style Selector="TextBlock.dim">
-      <Setter Property="Opacity" Value="0.65" />
+      <Setter Property="Foreground" Value="{StaticResource DimBrush}" />
     </Style>
     <Style Selector="TextBlock.small">
       <Setter Property="FontSize" Value="12" />
@@ -23,11 +40,92 @@
     <Style Selector="TextBlock.heading">
       <Setter Property="FontSize" Value="11" />
       <Setter Property="FontWeight" Value="SemiBold" />
-      <Setter Property="Opacity" Value="0.6" />
-      <Setter Property="LetterSpacing" Value="0.8" />
+      <Setter Property="Foreground" Value="{StaticResource DimBrush}" />
+      <Setter Property="LetterSpacing" Value="0.9" />
     </Style>
     <Style Selector="TextBlock.problem">
-      <Setter Property="Foreground" Value="#D13438" />
+      <Setter Property="Foreground" Value="{StaticResource ProblemBrush}" />
+    </Style>
+    <Style Selector="TextBlock.good">
+      <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+    </Style>
+    <Style Selector="TextBlock.warn">
+      <Setter Property="Foreground" Value="{StaticResource WarnBrush}" />
+    </Style>
+
+    <!-- a surface that things sit on -->
+    <Style Selector="Border.card">
+      <Setter Property="Background" Value="{StaticResource CardBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+    </Style>
+    <Style Selector="Border.inset">
+      <Setter Property="Background" Value="{StaticResource InsetBrush}" />
+      <Setter Property="CornerRadius" Value="9" />
+      <Setter Property="Padding" Value="16,14" />
+    </Style>
+    <Style Selector="Border.modhead">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="14,11" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Border.modhead:pointerover">
+      <Setter Property="Background" Value="{StaticResource CardHoverBrush}" />
+    </Style>
+
+    <!-- a row of rounded choices: the games across the top, the sections inside a mod -->
+    <Style Selector="ListBox.pills">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="ItemsPanel">
+        <ItemsPanelTemplate>
+          <StackPanel Orientation="Horizontal" Spacing="6" />
+        </ItemsPanelTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="ListBox.pills.games ListBoxItem">
+      <Setter Property="Margin" Value="0,2,6,2" />
+    </Style>
+    <Style Selector="ListBox.pills ListBoxItem">
+      <Setter Property="Padding" Value="14,6" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="CornerRadius" Value="15" />
+      <Setter Property="Foreground" Value="{StaticResource DimBrush}" />
+    </Style>
+    <Style Selector="ListBox.pills ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="CornerRadius" Value="15" />
+    </Style>
+    <Style Selector="ListBox.pills ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource CardHoverBrush}" />
+    </Style>
+    <Style Selector="ListBox.pills ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource CardBorderBrush}" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+    <Style Selector="ListBox.pills ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource CardBorderBrush}" />
+    </Style>
+    <Style Selector="ListBox.pills ListBoxItem:selected:focus /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource CardBorderBrush}" />
+    </Style>
+    <Style Selector="ListBox.pills.games ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+    </Style>
+    <Style Selector="ListBox.pills.games ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+    </Style>
+    <Style Selector="ListBox.pills.games ListBoxItem:selected:focus /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+    </Style>
+
+    <Style Selector="Button">
+      <Setter Property="Padding" Value="13,6" />
+    </Style>
+    <Style Selector="Button.quiet">
+      <Setter Property="Background" Value="Transparent" />
     </Style>
   </Application.Styles>
 </Application>

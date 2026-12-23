@@ -19,14 +19,26 @@ public sealed record GameRef(string Key, int? SteamAppId, string Name, IReadOnly
 
 public sealed record Requirement(string Id, VersionRange? Range);
 
-public enum SettingType { Integer, Boolean, Choice, Text }
+public enum SettingType { Integer, Boolean, Choice, Text, Key }
 
 public sealed record SettingChoice(string Value, string Label);
 
 public sealed record SettingDef(
     string Id, string Label, SettingType Type, string Default, long? Min, long? Max,
-    IReadOnlyList<SettingChoice> Choices, string? Note, string TrueText, string FalseText)
+    IReadOnlyList<SettingChoice> Choices, string? Note, string TrueText, string FalseText, bool KeyAsName = false)
 {
+    /// <summary>The value as the manager stores it: a key becomes its key code, whatever way it was written.</summary>
+    public string Normalize(string value) => Type == SettingType.Key && KeyNames.TryParse(value, out var code) ? code.ToString() : value;
+
+    /// <summary>The value as a player reads it: "F8" for the key 119.</summary>
+    public string Shown(string value) => Type switch
+    {
+        SettingType.Key when int.TryParse(value, out var code) => KeyNames.Name(code),
+        SettingType.Choice => Choices.FirstOrDefault(c => c.Value == value)?.Label ?? value,
+        SettingType.Boolean => value == "true" ? "on" : "off",
+        _ => value,
+    };
+
     /// <summary>null when the value is fine, else what is wrong with it.</summary>
     public string? Check(string value)
     {
@@ -39,6 +51,8 @@ public sealed record SettingDef(
                 return null;
             case SettingType.Boolean:
                 return value is "true" or "false" ? null : $"{Label}: use true or false";
+            case SettingType.Key:
+                return KeyNames.TryParse(value, out _) ? null : $"{Label}: '{value}' is not a key (examples: F8, K, Insert, Numpad5)";
             case SettingType.Choice:
                 return Choices.Any(c => c.Value == value) ? null : $"{Label}: '{value}' is not one of {string.Join(", ", Choices.Select(c => c.Value))}";
             default:
@@ -47,7 +61,12 @@ public sealed record SettingDef(
     }
 
     /// <summary>The value as it is written into the game's files.</summary>
-    public string Render(string value) => Type == SettingType.Boolean ? (value == "true" ? TrueText : FalseText) : value;
+    public string Render(string value) => Type switch
+    {
+        SettingType.Boolean => value == "true" ? TrueText : FalseText,
+        SettingType.Key when KeyAsName && int.TryParse(value, out var code) => KeyNames.Name(code),
+        _ => value,
+    };
 }
 
 /// <summary>A step is only done when all of this holds.</summary>
@@ -371,8 +390,9 @@ public sealed class Manifest
                     "boolean" => SettingType.Boolean,
                     "choice" => SettingType.Choice,
                     "text" => SettingType.Text,
+                    "key" => SettingType.Key,
                     null => SettingType.Text,
-                    var other => Fail(where + "type", $"'{other}' must be integer, boolean, choice or text"),
+                    var other => Fail(where + "type", $"'{other}' must be integer, boolean, choice, text or key"),
                 };
                 var choices = new List<SettingChoice>();
                 if (o["choices"] is JsonArray ca)
@@ -386,8 +406,11 @@ public sealed class Manifest
                 if (type == SettingType.Choice && choices.Count == 0) Error(where + "choices", "a choice needs its list of choices");
                 if (o["default"] is null) Error(where + "default", "is missing");
                 long? Num(string key) => o[key] is JsonValue nv && nv.TryGetValue<long>(out var n) ? n : null;
+                var writeAs = Str(o, "write", where);
+                if (writeAs is not (null or "code" or "name")) Error(where + "write", "must be \"code\" (the Windows key code, like 119) or \"name\" (like F8)");
                 var def = new SettingDef(id, Str(o, "label", where) ?? id, type, Scalar(o["default"]), Num("min"), Num("max"), choices,
-                    Str(o, "note", where), Str(o, "true", where) ?? "1", Str(o, "false", where) ?? "0");
+                    Str(o, "note", where), Str(o, "true", where) ?? "1", Str(o, "false", where) ?? "0", writeAs == "name");
+                def = def with { Default = def.Normalize(def.Default) };
                 if (o["default"] is not null && def.Check(def.Default) is { } problem) Error(where + "default", problem);
                 list.Add(def);
             }

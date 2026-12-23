@@ -34,7 +34,21 @@ public sealed class GameContext
     }
 
     /// <summary>Finds the game: the folder the player chose, else Steam.</summary>
-    public static GameContext? Locate(GameRef game, string? chosenDir, out string whyNot)
+    public static GameContext? Locate(GameRef game, string? chosenDir, out string whyNot) => Locate(game, chosenDir, null, out whyNot);
+
+    /// <summary>
+    /// The Wine prefix a game folder is inside of, for games installed into their own prefix (pfx/drive_c/Game):
+    /// the folder that has drive_c and user.reg in it.
+    /// </summary>
+    public static string? PrefixAround(string gameDir)
+    {
+        for (var dir = new DirectoryInfo(Path.GetFullPath(gameDir)); dir?.Parent is not null; dir = dir.Parent)
+            if (dir.Name.Equals("drive_c", StringComparison.OrdinalIgnoreCase) && File.Exists(Path.Combine(dir.Parent.FullName, "user.reg")))
+                return dir.Parent.FullName;
+        return null;
+    }
+
+    public static GameContext? Locate(GameRef game, string? chosenDir, string? chosenPrefix, out string whyNot)
     {
         whyNot = "";
         string? dir = null;
@@ -75,7 +89,11 @@ public sealed class GameContext
             platform = windowsBuild ? "proton" : "linux";
             if (windowsBuild)
             {
+                // the one named by hand, else Steam's for this game, else the one the game is installed inside of
                 prefix = Environment.GetEnvironmentVariable("GDIMM_PREFIX");
+                if (string.IsNullOrEmpty(prefix)) prefix = chosenPrefix;
+                if (string.IsNullOrEmpty(prefix) && buildId is not null) prefix = Steam.ProtonPrefix(game.SteamAppId!.Value);
+                if (string.IsNullOrEmpty(prefix)) prefix = PrefixAround(dir);
                 if (string.IsNullOrEmpty(prefix)) prefix = game.SteamAppId is { } id ? Steam.ProtonPrefix(id) : null;
             }
         }
@@ -108,10 +126,12 @@ public sealed class GameContext
                 {
                     if (PrefixDir is null)
                     {
-                        whyNot = $"{Game.Name} has no Proton folder yet. Start the game once from Steam, close it, then try again.";
+                        whyNot = Game.SteamAppId is null
+                            ? $"GDIMM doesn't know which Wine or Proton prefix {Game.Name} runs in. Choose it (the folder with drive_c and user.reg)."
+                            : $"{Game.Name} has no Proton folder yet. Start the game once from Steam, close it, then try again.";
                         return null;
                     }
-                    var user = Path.Combine(PrefixDir, "drive_c", "users", "steamuser");
+                    var user = WineUserDir(PrefixDir);
                     return root switch
                     {
                         "documents" => FirstExisting(Path.Combine(user, "Documents"), Path.Combine(user, "My Documents")),
@@ -132,6 +152,17 @@ public sealed class GameContext
         }
         whyNot = $"{{{root}}} doesn't exist for {(Platform == "linux" ? "the Linux version of a game" : "a Windows game")}; the mod needs a \"when\" for this step.";
         return null;
+    }
+
+    /// <summary>Proton's user is always "steamuser"; plain Wine uses the Linux user's name.</summary>
+    static string WineUserDir(string prefix)
+    {
+        var users = Path.Combine(prefix, "drive_c", "users");
+        var steamUser = Path.Combine(users, "steamuser");
+        if (Directory.Exists(steamUser) || !Directory.Exists(users)) return steamUser;
+        var own = Path.Combine(users, Environment.UserName);
+        if (Directory.Exists(own)) return own;
+        return Directory.EnumerateDirectories(users).FirstOrDefault(d => !Path.GetFileName(d).Equals("Public", StringComparison.OrdinalIgnoreCase)) ?? steamUser;
     }
 
     static string FirstExisting(params string[] paths) => paths.FirstOrDefault(Directory.Exists) ?? paths[0];

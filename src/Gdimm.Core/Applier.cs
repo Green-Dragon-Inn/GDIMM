@@ -104,7 +104,7 @@ public static class Applier
 
             if (plan.OverrideEdits.Count > 0)
             {
-                progress?.Invoke("Proton settings");
+                progress?.Invoke("Wine settings");
                 WineReg.Apply(Path.Combine(ctx.PrefixDir!, "user.reg"), plan.OverrideEdits);
             }
             state.Overrides.Clear();

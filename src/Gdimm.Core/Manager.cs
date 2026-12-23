@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 namespace Gdimm.Core;
 
 /// <summary>
-/// The multiplayer fingerprint: eight characters that are the same for two players exactly when the mods that every
+/// The fingerprint: eight characters that are the same for two players exactly when the mods that every
 /// player needs are the same builds with the same settings. Friends compare it before they start a game.
 /// </summary>
 public static class Fingerprint
@@ -299,6 +299,7 @@ public sealed class Manager
         var def = package.Manifest.Settings.FirstOrDefault(s => s.Id == settingId)
             ?? throw new GdimmException($"{package.Manifest.Name} has no setting '{settingId}' (it has: {string.Join(", ", package.Manifest.Settings.Select(s => s.Id))}).");
         if (value is not null && def.Check(value) is { } problem) throw new GdimmException(problem);
+        if (value is not null) value = def.Normalize(value);
         var game = GameConfig(gameKey);
         if (game["settings"] is not JsonObject all) game["settings"] = all = new JsonObject();
         if (all[modId] is not JsonObject mine) all[modId] = mine = new JsonObject();
@@ -318,9 +319,34 @@ public sealed class Manager
         SaveConfig();
     }
 
+    public string? ChosenPrefix(string gameKey) => GameConfig(gameKey)["prefix"]?.GetValue<string>();
+
+    /// <summary>For a Windows game on Linux that isn't run by Steam: the Wine or Proton prefix it runs in.</summary>
+    public void SetChosenPrefix(GameRef game, string? dir)
+    {
+        if (dir is not null)
+        {
+            // Proton's "compatdata" folder has the prefix in pfx
+            if (!File.Exists(Path.Combine(dir, "user.reg")) && File.Exists(Path.Combine(dir, "pfx", "user.reg"))) dir = Path.Combine(dir, "pfx");
+            if (!File.Exists(Path.Combine(dir, "user.reg")))
+                throw new GdimmException($"{dir} is not a Wine or Proton prefix: there is no user.reg in it. It is the folder that has drive_c in it.");
+        }
+        if (dir is null) GameConfig(game.Key).Remove("prefix");
+        else GameConfig(game.Key)["prefix"] = Path.GetFullPath(dir);
+        SaveConfig();
+    }
+
     // ---- games
 
-    public GameContext? Locate(GameRef game, out string whyNot) => GameContext.Locate(game, ChosenDir(game.Key), out whyNot);
+    public GameContext? Locate(GameRef game, out string whyNot) => GameContext.Locate(game, ChosenDir(game.Key), ChosenPrefix(game.Key), out whyNot);
+
+    readonly List<GameRef> _extraGames = [];
+
+    /// <summary>A game that is listed even without a mod for it, because a module of the manager is for it.</summary>
+    public void RegisterGame(GameRef game)
+    {
+        if (_extraGames.All(g => g.Key != game.Key)) _extraGames.Add(game);
+    }
 
     /// <summary>The games there are mods for in the library.</summary>
     public IReadOnlyList<GameInfo> Games()
@@ -332,6 +358,12 @@ public sealed class Manager
             var game = group.OrderByDescending(p => p.Manifest.Version).First().Manifest.Game;
             var ctx = Locate(game, out var whyNot);
             games.Add(new GameInfo(game, ctx, whyNot, group.Count()));
+        }
+        foreach (var game in _extraGames.Where(e => games.All(g => g.Game.Key != e.Key)))
+        {
+            // only when it is on this PC: a module for a game the player doesn't have is not worth a line
+            var ctx = Locate(game, out var whyNot);
+            if (ctx is not null) games.Add(new GameInfo(game, ctx, whyNot, 0));
         }
         return [.. games.OrderBy(g => g.Game.Name, StringComparer.OrdinalIgnoreCase)];
     }
