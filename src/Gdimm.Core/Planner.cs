@@ -134,7 +134,8 @@ public static class Planner
         return ordered;
     }
 
-    public static Plan Build(GameContext ctx, GameState state, IReadOnlyList<EnabledMod> enabled, HashCache hashes)
+    /// <param name="knownNames">The names of mods that are in the list but off, so a message can say "needs GOME Mod Loader" instead of its id.</param>
+    public static Plan Build(GameContext ctx, GameState state, IReadOnlyList<EnabledMod> enabled, HashCache hashes, IReadOnlyDictionary<string, string>? knownNames = null)
     {
         var mods = Order(enabled);
         var plan = new Plan { Context = ctx, NewApplied = [.. mods.Select(m => m.ToApplied())] };
@@ -154,7 +155,9 @@ public static class Planner
             foreach (var requirement in m.Requires)
             {
                 if (!byId.TryGetValue(requirement.Id, out var needed))
-                    Block($"{m.Name} needs the mod '{requirement.Id}'{(requirement.Range is null ? "" : " " + requirement.Range)}, which is not on.", m.Id);
+                    Block(knownNames is not null && knownNames.TryGetValue(requirement.Id, out var known)
+                        ? $"{m.Name} needs {known}, which is off."
+                        : $"{m.Name} needs the mod '{requirement.Id}'{(requirement.Range is null ? "" : " " + requirement.Range)}, which is not in your list. Ask whoever gave you {m.Name} for it.", m.Id);
                 else if (requirement.Range is { } range && !range.Allows(needed.Manifest.Version))
                     Block($"{m.Name} needs {needed.Manifest.Name} {range}; you have {needed.Manifest.Version}.", m.Id, needed.Id);
             }

@@ -1,0 +1,120 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:app="using:Gdimm.App"
+        x:Class="Gdimm.App.MainWindow"
+        Title="Green Dragon Inn Mod Manager"
+        Width="1180" Height="760" MinWidth="940" MinHeight="580"
+        DragDrop.AllowDrop="True">
+  <Grid ColumnDefinitions="250,*">
+
+    <!-- the games there are mods for -->
+    <Border Grid.Column="0" Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}" Padding="14,16,14,14">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Top" Margin="2,0,0,18">
+          <TextBlock Text="Green Dragon Inn" FontSize="19" FontWeight="SemiBold" />
+          <TextBlock Text="Mod Manager" Classes="dim" />
+        </StackPanel>
+        <TextBlock DockPanel.Dock="Top" Text="GAMES" Classes="heading" Margin="2,0,0,6" />
+        <StackPanel DockPanel.Dock="Bottom" Spacing="8">
+          <Button x:Name="AddButton" Content="Add mod…" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+          <TextBlock x:Name="VersionText" Classes="dim small" HorizontalAlignment="Center" />
+        </StackPanel>
+        <ListBox x:Name="GamesList" Background="Transparent" Margin="-6,0,-6,10">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="app:GameItem">
+              <StackPanel Margin="0,2">
+                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{Binding Sub}" Classes="dim small" TextTrimming="CharacterEllipsis" />
+              </StackPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+    </Border>
+
+    <!-- nothing added yet -->
+    <StackPanel x:Name="EmptyState" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="10" MaxWidth="460">
+      <TextBlock Text="No mods yet" FontSize="24" FontWeight="SemiBold" HorizontalAlignment="Center" />
+      <TextBlock TextWrapping="Wrap" TextAlignment="Center" Classes="dim"
+                 Text="Drop a mod file (.gdimod) anywhere on this window, or press “Add mod…”. The manager finds the game it is for by itself." />
+      <TextBlock x:Name="EmptyMessage" TextWrapping="Wrap" TextAlignment="Center" Classes="problem" />
+    </StackPanel>
+
+    <Grid x:Name="GameView" Grid.Column="1" RowDefinitions="Auto,*,Auto" ColumnDefinitions="*,370" IsVisible="False">
+
+      <!-- which game, and where it is -->
+      <Grid Grid.Row="0" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto" Margin="22,16,18,12">
+        <StackPanel>
+          <TextBlock x:Name="GameName" FontSize="22" FontWeight="SemiBold" />
+          <TextBlock x:Name="GamePath" Classes="dim small" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+        </StackPanel>
+        <Button x:Name="FolderButton" Grid.Column="1" Content="Change folder…" VerticalAlignment="Center" />
+      </Grid>
+
+      <!-- its mods -->
+      <ListBox x:Name="ModsList" Grid.Row="1" Grid.Column="0" Margin="14,0,0,0" Background="Transparent">
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="app:ModItem">
+            <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,3">
+              <CheckBox IsChecked="{Binding Enabled}" VerticalAlignment="Center" MinWidth="0" Margin="0,0,6,0" />
+              <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{Binding Status}" Classes="small" Classes.dim="{Binding !HasProblem}" Classes.problem="{Binding HasProblem}" TextTrimming="CharacterEllipsis" />
+              </StackPanel>
+              <TextBlock Grid.Column="2" Text="{Binding Version}" Classes="dim" VerticalAlignment="Center" Margin="12,0,4,0" />
+            </Grid>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+
+      <!-- the mod that is selected -->
+      <Border Grid.Row="1" Grid.Column="1" Margin="12,0,18,0" Padding="16,12" CornerRadius="6"
+              Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel x:Name="Details" Spacing="6" Margin="0,0,12,0" />
+        </ScrollViewer>
+      </Border>
+
+      <!-- what Apply would do, and the buttons -->
+      <Border Grid.Row="2" Grid.ColumnSpan="2" Margin="22,12,18,16">
+        <Grid ColumnDefinitions="*,Auto">
+          <StackPanel VerticalAlignment="Bottom" Spacing="4" Margin="0,0,16,0">
+            <ItemsControl x:Name="ProblemList">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="app:Line">
+                  <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Classes.problem="{Binding Bad}" Classes.dim="{Binding !Bad}" Margin="0,1" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock x:Name="SummaryText" TextWrapping="Wrap" FontWeight="SemiBold" />
+            <ScrollViewer MaxHeight="96" VerticalScrollBarVisibility="Auto" x:Name="ChangesScroll">
+              <ItemsControl x:Name="ChangeList">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="app:Line">
+                    <TextBlock Text="{Binding Text}" Classes="dim small" TextTrimming="CharacterEllipsis" FontFamily="Cascadia Mono,Consolas,DejaVu Sans Mono,monospace" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </StackPanel>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="18" VerticalAlignment="Bottom">
+            <StackPanel VerticalAlignment="Bottom">
+              <TextBlock Text="MULTIPLAYER FINGERPRINT" Classes="heading" />
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <TextBlock x:Name="FingerprintText" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center" MinWidth="118"
+                           FontFamily="Cascadia Mono,Consolas,DejaVu Sans Mono,monospace"
+                           ToolTip.Tip="The same for everyone who has the same mods, versions and settings. Compare it with your friends before you play." />
+                <Button x:Name="CopyButton" Content="Copy" ToolTip.Tip="Copies the fingerprint and the list of mods, to paste into a chat" />
+                <Button x:Name="CompareButton" Content="Compare…" ToolTip.Tip="Paste what a friend copied, and see what differs" />
+              </StackPanel>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom">
+              <Button x:Name="AllOffButton" Content="All off" ToolTip.Tip="Back to the normal game, exactly as it was" />
+              <Button x:Name="ApplyButton" Content="Apply" Classes="accent" MinWidth="96" HorizontalContentAlignment="Center" />
+            </StackPanel>
+          </StackPanel>
+        </Grid>
+      </Border>
+    </Grid>
+  </Grid>
+</Window>

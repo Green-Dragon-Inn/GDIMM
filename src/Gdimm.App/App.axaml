@@ -1,0 +1,33 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Gdimm.App.App"
+             RequestedThemeVariant="Default">
+  <Application.Resources>
+    <!-- the dragon's green, for ticks, the Apply button and the selection -->
+    <Color x:Key="SystemAccentColor">#2F7D4F</Color>
+    <Color x:Key="SystemAccentColorDark1">#28693F</Color>
+    <Color x:Key="SystemAccentColorDark2">#205533</Color>
+    <Color x:Key="SystemAccentColorDark3">#184127</Color>
+    <Color x:Key="SystemAccentColorLight1">#3F9562</Color>
+    <Color x:Key="SystemAccentColorLight2">#5BAE7C</Color>
+    <Color x:Key="SystemAccentColorLight3">#7FC79A</Color>
+  </Application.Resources>
+  <Application.Styles>
+    <FluentTheme />
+    <Style Selector="TextBlock.dim">
+      <Setter Property="Opacity" Value="0.65" />
+    </Style>
+    <Style Selector="TextBlock.small">
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style Selector="TextBlock.heading">
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Opacity" Value="0.6" />
+      <Setter Property="LetterSpacing" Value="0.8" />
+    </Style>
+    <Style Selector="TextBlock.problem">
+      <Setter Property="Foreground" Value="#D13438" />
+    </Style>
+  </Application.Styles>
+</Application>

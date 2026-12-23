@@ -46,7 +46,8 @@ public static class Fingerprint
         var head = Regex.Match(text, @"fingerprint\s+([0-9A-F]{4}-[0-9A-F]{4}|NORMAL)");
         if (!head.Success) return null;
         var mods = new List<AppliedMod>();
-        foreach (Match m in Regex.Matches(text, @"^[>\s]*([+~])\s+(\S+)\s+(\S+)\s+\[([0-9a-f]{8})\](?:[ ]([^\s(][^\s]*))?(?:\s+\((.*)\))?\s*$", RegexOptions.Multiline))
+        // found anywhere in the text, not line by line: chat programs quote, indent and sometimes join lines
+        foreach (Match m in Regex.Matches(text, @"([+~])\s+([a-z0-9][a-z0-9._-]+)\s+(\d[0-9A-Za-z.\-]*)\s+\[([0-9a-f]{8})\](?:[ ]([A-Za-z0-9_]+=\S*))?(?:\s+\(((?:[^()]|\([^()]*\))*)\))?"))
         {
             var settings = new SortedDictionary<string, string>(StringComparer.Ordinal);
             foreach (var pair in m.Groups[5].Value.Split(';', StringSplitOptions.RemoveEmptyEntries))
@@ -259,6 +260,25 @@ public sealed class Manager
         SetEnabledIds(gameKey, ids);
     }
 
+    /// <summary>Switches a mod on, and with it the mods it needs that are in the list. Returns those others that were off.</summary>
+    public IReadOnlyList<string> EnableWithRequirements(string gameKey, string modId)
+    {
+        var packages = ModsFor(gameKey).ToDictionary(p => p.Manifest.Id);
+        var before = EnabledIds(gameKey);
+        var wanted = new List<string>();
+        void Visit(string id)
+        {
+            if (wanted.Contains(id)) return;
+            wanted.Add(id);
+            if (!packages.TryGetValue(id, out var package)) return;
+            foreach (var requirement in package.Manifest.Requires)
+                if (packages.ContainsKey(requirement.Id)) Visit(requirement.Id);
+        }
+        Visit(modId);
+        SetEnabledIds(gameKey, before.Concat(wanted));
+        return [.. wanted.Where(id => id != modId && !before.Contains(id))];
+    }
+
     public void SetEnabledIds(string gameKey, IEnumerable<string> ids)
     {
         GameConfig(gameKey)["enabled"] = new JsonArray([.. ids.Distinct().OrderBy(i => i, StringComparer.Ordinal).Select(i => (JsonNode)i)]);
@@ -357,7 +377,7 @@ public sealed class Manager
             foreach (var id in EnabledIds(game.Game.Key))
                 if (packages.TryGetValue(id, out var package)) enabled.Add(EnabledMod.Of(package, SettingsOf(game.Game.Key, id)));
         }
-        var plan = Planner.Build(ctx, state, enabled, Hashes);
+        var plan = Planner.Build(ctx, state, enabled, Hashes, ModsFor(game.Game.Key).ToDictionary(p => p.Manifest.Id, p => p.Manifest.Name));
         // a mod that is in the game but no longer in the list can still be taken out: its files and originals are on record
         return plan;
     }

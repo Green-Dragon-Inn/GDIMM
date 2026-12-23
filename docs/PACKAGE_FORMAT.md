@@ -1,0 +1,213 @@
+# The mod package: `.gdimod`, format `gdimm-1`
+
+A `.gdimod` is a zip with three kinds of things in it:
+
+| | |
+|---|---|
+| `mod.json` | what the mod is, and the steps that put it into the game |
+| `index.json` | the size and SHA-256 of every other file; `gdimm pack` writes it |
+| everything else | the mod's files, in any folders you like (`files/…`, `patches/…`) |
+
+While you work on a mod, it is a folder with `mod.json` and the files. `gdimm pack FOLDER` makes the
+`.gdimod`. Files and folders whose name starts with a dot are left out.
+
+A package can't run anything. The manager carries out the steps, records what it did, and undoes it.
+
+## mod.json
+
+```jsonc
+{
+  "format": "gdimm-1",
+  "id": "gome.randomai",        // 2-64 of a-z 0-9 . _ - ; the same id is the same mod. Start it with the game.
+  "name": "RandomAI",
+  "version": "1.5.0",           // required. See "Versions" below
+  "authors": ["SpookyJello"],
+  "description": "One paragraph for players.",
+  "changes": ["one line per thing it changes"],
+  "after_install": "Shown once after the mod is first put in, e.g. which key opens it.",
+
+  "game": {
+    "steam_appid": 111900,      // the number in the game's Steam store address
+    "name": "Guardians of Middle-earth",
+    "probe": "x86/GOME.exe",    // a file that is always in the game folder; one, or a list (any of them)
+    "tested_builds": ["2345"]   // optional: Steam build ids it was tested with; another build only warns
+  },                            // a game that isn't on Steam: "id": "my-game" instead of steam_appid
+
+  "multiplayer": "everyone",    // "everyone": all players need it (counts in the fingerprint)
+                                // "host": only the host    "local" (default): only your own game
+  "requires": [ { "id": "gome.loader", "version": ">=1.0" } ],   // or just "gome.loader"
+  "conflicts": ["some.other.mod"],
+  "min_manager": "0.1",
+
+  "settings": [ … ],
+  "install": [ … ]
+}
+```
+
+Comments and trailing commas are allowed. Every problem in a `mod.json` is reported at once, with
+where it is (`install[2].to: …`).
+
+The probe also tells the manager what kind of game it is on Linux: an `.exe` means the Windows game
+under Proton, anything else the game's own Linux version.
+
+## Paths
+
+A path in the game starts with the folder it is in:
+
+| | on Windows | Windows game on Linux (Proton) | Linux version |
+|---|---|---|---|
+| `{game}` | the game folder | the game folder | the game folder |
+| `{documents}` | Documents | the prefix's Documents | – |
+| `{appdata}` | AppData\Roaming | the prefix's | – |
+| `{localappdata}` | AppData\Local | the prefix's | – |
+| `{locallow}` | AppData\LocalLow | the prefix's | – |
+| `{config}` | – | – | `~/.config` |
+| `{data}` | – | – | `~/.local/share` |
+
+A step for a folder that doesn't exist on a system needs a `when` that leaves it out there.
+
+Paths use `/`. `..`, drive letters, names Windows reserves and the manager's own `.gdimm` folder are
+refused. On Linux a path is matched to the spelling the game has (`Data/Language/ENGLISH`), so a mod
+never makes a second folder that differs only in capitals.
+
+## Steps (`install`)
+
+Steps run in order. Every step can have a `when`.
+
+### copy
+
+```json
+{ "op": "copy", "from": "files/x86", "to": "{game}/x86" }
+{ "op": "copy", "from": "files/mod.ini", "to": "{game}/mod.ini", "mode": "config" }
+```
+
+`from` is a file or a folder in the package; a folder is copied with everything below it. `mode`:
+
+| | |
+|---|---|
+| `replace` (default) | The mod's file wins. A game file that was there is kept as the original. |
+| `config` | A file the player may edit. It is installed if missing. Once the player has changed it, an update of the mod doesn't overwrite it and removing the mod leaves it there. A file that was there before the mod is never touched. |
+| `new` | The game must not have a file there already. |
+
+The same file from two mods (same path, same contents) is shared: it stays while either mod is on.
+Different contents for one path is a conflict, and Apply refuses.
+
+### remove
+
+```json
+{ "op": "remove", "file": "{game}/movies/intro.bik" }
+```
+
+Takes a game file away. It is kept as the original and comes back with "All off".
+
+### patch
+
+```json
+{ "op": "patch", "file": "{game}/bin/Game.exe",
+  "expect": ["<sha256 of the original file>"],
+  "bytes": [ { "offset": 8988047, "old": "0f84c0020000", "new": "eb5690909090", "name": "extra armies" } ],
+  "find":  [ { "pattern": "0f 84 ?? ?? 00 00 8b c1", "replace": "90 e9 ?? ?? 00 00 ?? ??", "occurrences": 1 } ] }
+```
+
+- `bytes`: at this position in the file, these bytes become those. `old` and `new` have the same
+  length. If the file has neither there, the mod is refused.
+- `find`: the same, but found by pattern, so it can survive a game update. `??` in the pattern is any
+  byte; `??` in the replacement keeps the byte. The pattern must be found exactly `occurrences` times
+  (default 1) and needs at least 4 fixed bytes.
+- `expect` (optional): hashes of the versions of the original the patch was made for
+  (`gdimm sha256 FILE`). Another version is refused with "made for a different version".
+
+Two mods may patch the same file. The same patch from both is applied once; patches that overlap
+and differ are a conflict.
+
+### delta
+
+```json
+{ "op": "delta", "file": "{game}/TheDefenders.exe", "patch": "patches/TheDefenders.exe.gdelta" }
+```
+
+For a mod that changes the game's exe so much that byte patches won't do. Instead of shipping the
+modified exe, ship the difference: `gdimm delta ORIGINAL MODIFIED -o patches/NAME.gdelta`. The delta
+is small, holds none of the game's own code, and only applies to exactly the file it was made from.
+
+### ini
+
+```json
+{ "op": "ini", "file": "{game}/x86/mods/RandomAI.ini",
+  "set": { "RandomAI": { "KeepClasses": "{setting.class_fill}", "Log": "1" } } }
+```
+
+Sets values in an ini-style file: `"Section": { "Key": "value" }`, with `""` as the section for keys
+before the first `[section]`. Comments, spacing, line ends and encoding stay as they are. The file
+can be one a `copy` step of the same mod brought, one the game has, or none (it is made).
+`{setting.ID}` stands for the player's value.
+
+### dll-override
+
+```json
+{ "op": "dll-override", "dlls": { "winhttp": "native,builtin" } }
+```
+
+Only does something for a Windows game on Linux. Wine prefers its own `winhttp.dll`, `version.dll`,
+`dinput8.dll`, … over the one a mod put in the game folder, unless told otherwise. This sets that in
+the game's Proton prefix, and "All off" puts back what was there. Write the name without `.dll`.
+
+### when
+
+```json
+"when": { "platform": ["windows"], "setting": { "mode": "windowed" } }
+```
+
+The step is only done when all of it holds. `platform` is any of `windows`, `proton`, `linux`.
+`setting` compares settings with values. One package can serve Windows and Linux this way.
+
+## Settings
+
+```json
+"settings": [
+  { "id": "unit_cap", "label": "Unit cap", "type": "integer", "default": 10000, "min": 250, "max": 100000,
+    "note": "Shown under the setting." },
+  { "id": "fog", "label": "Fog of war", "type": "boolean", "default": true, "true": "on", "false": "off" },
+  { "id": "mode", "label": "How the game is shown", "type": "choice", "default": "fullscreen",
+    "choices": [ { "value": "fullscreen", "label": "Fullscreen" }, { "value": "windowed", "label": "A window" } ] },
+  { "id": "exclude", "label": "Guardians bots never get", "type": "text", "default": "" }
+]
+```
+
+The manager shows them in the window. They reach the game through `ini` steps and `when`. A boolean
+is written as `1`/`0` unless `true`/`false` say otherwise. For a mod with `"multiplayer":
+"everyone"`, values that differ from the defaults count in the fingerprint.
+
+## Versions
+
+- `version` is one to four numbers, with an optional label: `1.5`, `1.5.0`, `2.0.0-beta2`. They are
+  compared number by number, so `1.10` is newer than `1.9`. A version with a label is older than the
+  same one without. `v1.0`, `1.0 final` or `latest` are refused.
+- The **build id** (like `78ca75f1`) is made by the manager from what the mod does: its steps,
+  settings and every file's contents. The name, the description and the version number are not part
+  of it. Two files that both say 1.5.0 but differ have different build ids, and the manager says so.
+  The fingerprint is made from build ids, not version numbers.
+- `gdimm pack FOLDER` makes a **test build**. Its version gets a label with the build id,
+  `1.5.0-dev.78ca75f1`, and the window says "a test build, not a release".
+- `gdimm pack FOLDER --release` makes the file for friends, and writes the version and its build id
+  into `.gdimm-releases.json` in the mod's folder (commit that file). Releasing the same version
+  number again with other contents is refused; so is a version lower than one already released.
+  `--bump patch|minor|major` raises the version in `mod.json` first.
+- So the version in `mod.json` is always the *next* release. After releasing 1.5.0, raise it to 1.5.1
+  before you go on, and test builds are `1.5.1-dev.…`, newer than what friends have.
+- When the mod's folder is in a git repository, the commit goes into the package's `mod.json` as
+  `"build": { "commit": "…", "dirty": false }`; `gdimm inspect` shows it.
+- The same folder always packs to the same file, byte for byte.
+
+## What the manager keeps, and where
+
+| | |
+|---|---|
+| `<game>/.gdimm/state.json` | every file it changed: what was there before, what it put there, which mods own it |
+| `<game>/.gdimm/originals/` | the game's own files that were replaced, named by their SHA-256 |
+| `<game>/.gdimm/journal.jsonl` | only during an Apply: what each file is about to become |
+| the user's data folder (`%APPDATA%\GDIMM`, `~/.local/share/gdimm`) | the added `.gdimod` files, and `config.json`: which mods are ticked, their settings, a game folder chosen by hand |
+
+The record is in the game folder so it stays with the game when the manager is moved or replaced.
+When every mod is off, `.gdimm` is deleted. A folder named `gdimm-data` next to the program is used
+instead of the user's data folder (a portable copy); so is the folder `GDIMM_HOME` names.

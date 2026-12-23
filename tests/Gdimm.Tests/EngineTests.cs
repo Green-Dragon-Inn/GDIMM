@@ -66,7 +66,9 @@ public class EngineTests
         sb.AddMod("needs.new", "1.0.0", CopyAll, Sandbox.Files(("files/n.dll", "n")), """ "requires": [ { "id": "lib.mod", "version": ">=1.10" } ] """);
         sb.AddMod("needs.ok", "1.0.0", CopyAll, Sandbox.Files(("files/o.dll", "o")), """ "requires": [ "lib.mod" ], "conflicts": [ "needs.new" ] """);
 
-        Assert.Contains("which is not on", Assert.Single(sb.PlanFor("needs.ok").Blocking).Message);
+        Assert.Contains("needs lib.mod, which is off", Assert.Single(sb.PlanFor("needs.ok").Blocking).Message);
+        Assert.Equal(["lib.mod"], sb.Manager.EnableWithRequirements(Sandbox.Key, "needs.ok"));
+        Assert.True(sb.Manager.Plan(sb.Game).CanApply);
         Assert.Contains("you have 1.4.0", Assert.Single(sb.PlanFor("needs.new", "lib.mod").Blocking).Message);      // 1.4 is older than 1.10
         Assert.True(sb.PlanFor("needs.ok", "lib.mod").CanApply);
         Assert.Contains(sb.PlanFor("needs.ok", "needs.new", "lib.mod").Blocking, p => p.Message.Contains("can't be on together"));
@@ -408,6 +410,34 @@ public class EngineTests
         Assert.Empty(plan.Notes);
         sb.Manager.Apply(plan);
         Assert.Equal(before, sb.Snapshot());
+    }
+
+    [Theory]
+    [InlineData("{0}/game.exe")]                                   // started straight from its folder
+    [InlineData("Z:{1}\\game.exe")]                                // as Wine names a running Windows game
+    public void Nothing_is_changed_while_the_game_runs(string commandLine)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var sb = new Sandbox();
+        sb.AddMod("a.mod", "1.0.0", CopyAll, Sandbox.Files(("files/a.dll", "a")));
+        var plan = sb.PlanFor("a.mod");
+        var fake = string.Format(commandLine, sb.GameDir, sb.GameDir.Replace('/', '\\'));
+        using var game = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("bash") { ArgumentList = { "-c", "exec -a \"$0\" sleep 30", fake } })!;
+        try
+        {
+            Thread.Sleep(300);
+            Assert.Equal(["game.exe"], sb.Game.Context!.RunningProcesses());
+            Assert.Contains("Close Test Game first", Assert.Throws<GdimmException>(() => sb.Manager.Apply(plan)).Message);
+            Assert.False(sb.Exists("a.dll"));
+        }
+        finally
+        {
+            game.Kill();
+            game.WaitForExit();
+        }
+        Assert.Empty(sb.Game.Context!.RunningProcesses());
+        sb.Manager.Apply(plan);
+        Assert.True(sb.Exists("a.dll"));
     }
 
     [Fact]

@@ -191,6 +191,12 @@ public class FormatTests
         Assert.Empty(Fingerprint.Compare(mine, Fingerprint.ParseReport(Fingerprint.Report("x", mine))!));
         Assert.Equal("Bert, Saruman (both)", Fingerprint.ParseReport(Fingerprint.Report("x", mine))!.Mods.Single(m => m.Id == "cap.mod").Settings["exclude"]);
         Assert.Null(Fingerprint.ParseReport("lol what"));
+
+        // all on one line, and a name with brackets in it
+        var joined = Fingerprint.ParseReport(Fingerprint.Report("x", [mine[0] with { Name = "Rogue Nanites (Xbox 360 behaviour)" }, mine[1]]).Replace("\n", " "))!;
+        Assert.Equal(["cap.mod", "coop.mod"], joined.Mods.Select(m => m.Id));
+        Assert.Equal("Rogue Nanites (Xbox 360 behaviour)", joined.Mods[1].Name);
+        Assert.Equal("2000", joined.Mods[0].Settings["cap"]);
     }
 
     [Fact]

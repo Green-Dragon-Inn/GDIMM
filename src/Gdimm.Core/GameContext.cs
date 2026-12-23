@@ -200,14 +200,20 @@ public sealed class GameContext
             if (pid == self || !pid.All(char.IsAsciiDigit)) continue;
             try
             {
-                var commandLine = File.ReadAllText(Path.Combine(dir, "cmdline")).Replace('\0', ' ');
-                if (commandLine.Length == 0) continue;
-                if (commandLine.Contains("gdimm", StringComparison.OrdinalIgnoreCase)) continue;
-                var first = commandLine.Split(' ')[0];
-                var inGameDir = first.StartsWith(GameDir + "/", StringComparison.Ordinal) || commandLine.Contains(windowsStyle + "\\", StringComparison.OrdinalIgnoreCase);
-                var byName = exeNames.Any(n => first.EndsWith("\\" + n, StringComparison.OrdinalIgnoreCase) || first.EndsWith("/" + n, StringComparison.OrdinalIgnoreCase));
-                if (inGameDir || (byName && commandLine.Contains(Path.GetFileName(GameDir), StringComparison.OrdinalIgnoreCase)))
-                    found.Add(Path.GetFileName(first.Replace('\\', '/')));
+                var argv = File.ReadAllText(Path.Combine(dir, "cmdline")).Split('\0', StringSplitOptions.RemoveEmptyEntries);
+                if (argv.Length == 0) continue;
+                // the game's own Linux program, or a Windows program that Wine runs: its path as Linux or as Wine spells it
+                bool Inside(string argument) =>
+                    argument.StartsWith(GameDir + "/", StringComparison.Ordinal) || argument.Contains(windowsStyle + "\\", StringComparison.OrdinalIgnoreCase);
+                var hit = Inside(argv[0]) ? argv[0] : argv.FirstOrDefault(a => a.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && Inside(a));
+                if (hit is null)
+                {
+                    // Wine with another drive letter for the library: the exe's name, with the game's folder somewhere on the line
+                    var name = argv[0].Replace('\\', '/').Split('/')[^1];
+                    if (exeNames.Any(n => n.Equals(name, StringComparison.OrdinalIgnoreCase)) &&
+                        string.Join(' ', argv).Contains(Path.GetFileName(GameDir), StringComparison.OrdinalIgnoreCase)) hit = argv[0];
+                }
+                if (hit is not null) found.Add(hit.Replace('\\', '/').Split('/')[^1]);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }

@@ -390,7 +390,7 @@ static class Program
 
         if (release && releasedAs is null)
         {
-            ledger[manifest.Version.ToString()] = new JsonObject { ["content_id"] = source.ContentId, ["commit"] = commit, ["date"] = DateTime.UtcNow.ToString("yyyy-MM-dd") };
+            ledger[manifest.Version.ToString()] = new JsonObject { ["content_id"] = source.ContentId, ["commit"] = commit, ["date"] = DateTime.Now.ToString("yyyy-MM-dd") };
             File.WriteAllText(LedgerFile(dir), ledger.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
         }
         Console.WriteLine($"{outFile}");
