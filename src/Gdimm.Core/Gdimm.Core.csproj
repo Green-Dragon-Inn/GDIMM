@@ -1,8 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <RootNamespace>Gdimm.Core</RootNamespace>
-    <IsTrimmable>true</IsTrimmable>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- for plugins that make files (a "derive" step): the engine loads them, in the window and on the command line -->
+    <ProjectReference Include="../Gdimm.Plugin.Api/Gdimm.Plugin.Api.csproj" />
+  </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Gdimm.Tests" />
     <!-- the list of agreed game ids travels inside the program -->

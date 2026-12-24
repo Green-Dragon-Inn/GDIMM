@@ -175,28 +175,38 @@ are being asked to trust.
 
 ## Game-specific file formats (handlers)
 
-Not built. This is where "universal" meets the SupCom 2 mods, and it is the biggest open piece.
+Built for the first case, Supreme Commander 2, which was the test of whether the design is as
+universal as it claims: its 13 mods had their own manager, written three times.
 
-A mod that replaces entries *inside* one of the game's archives (SupCom's `.scd`, a Unity asset
-bundle, an Unreal `.pak`, an SCS archive) can't be a `copy`: two such mods must be merged into one
-archive, and SupCom also needs a matching `.enc` stamp written. The planner is ready for this: every
-step that changes a file is already a function from the file's bytes to new bytes, applied in a
-chain from the original. An archive handler is one more such function.
+A mod that replaces entries *inside* one of the game's archives can't be a `copy`: two such mods
+must be merged into one archive. The planner was ready for this, since every step that changes a
+file is a function from the file's bytes to new bytes, applied in a chain from the original.
 
-Since packages can't carry code, handlers are part of the manager:
+- **`archive` is a step of the manager**, not of one game: SupCom's `.scd` is a zip, and so are many
+  games' archives. Every enabled mod's entries for an archive are collected and the archive is put
+  together once, so conflicts are per entry, not per archive.
+- **Nothing is compressed by the manager.** An entry comes compressed from the package, or goes in
+  as deflate's uncompressed "stored" blocks. Compressing here would make the result depend on the
+  compression library of the day; this way the same mods give the same bytes everywhere.
+- **Untouched entries are copied whole**, data and directory line. Converted from the old format,
+  the ten mods in a live game came out with every entry identical to what the SupCom manager had
+  built; the directory differs only in an informational "made by" number, where this keeps the
+  game's own value.
+- **What is one game's own is a plugin.** SupCom checks `lua.scd` against a stamp encrypted with
+  the game's key. That is a `derive` step ("this file is made from that one") and a plugin that
+  knows how. The same shape serves any game with a checksum or signature file. Plugins are therefore
+  loaded by the engine now, also on the command line, and neither program is trimmed any more.
+- **`overrides`** is the old format's answer to "one mod's file contains another's", carried over
+  per entry. It covers the one real case (Sixteen players and Faction colour variants) without a
+  list for the player to sort.
 
-```jsonc
-{ "op": "archive", "handler": "zip", "file": "{game}/gamedata/lua.scd",
-  "replace": [ { "entry": "lua/common/GameColors.lua", "from": "files/GameColors.lua" } ] }
-```
+`plugins/supcom2-support/convert-sc2mod.py` turns the old packages into mod folders. Other archive
+formats (Unity bundles, Unreal `.pak`, SCS) would each be another step of the manager.
 
-- A generic `zip` handler covers SupCom's `.scd` and many others.
-- What is truly one game's own (the `.enc` stamp) is a small named handler in the manager.
-- A handler declares what it merges (entries) so two mods conflict per entry, not per archive.
-
-The SupCom manager's `sc2mod.json` maps almost one-to-one onto this, so its 13 mods could be
-converted by a script rather than by hand. I'd do this next, because it is the proof that the design
-is as universal as it claims.
+Two managers must not look after one game: each takes the other's leftovers for the game's own
+files. A converted mod is refused while the old manager's files are in the game (its archives are
+copied with `"mode": "new"`, and the changed `lua.scd` and exe fail their `expect`), and the
+plugin's page says what the old manager still has there.
 
 ## Plugins
 
@@ -426,10 +436,24 @@ On Windows the file of a running program can't be replaced; on Linux it can.
   times a second still closes the window, so it can't sit there only looking alive.
 - `scripts/publish.sh` says when a manager from the folder it is about to replace is open.
 
+## The manager's own version
+
+The manager sat at 0.2.0 through a dozen changes, so "which build do you have?" had no answer. Now:
+
+- `<Version>` in `Directory.Build.props` is raised with every change that is handed out.
+- Every build carries the commit it was made from and shows it everywhere the version is shown:
+  `0.3.0 (1a2b3c4)` in the status bar, under Settings, in `gdimm-cli version`, in `errors.log`. A
+  build made from uncommitted changes says `-dirty`.
+- `scripts/publish.sh --tag` marks the commit as `v<version>` in git, and `publish.sh` says so when
+  a version number was already given out from another commit.
+- Plugins are built without the manager's commit in them: the same plugin source gives the same
+  file, so a released plugin version can be built again.
+
 ## Mod order
 
-There is none today: two mods that change the same file differently can't both be on. If it is
-wanted later, it is a contained change. The planner already applies the mods' steps to each file as
+There is none today: two mods that change the same file differently can't both be on, except where
+one declares that its archive entry `overrides` the other's. If an order is wanted later, it is a
+contained change. The planner already applies the mods' steps to each file as
 a chain, in a fixed order (what a mod needs comes first, then by id); a player-set order replaces that
 fixed order, and "different contents is a conflict" becomes "the later one wins, and the manager
 says which files it won". The fingerprint would then have to include the order.

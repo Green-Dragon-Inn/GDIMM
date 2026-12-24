@@ -646,6 +646,9 @@ public sealed class Manager
         return [.. ModsFor(game.Game.Key).Select(p => new ModInfo(p, enabled.Contains(p.Manifest.Id), applied.FirstOrDefault(a => a.Id == p.Manifest.Id), SettingsOf(game.Game.Key, p.Manifest.Id)))];
     }
 
+    /// <summary>For the tests: stands in for a plugin that makes files, so a test needs no compiled plugin.</summary>
+    internal Func<string, string, FileMaker?>? TestMakers { get; set; }
+
     /// <summary>What Apply would do now. With allOff, what going back to the normal game would do.</summary>
     public Plan Plan(GameInfo game, bool allOff = false)
     {
@@ -658,7 +661,8 @@ public sealed class Manager
             foreach (var id in EnabledIds(game.Game.Key))
                 if (packages.TryGetValue(id, out var package)) enabled.Add(EnabledMod.Of(package, SettingsOf(game.Game.Key, id)));
         }
-        var plan = Planner.Build(ctx, state, enabled, Hashes, ModsFor(game.Game.Key).ToDictionary(p => p.Manifest.Id, p => p.Manifest.Name), Canon);
+        var plan = Planner.Build(ctx, state, enabled, Hashes, ModsFor(game.Game.Key).ToDictionary(p => p.Manifest.Id, p => p.Manifest.Name), Canon,
+            (pluginId, name) => TestMakers?.Invoke(pluginId, name) ?? (PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId) is { } plugin ? PluginCode.Maker(plugin, name) : null));
         // a mod that is in the game but no longer in the list can still be taken out: its files and originals are on record
         return plan;
     }

@@ -18,19 +18,6 @@ namespace Gdimm.App;
 /// </summary>
 public sealed class PluginRuntime(MainWindow window, Manager manager)
 {
-    sealed class Context(string dir) : AssemblyLoadContext(isCollectible: false)
-    {
-        protected override Assembly? Load(AssemblyName name)
-        {
-            // what the manager has itself (the plugin API, .NET) comes from the manager; the rest from the plugin's folder
-            var path = Path.Combine(dir, name.Name + ".dll");
-            if (name.Name == "Gdimm.Plugin.Api" || !File.Exists(path)) return null;
-            return LoadFromStream(new MemoryStream(File.ReadAllBytes(path)));
-        }
-
-        public Assembly LoadMain(string path) => LoadFromStream(new MemoryStream(File.ReadAllBytes(path)));
-    }
-
     public sealed class Loaded
     {
         public required PluginInfo Info { get; init; }
@@ -52,11 +39,7 @@ public sealed class PluginRuntime(MainWindow window, Manager manager)
             _loaded[info.Id] = loaded;
             try
             {
-                if (info.MinManager is { } min && min > ModVersion.Parse(ManagerInfo.Version))
-                    throw new GdimmException($"it needs GDIMM {min} or newer; this is {ManagerInfo.Version}");
-                var assembly = new Context(info.Location).LoadMain(info.AssemblyPath);
-                var type = assembly.GetType(info.TypeName) ?? throw new GdimmException($"there is no class {info.TypeName} in {info.AssemblyFile}");
-                loaded.Instance = Activator.CreateInstance(type) as IPlugin ?? throw new GdimmException($"{info.TypeName} is not a plugin (it doesn't implement IPlugin)");
+                loaded.Instance = PluginCode.Load(info);
             }
             catch (Exception e)
             {

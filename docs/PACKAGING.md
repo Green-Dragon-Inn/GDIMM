@@ -25,8 +25,10 @@ Don't build any of this into a mod or its installer. Declare it in `mod.json` an
 | Tells the Windows game on Linux (Proton) from the game's own Linux version, and uses the right folders for each | a probe file; `when` on steps |
 | Copies files in; keeps every game file it replaces and puts it back when the mod goes | `copy`, `remove` |
 | Patches the game's exe from the original each time, so mods combine and come out cleanly | `patch`, `delta` |
+| Replaces files inside the game's zip-style archives (`.scd` and the like); several mods share one archive | `archive` |
+| Has a plugin make the checksum or signature file a game checks its archive against | `derive` |
 | Leaves a config file the player edited alone, through updates and removal | `copy` with `"mode": "config"` |
-| Shows the mod's settings in its window and writes them into the mod's ini | `settings` + `ini` |
+| Shows the mod's settings in its window and writes them into the mod's ini, or into an archive the game loads | `settings` + `ini` or `archive` |
 | Lets the player pick a hotkey by pressing it; writes the key code or name the mod expects | a setting of type `key` |
 | Makes Proton load a `winhttp.dll`/`version.dll`/`dinput8.dll` mod, so there is no launch option to paste | `dll-override` |
 | Refuses to change a running game; notices Steam's Verify, a game update, an antivirus deletion, and repairs with Apply | nothing |
@@ -44,7 +46,8 @@ One package serves Windows and Linux. Don't make two.
 |---|---|
 | Puts files into the game, replaces or patches the game's files, writes settings | a **mod** (`.gdimod`). This guide |
 | Needs to read or edit saves, exchange codes between players, start the game in a special way, show its own page of controls | a **plugin** (`.gdiplugin`): [PLUGINS.md](PLUGINS.md). Often a mod for the files plus a plugin for the rest |
-| Changes entries *inside* one of the game's archives (SupCom `.scd`, Unity bundles, `.pak`) | not possible yet as steps. Say so; it needs a handler added to the manager (see DESIGN.md), not a script next to the package |
+| Changes entries *inside* one of the game's archives | a mod, when the archive is a zip under another name (SupCom `.scd`): the `archive` step. For other formats (Unity bundles, Unreal `.pak`): not possible yet. Say so; it needs a step added to the manager, not a script next to the package |
+| Has to rewrite a checksum or signature the game checks | a mod with a `derive` step, plus a small plugin that knows how the game makes it (`plugins/supcom2-support` is one) |
 | A development tool, a crash logger, a test harness | nothing. It isn't something friends install |
 
 A package can't run code, on purpose. If the mod seems to need an install-time script, look again
@@ -68,7 +71,8 @@ gdimm-cli pack mymod -o dist/ --release     # the file for friends:  "My Mod 1.2
 gdimm-cli inspect "dist/My Mod 1.2.0.gdimod"
 ```
 
-`gdimm-cli` is `~/Modding/GDIMM/dist/GDIMM-<version>-linux/gdimm-cli` after `scripts/publish.sh` there, or
+`gdimm-cli version` says which build it is ("0.3.0 (1a2b3c4)": the version and the commit it was
+made from). `gdimm-cli` is `~/Modding/GDIMM/dist/GDIMM-<version>-linux/gdimm-cli` after `scripts/publish.sh` there, or
 without building: `dotnet run --project ~/Modding/GDIMM/src/Gdimm.Cli --`. `gdimm-cli help` lists
 everything.
 
@@ -194,6 +198,24 @@ gdimm-cli delta original/Game.exe modified/Game.exe -o mymod/patches/Game.exe.gd
 
 It only applies to exactly the original it was made from, and the manager says "made for a
 different version of the game" otherwise.
+
+**Change files inside one of the game's archives** (when `unzip -l` can list it):
+
+```json
+{ "op": "archive", "file": "{game}/gamedata/lua.scd", "expect": ["<sha256 of the original archive>"],
+  "replace": [ { "entry": "lua\\common\\GameColors.lua", "from": "entries/GameColors.lua" } ] }
+```
+
+Ship only the entries you change, never the archive. Two mods can change different entries of one
+archive. If the game checks the archive against a stamp file, add a `derive` step and the plugin
+that makes the stamp; for Supreme Commander 2 see [`plugins/supcom2-support`](../plugins/supcom2-support).
+
+**Hand settings to a game that only reads its archives:**
+
+```json
+{ "op": "archive", "file": "{game}/gamedata/zz_settings_mymod.scd", "create": true,
+  "add": [ { "entry": "lua/settings/mymod.lua", "text": "unit_cap = {setting.unit_cap}\n" } ] }
+```
 
 **Take a game file away** (an intro video, a file that gets in the way): `{ "op": "remove", "file":
 "{game}/movies/intro.bik" }`. It comes back with All off.

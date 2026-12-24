@@ -103,7 +103,7 @@ static class Trouble
     }
 
     public static string Describe(Exception? e, string where) =>
-        $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  GDIMM {ManagerInfo.Version} on {(OperatingSystem.IsWindows() ? "Windows" : "Linux")}, {where}" +
+        $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  GDIMM {ManagerInfo.Shown} on {(OperatingSystem.IsWindows() ? "Windows" : "Linux")}, {where}" +
         (ProgramFile.Replaced ? "  (the program file was replaced while the manager was open)" : "") + Environment.NewLine + e + Environment.NewLine;
 
     public static void Log(Exception? e, string where)

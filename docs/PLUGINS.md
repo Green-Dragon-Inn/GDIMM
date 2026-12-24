@@ -119,6 +119,41 @@ has its pages under it in the list on the left. A new plugin works at once; a ne
 that is already running is used from the next start of the manager. Plugins are listed, and removed,
 under Settings.
 
+## Making a file for the manager
+
+Some games keep a second file next to one of their own that has to match it: Supreme Commander 2
+checks `lua.scd` against `lua.scd.enc` and says "mod detected" when they don't fit. A mod can replace
+entries in the archive with a step, but how the stamp is made is that game's own, so a plugin does it.
+
+The plugin's class implements `IFileMaker` next to `IPlugin`:
+
+```csharp
+public sealed class Plugin : IPlugin, IFileMaker
+{
+    public IReadOnlyList<string> Makes { get; } = ["enc"];
+    public byte[] Make(string name, byte[]? original, byte[] source) => EncStamp.Make(original, source);
+    public IReadOnlyList<IPluginPage> CreatePages(IPluginHost host) => [];      // pages are optional
+}
+```
+
+and a mod asks for it:
+
+```json
+{ "op": "derive", "file": "{game}/gamedata/lua.scd.enc", "from": "{game}/gamedata/lua.scd", "with": "supcom2.support/enc" }
+```
+
+- `original` is the file as the game itself has it (null when it has none), `source` is the other
+  file with every mod's changes in it. The result is what the manager writes; the manager keeps the
+  original and puts it back, as for any file.
+- `Make` runs whenever the manager works out what Apply would do, in the window and in `gdimm-cli`
+  where there is no window. It must only compute: the same input gives the same output, and it reads,
+  writes and shows nothing.
+- A mod that needs a plugin that isn't added can't be applied, and the message names the plugin's id.
+  Give friends the plugin with the mods.
+
+[`plugins/supcom2-support`](../plugins/supcom2-support) is the whole of one: the stamp, and a page
+that checks the game.
+
 ## What a plugin should not be
 
 Anything a mod can do. A mod can be shown before it is applied, undone exactly, combined with other

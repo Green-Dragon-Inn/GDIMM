@@ -11,6 +11,27 @@ public interface IPlugin
 }
 
 /// <summary>
+/// A plugin can also make files for the manager. Some games keep a second file next to one of their own that has to
+/// match it: a checksum, a signature. When mods change the first file, the second has to be made again, and how is that
+/// game's own business. A mod asks for it with a "derive" step that names the plugin and one of <see cref="Makes"/>:
+/// <c>{ "op": "derive", "file": "{game}/data/a.pak.sig", "from": "{game}/data/a.pak", "with": "mygame.support/sig" }</c>.
+/// The plugin's class implements this next to <see cref="IPlugin"/>.
+///
+/// Make is called whenever the manager works out what Apply would do, also from the command line where there is no
+/// window. It must only compute: the same input always gives the same output, nothing is read or written or shown.
+/// </summary>
+public interface IFileMaker
+{
+    /// <summary>The names of what the plugin can make, as a "derive" step says them after the plugin's id.</summary>
+    IReadOnlyList<string> Makes { get; }
+
+    /// <param name="name">One of <see cref="Makes"/>.</param>
+    /// <param name="original">The file as the game itself has it, or null when the game has none.</param>
+    /// <param name="source">The file it is made from, with every mod's changes in it.</param>
+    byte[] Make(string name, byte[]? original, byte[] source);
+}
+
+/// <summary>
 /// One page. The plugin describes what is on it (sections of texts, inputs, buttons, tables) and the manager draws it,
 /// so every plugin looks like the rest of the manager and none of them has to know how the window is made.
 /// </summary>

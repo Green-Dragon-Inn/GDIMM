@@ -155,6 +155,26 @@ public sealed record DeltaOp(TargetPath File, string Patch, Condition? When) : O
 public sealed record IniOp(TargetPath File, IReadOnlyList<(string Section, string Key, string Value)> Set, Condition? When) : Op(When);
 public sealed record DllOverrideOp(IReadOnlyDictionary<string, string> Dlls, Condition? When) : Op(When);
 
+/// <summary>
+/// One entry for an archive: a file of the package ("from"; with Deflated it is already compressed the way a zip stores
+/// it), or a text with {setting.x} in it. OnlyIfCrc: the original entry's checksum; when the player's differs, this
+/// entry is left out. Overrides: mods whose version of this entry this one already contains.
+/// </summary>
+public sealed record ArchiveEntry(string Entry, string? From, bool Deflated, string? Text, uint? OnlyIfCrc, IReadOnlyList<string> Overrides);
+
+/// <summary>Replace entries inside a zip archive of the game, or add some. Create: the archive is made if the game has none.</summary>
+public sealed record ArchiveOp(TargetPath File, IReadOnlyList<string> Expect, bool Create, IReadOnlyList<ArchiveEntry> Replace, IReadOnlyList<ArchiveEntry> Add, Condition? When) : Op(When);
+
+/// <summary>
+/// A file that is worked out from another file once all mods have changed that one: a checksum or signature file the
+/// game checks. How it is worked out is one game's own business, so a plugin does it: "plugin.id/name".
+/// </summary>
+public sealed record DeriveOp(TargetPath File, TargetPath From, string With, Condition? When) : Op(When)
+{
+    public string PluginId => With[..With.IndexOf('/')];
+    public string MakerName => With[(With.IndexOf('/') + 1)..];
+}
+
 /// <summary>mod.json: everything the manager knows about a mod. It is data only: a package can't run code.</summary>
 public sealed class Manifest
 {
@@ -613,6 +633,81 @@ public sealed class Manifest
                         if (file is not null) ops.Add(new IniOp(file, set, when));
                         break;
                     }
+                    case "archive":
+                    {
+                        var file = Target("file");
+                        var expect = new List<string>();
+                        if (o["expect"] is JsonArray ea)
+                            foreach (var e in ea.Select(Scalar))
+                            {
+                                if (!Regex.IsMatch(e, "^[0-9a-f]{64}$")) Error(where + "expect", "must be SHA-256 hashes of the original file (64 hex digits; 'gdimm-cli sha256 FILE' prints one)");
+                                else expect.Add(e);
+                            }
+                        List<ArchiveEntry> Entries(string key, bool textOk)
+                        {
+                            var list = new List<ArchiveEntry>();
+                            if (o[key] is null) return list;
+                            if (o[key] is not JsonArray entries) { Error(where + key, "must be a list of entries"); return list; }
+                            for (var n = 0; n < entries.Count; n++)
+                            {
+                                var ew = $"{where}{key}[{n}].";
+                                if (entries[n] is not JsonObject eo) { Error(ew, "must be an object"); continue; }
+                                var name = Str(eo, "entry", ew, required: true);
+                                if (name is null) continue;
+                                if (name.Length == 0 || name.Length > 512 || name.Contains("..") || name.StartsWith('/') || name.StartsWith('\\') || name.Any(char.IsControl))
+                                { Error(ew + "entry", $"'{name}' is not the name of an entry in an archive"); continue; }
+                                var from = Str(eo, "from", ew);
+                                var cleanFrom = from is null ? null : Try(ew + "from", () => PathRules.Normalize(from, from));
+                                var text = eo["text"] is null ? null : Scalar(eo["text"]);
+                                if ((from is null) == (text is null)) { Error(ew, textOk ? "needs either \"from\" (a file of the package) or \"text\"" : "needs \"from\": a file of the package"); continue; }
+                                if (text is not null && !textOk) { Error(ew + "text", "only an added entry can be a text; a replaced one comes from a file"); continue; }
+                                if (text is not null)
+                                    foreach (Match m in Regex.Matches(text, @"\{setting\.([A-Za-z0-9_]+)\}"))
+                                        if (settings.All(st => st.Id != m.Groups[1].Value)) Error(ew + "text", $"there is no setting '{m.Groups[1].Value}'");
+                                var packed = Str(eo, "packed", ew);
+                                if (packed is not (null or "deflate")) Error(ew + "packed", "can only be \"deflate\": the file is already compressed the way a zip stores it. Leave it out for an ordinary file");
+                                if (packed is not null && text is not null) Error(ew + "packed", "is for a file, not for a text");
+                                uint? crc = null;
+                                if (Str(eo, "only_if_crc", ew) is { } crcText)
+                                {
+                                    if (Regex.IsMatch(crcText, "^[0-9a-fA-F]{8}$")) crc = Convert.ToUInt32(crcText, 16);
+                                    else Error(ew + "only_if_crc", "must be the original entry's CRC-32 as 8 hex digits");
+                                }
+                                var over = new List<string>();
+                                if (eo["overrides"] is JsonArray oa)
+                                    foreach (var id in oa.Select(Scalar))
+                                    {
+                                        if (IdPattern.IsMatch(id)) over.Add(id);
+                                        else Error(ew + "overrides", $"'{id}' is not a mod id");
+                                    }
+                                if (from is null || cleanFrom is { Length: > 0 }) list.Add(new ArchiveEntry(name, cleanFrom, packed == "deflate", text, crc, over));
+                            }
+                            return list;
+                        }
+                        var replace = Entries("replace", textOk: false);
+                        var add = Entries("add", textOk: true);
+                        var create = o["create"] is JsonValue cv && cv.TryGetValue<bool>(out var c) && c;
+                        if (replace.Count == 0 && add.Count == 0) Error(where, "needs \"replace\" or \"add\": the entries to put into the archive");
+                        if (create && replace.Count > 0) Error(where + "create", "an archive that is made from nothing has no entries to replace: use \"add\"");
+                        foreach (var twice in replace.Concat(add).GroupBy(e => ZipEdit.KeyOf(e.Entry)).Where(g => g.Count() > 1))
+                            Error(where, $"the entry '{twice.First().Entry}' is named twice");
+                        if (file is not null) ops.Add(new ArchiveOp(file, expect, create, replace, add, when));
+                        break;
+                    }
+                    case "derive":
+                    {
+                        var file = Target("file");
+                        var from = Target("from");
+                        var with = Str(o, "with", where, required: true);
+                        if (with is not null && !Regex.IsMatch(with, "^[a-z0-9][a-z0-9._-]{1,63}/[a-z0-9_-]{1,32}$"))
+                        {
+                            Error(where + "with", $"'{with}' must name a plugin and what it makes: plugin.id/name");
+                            with = null;
+                        }
+                        if (file is not null && from is not null && file.Key == from.Key) Error(where + "from", "is the file itself");
+                        if (file is not null && from is not null && with is not null) ops.Add(new DeriveOp(file, from, with, when));
+                        break;
+                    }
                     case "dll-override":
                     {
                         var dlls = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -632,7 +727,7 @@ public sealed class Manifest
                         break;
                     }
                     case var other:
-                        Error(where + "op", $"'{other}' is not a step this manager knows (copy, remove, patch, delta, ini, dll-override)");
+                        Error(where + "op", $"'{other}' is not a step this manager knows (copy, remove, patch, delta, ini, archive, derive, dll-override)");
                         break;
                 }
             }

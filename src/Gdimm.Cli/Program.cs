@@ -73,7 +73,7 @@ static class Program
             args.RemoveAt(0);
             switch (command)
             {
-                case "version": Console.WriteLine($"gdimm-cli {ManagerInfo.Version} (package format {ManagerInfo.Format})"); return 0;
+                case "version": Console.WriteLine($"gdimm-cli {ManagerInfo.Shown}, package format {ManagerInfo.Format}"); return 0;
                 case "init": return Init(args);
                 case "pack": return Pack(args);
                 case "inspect": return Inspect(args);
@@ -618,6 +618,8 @@ static class Program
                 DeltaOp d => $"delta {d.File}  ({d.Patch}, {package.Files[d.Patch].Size} bytes)",
                 IniOp i => $"set {string.Join(", ", i.Set.Select(s => (s.Section.Length > 0 ? "[" + s.Section + "] " : "") + s.Key + "=" + s.Value))} in {i.File}",
                 DllOverrideOp d => $"Proton: load the game folder's {string.Join(", ", d.Dlls.Keys.Select(k => k + ".dll"))}",
+                ArchiveOp a => $"archive {a.File}  ({(a.Create ? "made if missing; " : "")}{a.Replace.Count} entr{(a.Replace.Count == 1 ? "y" : "ies")} replaced, {a.Add.Count} added)",
+                DeriveOp d => $"derive {d.File} from {d.From}  (by the plugin {d.PluginId}: {d.MakerName})",
                 _ => op.ToString(),
             } + when);
         }
@@ -675,6 +677,11 @@ static class Program
                             case DeltaOp { File.Root: "game" } d: wanted.Add(d.File.Rel); break;
                             case RemoveOp { File.Root: "game" } r: wanted.Add(r.File.Rel); break;
                             case IniOp { File.Root: "game" } i: wanted.Add(i.File.Rel); break;
+                            case ArchiveOp { File.Root: "game" } a: wanted.Add(a.File.Rel); break;
+                            case DeriveOp { File.Root: "game" } d:
+                                wanted.Add(d.File.Rel);
+                                if (d.From.Root == "game") wanted.Add(d.From.Rel);
+                                break;
                             case CopyOp { To.Root: "game" } c:
                                 foreach (var (_, relative) in mod.Expand(c.From)) wanted.Add(relative.Length == 0 ? c.To.Rel : c.To.Combine(relative).Rel);
                                 break;
@@ -697,7 +704,7 @@ static class Program
             game = manager.Game(game.Game.Key);
             var ctx = game.Context!;
             Console.WriteLine($"\nTrying {string.Join(", ", mods.Select(m => m.Label))} in a pretend {game.Game.Name}, as {ctx.Platform switch { "proton" => "the Windows game on Linux", "linux" => "the Linux version", _ => "on Windows" }}.");
-            if (from is null && mods.Any(m => m.Manifest.Install.Any(op => op is PatchOp or DeltaOp)))
+            if (from is null && mods.Any(m => m.Manifest.Install.Any(op => op is PatchOp or DeltaOp or ArchiveOp { Create: false } or DeriveOp)))
                 Console.WriteLine("These mods patch files of the game. A pretend game doesn't have them: name a real game folder with --from to copy them from.");
 
             Dictionary<string, string> Snapshot() =>

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -10,7 +11,13 @@ public sealed class GdimmException(string message) : Exception(message);
 
 public static class ManagerInfo
 {
-    public const string Version = "0.2.0";
+    // "0.3.0+1a2b3c4": the version from Directory.Build.props and the commit the build was made from
+    static readonly string Built = typeof(ManagerInfo).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0";
+    public static readonly string Version = Built.Split('+')[0];
+    /// <summary>The commit this build was made from, with "-dirty" when files were changed since; empty when it isn't known.</summary>
+    public static readonly string Commit = Built.Contains('+') ? Built[(Built.IndexOf('+') + 1)..] : "";
+    /// <summary>For people: "0.3.0 (1a2b3c4)".</summary>
+    public static string Shown => Commit.Length == 0 ? Version : $"{Version} ({Commit})";
     public const string Format = "gdimm-1";
     public const string PackageExtension = ".gdimod";
     public const string PluginExtension = ".gdiplugin";

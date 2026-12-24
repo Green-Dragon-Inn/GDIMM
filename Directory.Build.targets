@@ -1,0 +1,19 @@
+<Project>
+  <!--
+    Every build knows the commit it was made from: "0.3.0+1a2b3c4", and "+1a2b3c4-dirty" when files were changed since.
+    The manager shows it next to its version, so a build in someone's hands can be matched to the source it came from.
+  -->
+  <Target Name="GdimmGitCommit" BeforeTargets="GetAssemblyVersion;InitializeSourceControlInformation" Condition="'$(SourceRevisionId)' == ''">
+    <Exec Command="git -C &quot;$(MSBuildThisFileDirectory)&quot; rev-parse --short=7 HEAD" ConsoleToMSBuild="true" StandardOutputImportance="low" StandardErrorImportance="low" IgnoreExitCode="true" ContinueOnError="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="GdimmCommit" />
+      <Output TaskParameter="ExitCode" PropertyName="GdimmCommitExit" />
+    </Exec>
+    <Exec Command="git -C &quot;$(MSBuildThisFileDirectory)&quot; status --porcelain --untracked-files=no" ConsoleToMSBuild="true" StandardOutputImportance="low" StandardErrorImportance="low" IgnoreExitCode="true" ContinueOnError="true" Condition="'$(GdimmCommitExit)' == '0'">
+      <Output TaskParameter="ConsoleOutput" PropertyName="GdimmChanged" />
+    </Exec>
+    <PropertyGroup Condition="'$(GdimmCommitExit)' == '0' and '$(GdimmCommit)' != ''">
+      <SourceRevisionId Condition="'$(GdimmChanged)' == ''">$(GdimmCommit)</SourceRevisionId>
+      <SourceRevisionId Condition="'$(GdimmChanged)' != ''">$(GdimmCommit)-dirty</SourceRevisionId>
+    </PropertyGroup>
+  </Target>
+</Project>

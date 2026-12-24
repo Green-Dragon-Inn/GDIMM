@@ -1,0 +1,12 @@
+{
+  "format": "gdimm-plugin-1",
+  "id": "supcom2.support",
+  "name": "SupCom 2 support",
+  "version": "1.0.0",
+  "authors": ["NorthernCalamari"],
+  "description": "Lets mods change Supreme Commander 2's scripts. The game checks lua.scd against a stamp (lua.scd.enc) when it starts; this writes the stamp that fits the modded file. Every SupCom 2 mod that changes scripts needs it.",
+  "game": { "steam_appid": 40100, "name": "Supreme Commander 2", "probe": ["bin/SupremeCommander2.exe"] },
+  "assembly": "SupCom2Support.dll",
+  "type": "SupCom2Support.Plugin",
+  "min_manager": "0.3"
+}

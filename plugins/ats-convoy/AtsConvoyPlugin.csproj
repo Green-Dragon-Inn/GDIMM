@@ -11,6 +11,8 @@
     <NoWarn>$(NoWarn);CA1416;SYSLIB0021;SYSLIB0022;SYSLIB0023;CS0618;CS8632</NoWarn>
     <DebugType>none</DebugType>
     <GenerateDependencyFile>false</GenerateDependencyFile>
+    <!-- a plugin is its own thing: the same source gives the same file, whatever commit the manager is at -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <AtsCore>$(MSBuildThisFileDirectory)../../../American Truck Sim/launcher/windows/Core.cs</AtsCore>
   </PropertyGroup>
   <ItemGroup>

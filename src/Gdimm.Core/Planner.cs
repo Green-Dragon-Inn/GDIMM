@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Gdimm.Core;
@@ -88,9 +89,13 @@ public sealed class Plan
     }
 }
 
+/// <summary>Makes a file from another one (a "derive" step). original: the game's own version of the file, null when it has none.</summary>
+public delegate byte[] FileMaker(byte[]? original, byte[] source);
+
 public static class Planner
 {
     abstract record Contribution(EnabledMod Mod);
+    sealed record Derived(EnabledMod Mod, DeriveOp Op) : Contribution(Mod);
     sealed record Put(EnabledMod Mod, PayloadFile File, CopyMode Mode) : Contribution(Mod);
     sealed record Rem(EnabledMod Mod) : Contribution(Mod);
     sealed record Xform(EnabledMod Mod, Op Op) : Contribution(Mod);
@@ -137,7 +142,7 @@ public static class Planner
     /// <param name="knownNames">The names of mods that are in the list but off, so a message can say "needs GOME Mod Loader" instead of its id.</param>
     /// <param name="sameGame">Turns a game's key into the one it is kept under, for mods that name the same game differently.</param>
     public static Plan Build(GameContext ctx, GameState state, IReadOnlyList<EnabledMod> enabled, HashCache hashes, IReadOnlyDictionary<string, string>? knownNames = null,
-        Func<string, string>? sameGame = null)
+        Func<string, string>? sameGame = null, Func<string, string, FileMaker?>? makers = null)
     {
         var mods = Order(enabled);
         var plan = new Plan { Context = ctx, NewApplied = [.. mods.Select(m => m.ToApplied())] };
@@ -207,6 +212,12 @@ public static class Planner
                     case IniOp ini:
                         ChainOf(ini.File).Steps.Add(new Xform(mod, ini));
                         break;
+                    case ArchiveOp archive:
+                        ChainOf(archive.File).Steps.Add(new Xform(mod, archive));
+                        break;
+                    case DeriveOp derive:
+                        ChainOf(derive.File).Steps.Add(new Derived(mod, derive));
+                        break;
                     case DllOverrideOp dlls when ctx.Platform == "proton":
                         foreach (var (dll, value) in dlls.Dlls)
                         {
@@ -220,9 +231,17 @@ public static class Planner
         }
 
         // ---- file by file: what is there, what should be there, what to do about it
-        foreach (var key in chains.Keys.Union(state.Files.Keys).OrderBy(k => k, StringComparer.Ordinal))
+        // a file that is made from another one comes after it: it needs to know what became of that one
+        var finals = new Dictionary<string, (Content Content, string OriginalSha)>(StringComparer.Ordinal);
+        var failedKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var key in chains.Keys.Union(state.Files.Keys).OrderBy(k => chains.TryGetValue(k, out var c) && c.Steps.Any(st => st is Derived) ? 1 : 0).ThenBy(k => k, StringComparer.Ordinal))
         {
             var chain = chains.GetValueOrDefault(key);
+            if (chain is not null && chain.Steps.OfType<Derived>().Any(d => failedKeys.Contains(d.Op.From.Key)))
+            {
+                failedKeys.Add(key);      // what it is made from can't be made: that is already said
+                continue;
+            }
             var entry = state.Files.GetValueOrDefault(key);
             var involved = chain?.Steps.Select(s => s.Mod.Id).Distinct().ToArray() ?? [];
             // an existing record keeps its spelling of the path; a new file takes the mod's
@@ -235,6 +254,7 @@ public static class Planner
             catch (GdimmException e)
             {
                 if (chain is not null) Block(e.Message, involved);
+                failedKeys.Add(key);
                 continue;
             }
             var disk = hashes.Of(abs);
@@ -266,6 +286,7 @@ public static class Planner
                 if (!File.Exists(GameState.BackupFile(ctx, entry.Original.Sha256)))
                 {
                     Block($"The saved original of {entry.Shown} is missing from the game's .gdimm folder. Use Steam's \"Verify integrity of game files\", then Apply again.", [.. entry.Owners]);
+                    failedKeys.Add(key);
                     continue;
                 }
             }
@@ -285,11 +306,25 @@ public static class Planner
             EnabledMod? putBy = null;
             var changedBy = new List<EnabledMod>();
             var failed = false;
-            foreach (var step in chain?.Steps ?? [])
+            string? derivedWith = null;
+            var pending = new List<(EnabledMod Mod, ArchiveOp Op)>();
+            var steps = chain?.Steps ?? [];
+            for (var s = 0; s <= steps.Count; s++)
             {
-                var mod = step.Mod;
+                var step = s < steps.Count ? steps[s] : null;
+                var mod = step?.Mod ?? (pending.Count > 0 ? pending[^1].Mod : null)!;
                 try
                 {
+                    if (pending.Count > 0 && step is not Xform { Op: ArchiveOp })
+                    {
+                        // every mod's entries for this archive are in: it is put together once
+                        var built = BuildArchive(current is Absent ? null : Materialize(current, ctx), pending, target, plan);
+                        current = new InMemory(built, Hashing.Sha256(built));
+                        patched = true;
+                        changedBy.AddRange(pending.Select(p => p.Mod));
+                        pending.Clear();
+                    }
+                    if (step is null) break;
                     switch (step)
                     {
                         case Put put:
@@ -305,7 +340,7 @@ public static class Planner
                             if (changedBy.FirstOrDefault(c => c.Id != mod.Id) is { } patcher)
                                 throw new Clash($"{mod.Manifest.Name} replaces {target}, which {patcher.Manifest.Name} changes.", patcher);
                             if (put.Mode == CopyMode.New && entry is null && disk is not null)
-                                throw new GdimmException($"{mod.Manifest.Name} adds {target}, but the game already has a file there.");
+                                throw new GdimmException($"{mod.Manifest.Name} adds {target}, but the game already has a file there that GDIMM didn't put there. If another installer or mod manager did, take the mod out with that one first.");
                             config |= put.Mode == CopyMode.Config;
                             // a file the player may edit: theirs wins over the mod's, once it differs from what was installed
                             var keepTheirs = put.Mode == CopyMode.Config && disk is not null && (entry is null || entry.Customized);
@@ -318,13 +353,46 @@ public static class Planner
                                 throw new Clash($"{mod.Manifest.Name} removes {target}, which {user.Manifest.Name} changes.", user);
                             current = new Absent();
                             break;
+                        case Xform { Op: ArchiveOp archive }:
+                            if (current is Absent && !archive.Create && pending.Count == 0)
+                                throw new GdimmException($"{mod.Manifest.Name} changes {target}, but the game has no such file.");
+                            if (archive.Expect.Count > 0 && putBy is null && changedBy.Count == 0 && originalInfo is not null && !archive.Expect.Contains(originalInfo.Sha256))
+                                throw new GdimmException(WrongVersion(mod, target));
+                            pending.Add((mod, archive));
+                            break;
+                        case Derived derived:
+                        {
+                            // the file it is made from: as the mods leave it, or as the game has it when no mod touches it
+                            if (!finals.TryGetValue(derived.Op.From.Key, out var from) || ShaOf(from.Content) == from.OriginalSha) break;      // that one is the game's own: so is this
+                            if (from.Content is Absent) throw new GdimmException($"{mod.Manifest.Name}: {derived.Op.From} is taken away, so {target} can't be made from it.");
+                            if (derivedWith == derived.Op.With) break;      // the same from another mod: once is enough
+                            if (derivedWith is not null) throw new Clash($"{mod.Manifest.Name} and {changedBy[^1].Manifest.Name} make {target} in different ways.", changedBy[^1]);
+                            if (changedBy.FirstOrDefault(c => c.Id != mod.Id) is { } before)
+                                throw new Clash($"{mod.Manifest.Name} makes {target} anew, which {before.Manifest.Name} changes.", before);
+                            var maker = makers?.Invoke(derived.Op.PluginId, derived.Op.MakerName)
+                                ?? throw new GdimmException($"{mod.Manifest.Name} needs the plugin '{derived.Op.PluginId}', which is not added (or is too old to make '{derived.Op.MakerName}'). Ask whoever gave you {mod.Manifest.Name} for it.");
+                            byte[] made;
+                            try
+                            {
+                                made = maker(original is Absent ? null : Materialize(original, ctx), Materialize(from.Content, ctx));
+                            }
+                            catch (Exception e) when (e is not GdimmException)
+                            {
+                                throw new GdimmException($"{mod.Manifest.Name}: the plugin '{derived.Op.PluginId}' couldn't make {target}: {e.Message}");
+                            }
+                            current = new InMemory(made, Hashing.Sha256(made));
+                            patched = true;
+                            changedBy.Add(mod);
+                            derivedWith = derived.Op.With;
+                            break;
+                        }
                         case Xform transform:
                             if (current is Absent && transform.Op is IniOp) current = new InMemory([], Hashing.Sha256([]));      // settings for a file that isn't there yet: it is made
                             if (current is Absent)
                                 throw new GdimmException($"{mod.Manifest.Name} changes {target}, but the game has no such file.");
                             if (transform.Op is PatchOp { Expect.Count: > 0 } expecting && putBy is null && changedBy.Count == 0 && originalInfo is not null &&
                                 !expecting.Expect.Contains(originalInfo.Sha256))
-                                throw new GdimmException($"{mod.Manifest.Name} was made for a different version of {target.Rel.Split('/')[^1]}. Use Steam's \"Verify integrity of game files\"; if this message stays, the mod doesn't support your version of the game.");
+                                throw new GdimmException(WrongVersion(mod, target));
                             var input = Materialize(current, ctx);
                             byte[] output;
                             try
@@ -344,7 +412,7 @@ public static class Planner
                 }
                 catch (Clash clash)
                 {
-                    Block(clash.Message, mod.Id, clash.Other.Id);
+                    Block(clash.Message, (clash.Mod ?? mod).Id, clash.Other.Id);
                     failed = true;
                     break;
                 }
@@ -355,7 +423,12 @@ public static class Planner
                     break;
                 }
             }
-            if (failed) continue;
+            if (failed)
+            {
+                failedKeys.Add(key);
+                continue;
+            }
+            finals[key] = (current, originalInfo?.Sha256 ?? "");
 
             var wantedSha = ShaOf(current);
             var wantsOriginal = chain is null || wantedSha == (originalInfo?.Sha256 ?? "");
@@ -404,9 +477,83 @@ public static class Planner
         return plan;
     }
 
-    sealed class Clash(string message, EnabledMod other) : Exception(message)
+    sealed class Clash(string message, EnabledMod other, EnabledMod? mod = null) : Exception(message)
     {
         public EnabledMod Other { get; } = other;
+        public EnabledMod? Mod { get; } = mod;
+    }
+
+    static string WrongVersion(EnabledMod mod, TargetPath target) =>
+        $"{mod.Manifest.Name} was made for a different version of {target.Rel.Split('/')[^1]}. If another installer or mod manager changed the game, undo that with it first. Otherwise use Steam's \"Verify integrity of game files\"; if this message stays, the mod doesn't support your version of the game.";
+
+    /// <summary>
+    /// One archive with every enabled mod's entries in it. The same entry from two mods is fine when it is the same
+    /// contents, and when one of the two says it already contains the other's ("overrides"); otherwise they can't be on together.
+    /// </summary>
+    static byte[] BuildArchive(byte[]? input, List<(EnabledMod Mod, ArchiveOp Op)> pending, TargetPath target, Plan plan)
+    {
+        Dictionary<string, ZipEntryInfo> stock;
+        try
+        {
+            stock = input is null ? [] : ZipEdit.Index(input).GroupBy(e => e.Key).ToDictionary(g => g.Key, g => g.First());
+        }
+        catch (GdimmException e)
+        {
+            throw new GdimmException($"{target} {e.Message}.");
+        }
+        ZipEdit.NewEntry Load(EnabledMod mod, ArchiveEntry spec)
+        {
+            if (spec.Text is not null) return ZipEdit.FromPlain(spec.Entry, Encoding.UTF8.GetBytes(Render(spec.Text, mod)));
+            var data = mod.Package.ReadFile(spec.From!);
+            return spec.Deflated ? ZipEdit.FromDeflated(spec.Entry, data, $"{mod.Manifest.Name}: {spec.From}") : ZipEdit.FromPlain(spec.Entry, data);
+        }
+        var replace = new Dictionary<string, (ZipEdit.NewEntry Entry, EnabledMod Mod, ArchiveEntry Spec)>(StringComparer.Ordinal);
+        var add = new List<(ZipEdit.NewEntry Entry, EnabledMod Mod)>();
+        foreach (var (mod, op) in pending)
+        {
+            foreach (var spec in op.Replace)
+            {
+                var key = ZipEdit.KeyOf(spec.Entry);
+                if (!stock.TryGetValue(key, out var there))
+                    throw new GdimmException($"{mod.Manifest.Name} replaces '{spec.Entry}' in {target}, but the archive has no such entry: this isn't the version of the game the mod was made for.");
+                if (spec.OnlyIfCrc is { } crc && there.Crc != crc)
+                {
+                    plan.Notes.Add($"{mod.Manifest.Name}: '{spec.Entry}' in {target} is not the version the mod was made for, so that part of the mod is left out.");
+                    continue;
+                }
+                var entry = Load(mod, spec);
+                if (replace.TryGetValue(key, out var have) && have.Mod.Id != mod.Id)
+                {
+                    if (have.Entry.SameAs(entry) || have.Spec.Overrides.Contains(mod.Id)) continue;
+                    if (!spec.Overrides.Contains(have.Mod.Id))
+                        throw new Clash($"{mod.Manifest.Name} and {have.Mod.Manifest.Name} both replace '{spec.Entry}' in {target}, with different contents.", have.Mod, mod);
+                }
+                replace[key] = (entry, mod, spec);
+            }
+            foreach (var spec in op.Add)
+            {
+                var key = ZipEdit.KeyOf(spec.Entry);
+                if (stock.ContainsKey(key))
+                    throw new GdimmException($"{mod.Manifest.Name} adds '{spec.Entry}' to {target}, which already has it. An entry the archive has is changed with \"replace\".");
+                var entry = Load(mod, spec);
+                var same = add.FindIndex(a => a.Entry.Key == key);
+                if (same >= 0)
+                {
+                    if (add[same].Entry.SameAs(entry)) continue;
+                    throw new Clash($"{mod.Manifest.Name} and {add[same].Mod.Manifest.Name} both add '{spec.Entry}' to {target}, with different contents.", add[same].Mod, mod);
+                }
+                add.Add((entry, mod));
+            }
+        }
+        if (input is not null && replace.Count == 0 && add.Count == 0) return input;      // every part was left out: the archive stays as it is
+        try
+        {
+            return ZipEdit.Build(input, replace.ToDictionary(r => r.Key, r => r.Value.Entry, StringComparer.Ordinal), [.. add.Select(a => a.Entry)]);
+        }
+        catch (GdimmException e)
+        {
+            throw new GdimmException($"{target} {e.Message}.");
+        }
     }
 
     static void PlanOverrides(GameContext ctx, GameState state, Plan plan, Dictionary<string, (string Value, List<string> Owners)> wanted, Dictionary<string, EnabledMod> byId)

@@ -167,6 +167,65 @@ before the first `[section]`. Comments, spacing, line ends and encoding stay as 
 can be one a `copy` step of the same mod brought, one the game has, or none (it is made).
 `{setting.ID}` stands for the player's value.
 
+### archive
+
+Changes files *inside* one of the game's archives, when the archive is a zip under another name
+(Supreme Commander's `.scd`, and many others: try `unzip -l`).
+
+```jsonc
+{ "op": "archive", "file": "{game}/gamedata/lua.scd",
+  "expect": ["<sha256 of the original archive>"],            // optional, as for patch
+  "replace": [
+    { "entry": "lua\\common\\GameColors.lua", "from": "entries/GameColors.lua" },
+    { "entry": "lua\\system\\Blueprints.lua", "from": "entries/Blueprints.lua.deflate", "packed": "deflate",
+      "only_if_crc": "f9f4d216", "overrides": ["supcom2.faction_colours"] }
+  ],
+  "add": [ { "entry": "lua/new/Extra.lua", "from": "entries/Extra.lua" } ] }
+```
+
+- The archive is put together from the game's own one at every Apply: every entry that isn't
+  replaced is copied byte for byte, in the original order. Several mods can change one archive, and
+  "All off" brings the original back.
+- `replace` names entries the archive has (either slash, any capitals). `add` puts new ones at the
+  end. Replacing one that isn't there, or adding one that is, refuses the mod.
+- `from` is a file of the package. With `"packed": "deflate"` it is already compressed the way a zip
+  stores it (a raw deflate stream) and goes in as it is; use that when the result has to be the same
+  bytes as another tool's. Otherwise the file goes in uncompressed. The manager never compresses,
+  so the same mods give the same archive on every PC.
+- `only_if_crc`: the CRC-32 of the original entry the new one was made from. When the player's
+  differs (another edition of the game), that entry is left out with a note and the rest still applies.
+- **Two mods, one entry**: the same contents is shared; different contents means they can't be on
+  together, unless one lists the other's id in `overrides`. That says "my version of this entry
+  already contains theirs", and it is used whenever both are on.
+
+An archive the mod makes itself, typically to hand its settings to the game:
+
+```jsonc
+{ "op": "archive", "file": "{game}/gamedata/zz_settings_mymod.scd", "create": true,
+  "add": [ { "entry": "lua/settings/mymod.lua", "text": "unit_cap = {setting.unit_cap}\nmode = '{setting.mode}'\n" } ] }
+```
+
+`create` makes the archive when the game has none. An added entry can be a `text` with `{setting.ID}`
+in it instead of a file.
+
+Not handled: zip64 archives (over 4 GB or 65534 entries) and archives written with sizes after the
+data. The manager says so instead of guessing. Formats that aren't zips (Unity bundles, Unreal
+`.pak`) need a step of their own.
+
+### derive
+
+A file that has to fit another file: a checksum or signature the game checks.
+
+```json
+{ "op": "derive", "file": "{game}/gamedata/lua.scd.enc", "from": "{game}/gamedata/lua.scd", "with": "supcom2.support/enc" }
+```
+
+How such a file is made is one game's own business, so a plugin does it: `with` names the plugin's
+id and one of the things it makes ([PLUGINS.md](PLUGINS.md)). The file is made after every mod has
+changed `from`. While no mod changes `from`, it stays the game's own; "All off" brings the original
+back. Every mod that changes the archive lists the step, and it is done once. Without the plugin the
+mod can't be applied, and the message names the plugin.
+
 ### dll-override
 
 ```json

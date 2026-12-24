@@ -42,6 +42,7 @@ public sealed class Package
         {
             if (op is CopyOp copy) used.UnionWith(Expand(copy.From).Select(f => f.File.Path));
             else if (op is DeltaOp delta) used.Add(delta.Patch);
+            else if (op is ArchiveOp archive) used.UnionWith(archive.Replace.Concat(archive.Add).Select(e => e.From).OfType<string>());
         }
         var docs = manifest.Docs.Select(d => d.File).ToHashSet(StringComparer.Ordinal);
         ContentId = ComputeContentId(manifest, files.Values.Where(f => used.Contains(f.Path) || !docs.Contains(f.Path)));
@@ -159,6 +160,10 @@ public sealed class Package
                     break;
                 case DeltaOp delta when !Files.ContainsKey(delta.Patch):
                     problems.Add($"a delta step names '{delta.Patch}', which is not in the package");
+                    break;
+                case ArchiveOp archive:
+                    foreach (var entry in archive.Replace.Concat(archive.Add))
+                        if (entry.From is not null && !Files.ContainsKey(entry.From)) problems.Add($"an archive step names '{entry.From}', which is not in the package");
                     break;
             }
         }

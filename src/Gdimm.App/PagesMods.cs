@@ -519,6 +519,9 @@ public partial class MainWindow
                 DeltaOp d => $"Rewrites {d.File}",
                 IniOp i => $"Writes its settings into {i.File}",
                 DllOverrideOp d => $"On Linux, tells Wine to use the game folder's {string.Join(", ", d.Dlls.Keys.Select(k => k + ".dll"))}",
+                ArchiveOp { Create: true } a => $"Writes {a.File}",
+                ArchiveOp a => $"Changes {a.Replace.Count + a.Add.Count} file{(a.Replace.Count + a.Add.Count == 1 ? "" : "s")} inside {a.File}",
+                DeriveOp d => $"Makes {d.File} fit the changed {d.From.Rel.Split('/')[^1]} (the plugin {d.PluginId} does that)",
                 _ => "",
             };
             yield return (text + where + when, elsewhere);

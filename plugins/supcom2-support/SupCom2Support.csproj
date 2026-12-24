@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    What the manager needs to know about Supreme Commander 2 and can't be told in a mod's mod.json: how the game's
+    .enc stamps are made. Mods that change lua.scd ask for it with a "derive" step. Built by build.sh into a .gdiplugin.
+  -->
+  <PropertyGroup>
+    <AssemblyName>SupCom2Support</AssemblyName>
+    <RootNamespace>SupCom2Support</RootNamespace>
+    <DebugType>none</DebugType>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <!-- a plugin is its own thing: the same source gives the same file, whatever commit the manager is at -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Version>1.0.0</Version>
+    <NoWarn>$(NoWarn);CA5350;CA5351</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- the manager brings this library itself: the plugin only compiles against it -->
+    <ProjectReference Include="../../src/Gdimm.Plugin.Api/Gdimm.Plugin.Api.csproj" Private="false" ExcludeAssets="runtime" />
+  </ItemGroup>
+</Project>

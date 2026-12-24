@@ -28,6 +28,9 @@ Apply. "All off" puts the game back exactly as it was.
   when two players have the same builds of the mods everyone needs, with the same settings. *Copy*
   puts it and the mod list on the clipboard; *Compare…* takes a friend's pasted text and says what
   differs.
+- **Changes files inside the game's archives** when they are zips under another name (Supreme
+  Commander 2's `.scd`): several mods share one archive, entry by entry, and a plugin can make the
+  stamp file a game checks its archive against. All 13 Supreme Commander 2 mods run on this.
 - **On Linux, sets the Proton DLL override itself**, so there is no "now paste this into the launch
   options" step for mods that come in as `winhttp.dll`, `version.dll` and the like.
 - **Every version is kept.** Dropping in an update, or an older file, makes that the version in use and
@@ -85,10 +88,12 @@ real ones. `gdimm-cli help` lists every command (the manager's own are there too
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 69 tests, about a second
+dotnet test tests/Gdimm.Tests     # 78 tests, about a second
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 examples/build.sh                 # the example mods as packages, in work/packages
 plugins/ats-convoy/build.sh       # the ATS plugin as a package (needs ../American Truck Sim)
+plugins/supcom2-support/build.sh  # the Supreme Commander 2 plugin; its README says how the 13 mods are converted
+scripts/publish.sh --tag          # publish, and mark the commit as this version in git
 ```
 
 To try it without touching a real game:
@@ -106,6 +111,7 @@ dotnet run --project src/Gdimm.App
 | `src/Gdimm.App` | `GDIMM`, the window (Avalonia) |
 | `src/Gdimm.Plugin.Api` | what a plugin is written against |
 | `plugins/ats-convoy` | the ATS convoy launcher as a plugin: its page, around the launcher's own logic from `../American Truck Sim` |
+| `plugins/supcom2-support` | Supreme Commander 2: the plugin that makes the game's `.enc` stamp, and the converter for mods made for the old SupCom 2 Mod Manager |
 | `tests/Gdimm.Tests` | each test builds a pretend game in a temporary folder |
 | `examples/` | manifests for mods we already have; their files come from `../Third-Party` |
 | `games.json` | the ids we use for games; `gdimm-cli pack` checks mods against it |
@@ -134,17 +140,24 @@ Tested, in the sandbox and by the tests, on Linux:
   the owned DLC, and read a crew code made by the Python launcher.
 - The Windows builds, **under Wine only**: `gdimm-cli.exe` through an install and removal (same
   fingerprint as the Linux build for the same mods), and `GDIMM.exe` opens and shows its pages.
+- Supreme Commander 2: the 13 mods converted from the old manager's packages, and the ten that were
+  in a live game applied to a copy of the game's original files. The exe and the six added archives
+  came out identical to the live game; in `lua.scd` and `ui.scd` every entry is identical, and the
+  `.enc` stamp is accepted by the old manager's own check. All off gives the originals back byte for
+  byte. Done with the published single-file command line and the plugin loaded into it.
 
 Not tested:
 
-- **On real Windows.** Nothing has run there yet.
-- **With a real game.** No real install was changed. The example packages are built from our real
-  mods, but they were only installed into pretend game folders, and no game was started.
+- **On real Windows**, by this project's own checks. (Version 0.2.0 was used there by us and worked;
+  0.3.0 and the Supreme Commander 2 mods have not been.)
+- **With a real game.** No real install was changed by these checks, and no game was started with
+  files this manager built. For Supreme Commander 2 the files are the same as ones the game has been
+  run with, which is strong but is not the same as starting it.
 - **The ATS plugin's buttons that write or start**: "New from a singleplayer save", "Save perks" and
   "Start the game". They call the launcher's own tested functions, but were not pressed here.
 - **A feed on GitHub.** Only a local web server and a folder were used.
 - **A plugin on Windows**, where loading libraries has its own rules.
 
-Not built yet (see the design notes for each): archive handlers (SupCom's `.scd` entries, SCS
-files), profiles (several sets of switches per game), signed packages, asking for administrator
+Not built yet (see the design notes for each): archive formats that aren't zips (Unity bundles,
+Unreal `.pak`, SCS files), profiles (several sets of switches per game), signed packages, asking for administrator
 rights on Windows, opening a `.gdimod` by double-click, a free-space check.

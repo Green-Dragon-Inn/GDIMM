@@ -69,7 +69,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         // a pretend Steam library is in use (scripts/sandbox.sh): say so, or real games seem to have gone missing
         _pretendSteam = Environment.GetEnvironmentVariable("GDIMM_STEAM_ROOTS") is { Length: > 0 } roots ? roots : null;
-        StatusRight.Text = (_pretendSteam is null ? "" : "Pretend Steam library · ") + "GDIMM " + ManagerInfo.Version;
+        StatusRight.Text = (_pretendSteam is null ? "" : "Pretend Steam library · ") + "GDIMM " + ManagerInfo.Shown;
         try
         {
             _manager = new Manager();

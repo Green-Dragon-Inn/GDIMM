@@ -422,7 +422,7 @@ public partial class MainWindow
 
         page.Children.Add(Ui.Text("About", "h2"));
         var system = OperatingSystem.IsWindows() ? "Windows" : "Linux";
-        page.Children.Add(Ui.SetRow("Green Dragon Inn Mod Manager " + ManagerInfo.Version, $"Reads mod format {ManagerInfo.Format} and plugin format {ManagerInfo.PluginFormat} · {system} {System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant()}",
+        page.Children.Add(Ui.SetRow("Green Dragon Inn Mod Manager " + ManagerInfo.Shown, $"Reads mod format {ManagerInfo.Format} and plugin format {ManagerInfo.PluginFormat} · {system} {System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant()}",
             Ui.Btn("Open the manager's folder", "folder", click: () => OpenFolder(_manager.Home))));
         return page;
     }
