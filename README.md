@@ -30,6 +30,9 @@ Apply. "All off" puts the game back exactly as it was.
   differs.
 - **On Linux, sets the Proton DLL override itself**, so there is no "now paste this into the launch
   options" step for mods that come in as `winhttp.dll`, `version.dll` and the like.
+- **Every version is kept.** Dropping in an update, or an older file, makes that the version in use and
+  keeps the other; any kept version can be chosen again. A bad update is undone by choosing the one
+  before it.
 - **Versions that mean something**: a required version number, plus a build id made from the mod's
   contents. A test build can't pass for a release, and a version number can't be released twice with
   different contents.
@@ -67,18 +70,22 @@ gdimm pack MyMod --release --bump patch     # the next one: 0.1.1
 gdimm inspect "My Mod 0.1.0.gdimod"         # what it is and what it would do
 
 gdimm feed releases/              # writes feed.json for a folder of released files: what "updates" points at
+
+gdimm try MyMod                   # installs it into a pretend game, removes it again, checks nothing is left
 ```
 
-`mod.json` is described in [docs/PACKAGE_FORMAT.md](docs/PACKAGE_FORMAT.md); `examples/` has eight
+**[docs/PACKAGING.md](docs/PACKAGING.md) is the guide to packaging a mod**: what the manager does for
+a mod, which step is for what, naming the game, versions, and checking a package before it goes out.
+Every field of `mod.json` is in [docs/PACKAGE_FORMAT.md](docs/PACKAGE_FORMAT.md); `examples/` has eight
 real ones. `gdimm help` lists every command (the manager's own are there too: `add`, `on`, `off`,
-`alloff`, `status`, `compare`, `option`).
+`alloff`, `status`, `compare`, `option`, `versions`, `use`).
 
 ## Building
 
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 67 tests, about a second
+dotnet test tests/Gdimm.Tests     # 68 tests, about a second
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 examples/build.sh                 # the example mods as packages, in work/packages
 plugins/ats-convoy/build.sh       # the ATS plugin as a package (needs ../American Truck Sim)

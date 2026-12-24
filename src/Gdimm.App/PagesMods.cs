@@ -395,9 +395,11 @@ public partial class MainWindow
         {
             try
             {
-                _manager.Remove(key, mod.Id);
-                Say($"{m.Name} was removed from your list.");
-                _sel = null;
+                // with several versions kept, the bin takes away the one that shows; the last one takes the mod with it
+                var several = _manager.VersionsOf(key, mod.Id).Count > 1;
+                _manager.Remove(key, mod.Id, several ? m.Version.ToString() : null);
+                Say(several ? $"{m.Name} {m.Version} was removed from your list. The other versions are still there." : $"{m.Name} was removed from your list.");
+                if (!several) _sel = null;
             }
             catch (GdimmException e)
             {
@@ -405,9 +407,27 @@ public partial class MainWindow
             }
             LoadGame();
             Render();
-        }, tip: "Remove from your list. Switch it off and apply first.").Margin(0, 0, 8, 4));
+        }, tip: _manager.VersionsOf(key, mod.Id).Count > 1 ? $"Remove version {m.Version} from your list" : "Remove from your list. Switch it off and apply first.").Margin(0, 0, 8, 4));
         pane.Children.Add(actions);
 
+        // every version that was ever added is kept: going back after a bad update is choosing it here
+        var versions = _manager.VersionsOf(key, mod.Id);
+        if (versions.Count > 1)
+        {
+            var labels = versions.Select(v => v.Manifest.Version +
+                (mod.Applied is { } a && a.ContentId == v.ContentId ? "   (in the game)" : "") +
+                (v == versions[0] ? "   (newest)" : "")).ToList();
+            pane.Children.Add(Ui.Row(12,
+                Ui.Text("Version", "t2").With(t => t.VerticalAlignment = VerticalAlignment.Center),
+                Ui.Combo(labels, versions.ToList().IndexOf(mod.Package), i =>
+                {
+                    _manager.UseVersion(key, mod.Id, versions[i].Manifest.Version.ToString());
+                    LoadGame();
+                    Avalonia.Threading.Dispatcher.UIThread.Post(Render);
+                    Say($"{m.Name} {versions[i].Manifest.Version} is the version in use. Apply puts it in the game.");
+                }, 190)).Margin(0, 0, 0, 10));
+            pane.Children.Add(Ui.Text($"{versions.Count} versions are kept. Adding a file never throws another away.", "cap").Margin(0, -6, 0, 10));
+        }
         var needs = m.Requires.Count == 0 ? "Nothing else" : string.Join(", ", m.Requires.Select(r =>
             (_mods.FirstOrDefault(x => x.Id == r.Id)?.Manifest.Name ?? r.Id + " (not in your list)") + (r.Range is null ? "" : " " + r.Range)));
         pane.Children.Add(Ui.Kv(false,

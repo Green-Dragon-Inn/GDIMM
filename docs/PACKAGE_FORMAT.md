@@ -273,6 +273,12 @@ them): the feed must name them as they end up. This hasn't been tried yet.
   `"build": { "commit": "…", "dirty": false }`; `gdimm inspect` shows it.
 - The same folder always packs to the same file, byte for byte.
 
+What a player's manager does with versions: it keeps every version of a mod that was added. The file
+added last is the version in use, whether it is newer or older than what was there, and any kept
+version can be chosen again under "Version" in the mod's details (`gdimm versions`, `gdimm use`). The
+game gets the chosen version with the next Apply. One version number is one file: a second build with
+the same number replaces the first, and the manager says that someone forgot to raise the version.
+
 ## What the manager keeps, and where
 
 | | |

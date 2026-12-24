@@ -383,6 +383,30 @@ What the player switched on under either id stays on. Joining by 2 or 3 can be t
 what is in a game is recorded in the game's folder, not under its id. A mod's own id is not touched
 either, so the fingerprint doesn't change.
 
+## Versions on the player's PC
+
+At first the list held one version of each mod: a newer file replaced the old one, and an older file
+was refused. That made the two things that actually happen awkward. A release with a regression
+meant finding the old file again and removing the new one first; and several builds of a mod under
+test (Crime Scene Cleaner's co-op, say) couldn't stand side by side.
+
+So every version that is added is kept, and one of them is the version in use.
+
+- **What is added is what is used.** Dropping a file means "this one", so it becomes the version in
+  use whether it is newer or older. The message says which way it went and that the other is kept.
+- **Going back is a choice.** The mod's details have a "Version" list when there is more than one.
+  Choosing is like any other change: it shows as not applied, and Apply swaps the files, from the
+  originals as always.
+- **Test builds don't collide.** `gdimm pack` gives each a label made from its contents, so they are
+  different versions to the manager and all stay.
+- **One number, one file.** A second build under a released number replaces the first and is called
+  out, as before.
+- Settings belong to the mod, not the version, so they survive a switch; a value the other version
+  doesn't accept falls back to its default.
+- Updates are offered against the newest version a player has, not the one in use: someone who went
+  back to 0.5.0 on purpose isn't told about 0.5.1 again.
+- Plugins have one version at a time: the one added last.
+
 ## Mod order
 
 There is none today: two mods that change the same file differently can't both be on. If it is

@@ -521,7 +521,7 @@ public partial class MainWindow : Window
     internal async Task CheckUpdates(bool quiet = false)
     {
         if (!quiet) Say("Looking for newer versions…");
-        var (found, problems) = await Updates.Check(_manager.Library(), _manager.Plugins());
+        var (found, problems) = await Updates.Check(_manager.NewestOfEach(), _manager.Plugins());
         _downloads.RemoveAll(d => d.State is "available" or "failed");
         foreach (var announced in found)
         {

@@ -143,29 +143,67 @@ public sealed class Manager
 
     // ---- the library: every mod file the player has added
 
-    public IReadOnlyList<Package> Library()
+    /// <summary>Every mod file that was added: every version of every mod.</summary>
+    IReadOnlyList<Package> AllVersions()
     {
-        if (_library is not null) return _library;
+        if (_all is not null) return _all;
         LibraryProblems.Clear();
-        var newest = new Dictionary<string, Package>(StringComparer.Ordinal);
+        var all = new List<Package>();
         foreach (var file in Directory.EnumerateFiles(ModsDir, "*" + ManagerInfo.PackageExtension, SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
         {
             try
             {
-                var package = Package.Open(file);
-                var key = Canon(package.Manifest.Game.Key) + "/" + package.Manifest.Id;
-                if (!newest.TryGetValue(key, out var have) || package.Manifest.Version > have.Manifest.Version) newest[key] = package;
+                all.Add(Package.Open(file));
             }
             catch (GdimmException e)
             {
                 LibraryProblems.Add(e.Message);
             }
         }
-        return _library = [.. newest.Values.OrderBy(p => p.Manifest.Name, StringComparer.OrdinalIgnoreCase)];
+        return _all = all;
+    }
+
+    List<Package>? _all;
+
+    /// <summary>
+    /// The mods, each in the version that is in use: the one the player chose (adding a file chooses it), else the newest.
+    /// Older and newer versions stay in the list, so going back after a bad update is a choice, not a hunt for the old file.
+    /// </summary>
+    public IReadOnlyList<Package> Library()
+    {
+        if (_library is not null) return _library;
+        var inUse = new List<Package>();
+        foreach (var group in AllVersions().GroupBy(p => Canon(p.Manifest.Game.Key) + "/" + p.Manifest.Id))
+        {
+            var wanted = (GameConfig(group.First().Manifest.Game.Key)["use"] as JsonObject)?[group.First().Manifest.Id]?.GetValue<string>();
+            inUse.Add(group.FirstOrDefault(p => p.Manifest.Version.ToString() == wanted) ?? group.OrderByDescending(p => p.Manifest.Version).First());
+        }
+        return _library = [.. inUse.OrderBy(p => p.Manifest.Name, StringComparer.OrdinalIgnoreCase)];
+    }
+
+    /// <summary>All the versions of a mod that are in the list, newest first.</summary>
+    public IReadOnlyList<Package> VersionsOf(string gameKey, string modId) =>
+        [.. AllVersions().Where(p => Canon(p.Manifest.Game.Key) == Canon(gameKey) && p.Manifest.Id == modId).OrderByDescending(p => p.Manifest.Version)];
+
+    /// <summary>Each mod in its newest version, whatever is in use: what an update is compared with.</summary>
+    public IReadOnlyList<Package> NewestOfEach() =>
+        [.. AllVersions().GroupBy(p => Canon(p.Manifest.Game.Key) + "/" + p.Manifest.Id).Select(g => g.OrderByDescending(p => p.Manifest.Version).First())];
+
+    /// <summary>Chooses the version of a mod to use. It goes into the game with the next Apply, like any other change.</summary>
+    public void UseVersion(string gameKey, string modId, string version)
+    {
+        if (VersionsOf(gameKey, modId).All(p => p.Manifest.Version.ToString() != version))
+            throw new GdimmException($"There is no version {version} of '{modId}' in the list. It has: {string.Join(", ", VersionsOf(gameKey, modId).Select(p => p.Manifest.Version))}.");
+        var game = GameConfig(gameKey);
+        if (game["use"] is not JsonObject use) game["use"] = use = new JsonObject();
+        use[modId] = version;
+        SaveConfig();
+        _library = null;
     }
 
     public void Refresh()
     {
+        _all = null;
         _library = null;
         _plugins = null;
     }
@@ -198,7 +236,7 @@ public sealed class Manager
 
     public IReadOnlyList<PluginInfo> PluginsFor(string gameKey) => [.. Plugins().Where(p => Canon(p.Game.Key) == Canon(gameKey))];
 
-    AddResult AddPlugin(string path, bool allowOlder)
+    AddResult AddPlugin(string path)
     {
         var plugin = PluginInfo.Open(path);
         if (plugin.MinManager is { } min && min > ModVersion.Parse(ManagerInfo.Version))
@@ -209,8 +247,7 @@ public sealed class Manager
         else if (existing.ContentId == plugin.ContentId && existing.Version.Equals(plugin.Version)) return new AddResult($"{plugin.Label} is already there.", plugin.Game.Key, null, existing);
         else if (plugin.Version > existing.Version) message = $"Updated the plugin {plugin.Name}: {existing.Version} → {plugin.Version}. The new one is used from the next start of the manager.";
         else if (plugin.Version.Equals(existing.Version)) message = $"Replaced the plugin {plugin.Label} with another build of the same version number ({existing.ContentId} → {plugin.ContentId}). It is used from the next start of the manager.";
-        else if (allowOlder) message = $"Went back from {plugin.Name} {existing.Version} to {plugin.Version}. It is used from the next start of the manager.";
-        else throw new GdimmException($"The plugin {plugin.Name} {existing.Version} is already there, and this file is the older {plugin.Version}.");
+        else message = $"Went back from the plugin {plugin.Name} {existing.Version} to {plugin.Version}. It is used from the next start of the manager.";
         Directory.CreateDirectory(PluginsDir);
         var installed = plugin.InstallInto(PluginsDir);
         Refresh();
@@ -249,12 +286,12 @@ public sealed class Manager
     static string SafeName(string text) => Regex.Replace(text, @"[^A-Za-z0-9._ -]", "_").Trim();
 
     /// <summary>Adds a .gdimod, or every .gdimod inside a zip, to the library. A newer version replaces the one that is there.</summary>
-    public IReadOnlyList<AddResult> Add(string path, bool allowOlder = false)
+    public IReadOnlyList<AddResult> Add(string path)
     {
         var results = new List<AddResult>();
         if (PluginInfo.IsPluginFile(path))
         {
-            results.Add(AddPlugin(path, allowOlder));
+            results.Add(AddPlugin(path));
             return results;
         }
         if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && File.Exists(path))
@@ -271,7 +308,7 @@ public sealed class Manager
                 {
                     var extracted = Path.Combine(tmp, Guid.NewGuid().ToString("N") + Path.GetExtension(entry.Name).ToLowerInvariant());
                     entry.ExtractToFile(extracted);
-                    results.AddRange(Add(extracted, allowOlder));
+                    results.AddRange(Add(extracted));
                 }
             }
             catch (InvalidDataException)
@@ -289,40 +326,61 @@ public sealed class Manager
         if (package.IsFolder) throw new GdimmException($"{path} is a folder: build it into a mod file first (gdimm pack \"{path}\").");
         package.VerifyAll();
         var m = package.Manifest;
-        var existing = ModsFor(m.Game.Key).FirstOrDefault(p => p.Manifest.Id == m.Id);
+        var key = Canon(m.Game.Key);
+        var inUse = ModsFor(key).FirstOrDefault(p => p.Manifest.Id == m.Id);
+        var sameNumber = VersionsOf(key, m.Id).FirstOrDefault(p => p.Manifest.Version.Equals(m.Version));
         string message;
-        if (existing is null) message = $"Added {package.Label} for {m.Game.Name}.";
-        else if (existing.ContentId == package.ContentId && existing.Manifest.Version.Equals(m.Version))
+        if (sameNumber is not null && sameNumber.ContentId == package.ContentId)
         {
-            results.Add(new AddResult($"{package.Label} is already in the list.", Canon(m.Game.Key), m.Id));
+            // this very file is here already; adding it again says "this is the one I want"
+            if (inUse == sameNumber) message = $"{package.Label} is already in the list.";
+            else
+            {
+                UseVersion(key, m.Id, m.Version.ToString());
+                message = $"{package.Label} was already in the list, and is the version in use again. {inUse!.Manifest.Version} is kept.";
+            }
+            results.Add(new AddResult(message, key, m.Id));
             return results;
         }
-        else if (m.Version > existing.Manifest.Version) message = $"Updated {m.Name}: {existing.Manifest.Version} → {m.Version}.";
-        else if (m.Version.Equals(existing.Manifest.Version))
-            message = $"Replaced {package.Label} with another build of the same version number ({existing.ContentId} → {package.ContentId}). Whoever made it forgot to raise the version: check that your friends have this same file.";
-        else if (allowOlder) message = $"Went back from {m.Name} {existing.Manifest.Version} to {m.Version}.";
-        else throw new GdimmException($"{m.Name} {existing.Manifest.Version} is already in the list, and this file is the older {m.Version}. (To go back to it anyway: remove the newer one first.)");
+        if (inUse is null) message = $"Added {package.Label} for {m.Game.Name}.";
+        else if (sameNumber is not null)
+            message = $"Replaced {package.Label} with another build of the same version number ({sameNumber.ContentId} → {package.ContentId}). Whoever made it forgot to raise the version: check that your friends have this same file.";
+        else if (m.Version > inUse.Manifest.Version) message = $"Updated {m.Name}: {inUse.Manifest.Version} → {m.Version}. {inUse.Manifest.Version} is kept, in case you want to go back.";
+        else message = $"Went back from {m.Name} {inUse.Manifest.Version} to {m.Version}. {inUse.Manifest.Version} is kept.";
 
         var dir = Path.Combine(ModsDir, SafeName(m.Game.Key.Replace(':', '-') + " " + m.Game.Name));
         Directory.CreateDirectory(dir);
         var destination = Path.Combine(dir, SafeName($"{m.Id} {m.Version}") + ManagerInfo.PackageExtension);
         File.Copy(path, destination + ".gdimm-new", overwrite: true);
-        if (existing is not null && File.Exists(existing.Location)) File.Delete(existing.Location);
+        if (sameNumber is not null && File.Exists(sameNumber.Location)) File.Delete(sameNumber.Location);
         File.Move(destination + ".gdimm-new", destination, overwrite: true);
         Refresh();
-        results.Add(new AddResult(message, Canon(m.Game.Key), m.Id));
+        // the file someone adds is the one they mean to use, whether it is newer or older than what was there
+        UseVersion(key, m.Id, m.Version.ToString());
+        results.Add(new AddResult(message, key, m.Id));
         return results;
     }
 
-    /// <summary>Takes a mod's file out of the library. It has to be out of the game first.</summary>
-    public void Remove(string gameKey, string modId)
+    /// <summary>
+    /// Takes a mod out of the list: every version of it, or one. What is in the game has to come out first
+    /// (switch it off, or choose another version, and Apply).
+    /// </summary>
+    public void Remove(string gameKey, string modId, string? version = null)
     {
-        var package = ModsFor(gameKey).FirstOrDefault(p => p.Manifest.Id == modId) ?? throw new GdimmException($"There is no mod '{modId}' in the list.");
-        var ctx = Locate(package.Manifest.Game, out _);
-        if (ctx is not null && GameState.Load(ctx, Hashes).Applied.Any(a => a.Id == modId))
-            throw new GdimmException($"{package.Manifest.Name} is still in the game. Switch it off and press Apply first.");
-        File.Delete(package.Location);
-        SetEnabled(gameKey, modId, false);
+        var versions = VersionsOf(gameKey, modId);
+        if (versions.Count == 0) throw new GdimmException($"There is no mod '{modId}' in the list.");
+        var going = version is null ? versions : [.. versions.Where(p => p.Manifest.Version.ToString() == version)];
+        if (going.Count == 0) throw new GdimmException($"There is no version {version} of {versions[0].Manifest.Name} in the list. It has: {string.Join(", ", versions.Select(p => p.Manifest.Version))}.");
+        var ctx = Locate(Game(gameKey).Game, out _);
+        var applied = ctx is null ? null : GameState.Load(ctx, Hashes).Applied.FirstOrDefault(a => a.Id == modId);
+        if (applied is not null && going.Any(p => p.ContentId == applied.ContentId))
+            throw new GdimmException(version is null || versions.Count == 1
+                ? $"{versions[0].Manifest.Name} is still in the game. Switch it off and press Apply first."
+                : $"{versions[0].Manifest.Name} {version} is the one in the game. Choose another version (or switch the mod off) and press Apply first.");
+        foreach (var package in going) File.Delete(package.Location);
+        if (going.Count == versions.Count) SetEnabled(gameKey, modId, false);
+        (GameConfig(gameKey)["use"] as JsonObject)?.Remove(modId);      // back to the newest of what is left
+        SaveConfig();
         Refresh();
     }
 

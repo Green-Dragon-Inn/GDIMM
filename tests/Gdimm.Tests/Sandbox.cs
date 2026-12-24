@@ -78,12 +78,12 @@ public sealed class Sandbox : IDisposable
     public static Dictionary<string, byte[]> Files(params (string Path, string Text)[] files) => files.ToDictionary(f => f.Path, f => Encoding.UTF8.GetBytes(f.Text));
 
     /// <summary>Builds a mod and adds it to the list.</summary>
-    public Package AddMod(string id, string version, string install, Dictionary<string, byte[]>? files = null, string extra = "", bool allowOlder = false)
+    public Package AddMod(string id, string version, string install, Dictionary<string, byte[]>? files = null, string extra = "")
     {
         var dir = ModFolder(id, version, install, files, extra);
         var file = Path.Combine(Root, "out", $"{id}-{version}-{_counter++}.gdimod");
         Package.Pack(dir, file);
-        Manager.Add(file, allowOlder);
+        Manager.Add(file);
         return Manager.ModsFor(Key).First(p => p.Manifest.Id == id);
     }
 

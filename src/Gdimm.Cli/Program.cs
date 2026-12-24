@@ -24,7 +24,9 @@ static class Program
           gdimm status GAME                what is in the game now, and its fingerprint
           gdimm compare GAME [FILE]        compare with a friend's status (pasted, or from a file)
           gdimm option GAME ID [NAME [VALUE]]   a mod's settings; VALUE "default" resets one
-          gdimm remove GAME ID             take a mod's file out of the list
+          gdimm versions GAME ID           the versions of a mod you have; adding a file never throws one away
+          gdimm use GAME ID VERSION        go back (or forward) to another version of a mod, and apply
+          gdimm remove GAME ID [VERSION]   take a mod out of the list: all of it, or one version
           gdimm folder GAME [DIR|auto]     say where a game is, when Steam doesn't know it
           gdimm same GAME GAME             two entries are one game under different ids: show their mods together
           gdimm separate ID                take that back (ID as "gdimm games" shows it, like game:lotr-bfme2)
@@ -37,6 +39,9 @@ static class Program
           gdimm pack DIR --release         build a release; refuses a version number that was already used
           gdimm pack DIR --bump patch|minor|major [--release]   raise the version in mod.json first
           gdimm inspect FILE|DIR           what a mod is and what it would do
+          gdimm try FILE... [--from DIR]   put mods into a throwaway pretend game, show what they do, take them out again
+                                           and check nothing is left. --from: a real game folder to copy the files from
+                                           that the mods patch or replace. Nothing real is touched. --keep leaves it there
           gdimm delta ORIGINAL MODIFIED -o FILE   the difference between two versions of a file, for a "delta" step
           gdimm sha256 FILE...             hashes for a patch step's "expect"
           gdimm feed DIR [--base-url URL]  write feed.json for a folder of released files, for the mods' "updates" address
@@ -72,6 +77,7 @@ static class Program
                 case "init": return Init(args);
                 case "pack": return Pack(args);
                 case "inspect": return Inspect(args);
+                case "try": return Try(args);
                 case "delta": return MakeDelta(args);
                 case "feed":
                 {
@@ -100,9 +106,8 @@ static class Program
                 case "games": return Games(manager);
                 case "add":
                     if (args.Count == 0) throw new GdimmException("add: name the mod files");
-                    var older = Flag(args, "--older");
                     foreach (var file in args)
-                        foreach (var result in manager.Add(file, allowOlder: older)) Console.WriteLine(result.Message);
+                        foreach (var result in manager.Add(file)) Console.WriteLine(result.Message);
                     return 0;
                 case "list": return List(manager, args);
                 case "plugins":
@@ -115,10 +120,31 @@ static class Program
                 case "compare": return Compare(manager, args);
                 case "option": return Option(manager, args);
                 case "remove":
-                    Need(args, 2, "remove GAME ID");
-                    manager.Remove(manager.FindGame(args[0]).Game.Key, args[1]);
+                    Need(args, 2, "remove GAME ID [VERSION]");
+                    manager.Remove(manager.FindGame(args[0]).Game.Key, args[1], args.Count > 2 ? args[2] : null);
                     Console.WriteLine("Removed.");
                     return 0;
+                case "versions":
+                {
+                    Need(args, 2, "versions GAME ID");
+                    var game = manager.FindGame(args[0]);
+                    var versions = manager.VersionsOf(game.Game.Key, args[1]);
+                    if (versions.Count == 0) throw new GdimmException($"There is no mod '{args[1]}' for {game.Game.Name}.");
+                    var used = manager.ModsFor(game.Game.Key).First(p => p.Manifest.Id == args[1]);
+                    var inGame = game.Context is null ? null : manager.State(game.Context).Applied.FirstOrDefault(a => a.Id == args[1])?.ContentId;
+                    foreach (var v in versions)
+                        Console.WriteLine($"  {(v == used ? "*" : " ")} {v.Manifest.Version,-24} build {v.ContentId}{(v.ContentId == inGame ? "   in the game" : "")}");
+                    Console.WriteLine("* = the version in use. Another one: gdimm use " + args[0] + " " + args[1] + " VERSION");
+                    return 0;
+                }
+                case "use":
+                {
+                    Need(args, 3, "use GAME ID VERSION");
+                    var game = manager.FindGame(args[0]);
+                    manager.UseVersion(game.Game.Key, args[1], args[2]);
+                    Console.WriteLine($"Using {args[1]} {args[2]}.");
+                    return game.Context is null ? 0 : ApplyNow(manager, manager.Game(game.Game.Key));
+                }
                 case "folder": return Folder(manager, args);
                 case "same":
                 {
@@ -200,7 +226,10 @@ static class Program
         {
             Console.WriteLine(game.Game.Name + (game.Context is null ? "  (" + game.WhyNot + ")" : ""));
             foreach (var mod in manager.Mods(game))
-                Console.WriteLine($"  [{(mod.Enabled ? "x" : " ")}] {mod.Id,-28} {mod.Manifest.Version,-22} {mod.Manifest.Name}  ({mod.Status})");
+            {
+                var kept = manager.VersionsOf(game.Game.Key, mod.Id).Count;
+                Console.WriteLine($"  [{(mod.Enabled ? "x" : " ")}] {mod.Id,-28} {mod.Manifest.Version,-22} {mod.Manifest.Name}  ({mod.Status}{(kept > 1 ? $"; {kept} versions kept" : "")})");
+            }
         }
         return 0;
     }
@@ -268,7 +297,7 @@ static class Program
 
     static int CheckUpdates(Manager manager, bool install)
     {
-        var (found, problems) = Updates.Check(manager.Library(), manager.Plugins()).GetAwaiter().GetResult();
+        var (found, problems) = Updates.Check(manager.NewestOfEach(), manager.Plugins()).GetAwaiter().GetResult();
         foreach (var problem in problems) Console.Error.WriteLine("note: " + problem);
         if (found.Count == 0) Console.WriteLine("Nothing newer than what you have.");
         foreach (var item in found)
@@ -593,6 +622,128 @@ static class Program
             } + when);
         }
         return 0;
+    }
+
+    /// <summary>
+    /// The test a mod maker runs before handing a file out: a pretend game in a temporary folder, with its own pretend Wine
+    /// prefix and no Steam, so nothing of the real PC is in reach. The mods go in, what happened is shown, they come out,
+    /// and the folder is compared with how it was.
+    /// </summary>
+    static int Try(List<string> args)
+    {
+        var from = Take(args, "--from");
+        var keep = Flag(args, "--keep");
+        Need(args, 1, "try FILE... [--from GAME_DIR] [--keep]");
+        var root = Path.Combine(Path.GetTempPath(), "gdimm-try-" + Guid.NewGuid().ToString("N")[..8]);
+        var gameDir = Path.Combine(root, "game");
+        var prefix = Path.Combine(root, "pfx");
+        Directory.CreateDirectory(gameDir);
+        foreach (var dir in new[] { "Documents", "AppData/Roaming", "AppData/Local", "AppData/LocalLow" })
+            Directory.CreateDirectory(Path.Combine(prefix, "drive_c", "users", "steamuser", dir));
+        File.WriteAllText(Path.Combine(prefix, "user.reg"), "WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\DllOverrides] 1\n#time=1\n\n");
+        Environment.SetEnvironmentVariable("GDIMM_STEAM_ROOTS", Path.Combine(root, "no-steam"));
+        Environment.SetEnvironmentVariable("GDIMM_PREFIX", prefix);
+        try
+        {
+            var manager = new Manager(Path.Combine(root, "home"));
+            foreach (var file in args)
+            {
+                // a folder is packed first, as a test build
+                var packed = Directory.Exists(file) ? Package.Pack(file, Path.Combine(root, Guid.NewGuid().ToString("N")[..6] + ManagerInfo.PackageExtension)).Location : file;
+                foreach (var result in manager.Add(packed)) Console.WriteLine(result.Message);
+            }
+            var games = manager.Games();
+            if (games.Count != 1) throw new GdimmException($"These mods are for {games.Count} games ({string.Join(", ", games.Select(g => g.Game.Name))}); try one game's mods at a time.");
+            var game = games[0];
+            var mods = manager.ModsFor(game.Game.Key);
+
+            // the pretend game: the file the game is known by, and from a real folder the files the mods work on
+            var probe = game.Game.Probe[0];
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(gameDir, probe))!);
+            File.WriteAllText(Path.Combine(gameDir, probe), "a pretend game");
+            if (from is not null)
+            {
+                if (GameContext.MatchProbe(game.Game, from) is null) throw new GdimmException($"{from} doesn't look like {game.Game.Name}: there is no {string.Join(" or ", game.Game.Probe)} in it.");
+                var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { probe };
+                foreach (var mod in mods)
+                {
+                    foreach (var op in mod.Manifest.Install)
+                    {
+                        switch (op)
+                        {
+                            case PatchOp { File.Root: "game" } p: wanted.Add(p.File.Rel); break;
+                            case DeltaOp { File.Root: "game" } d: wanted.Add(d.File.Rel); break;
+                            case RemoveOp { File.Root: "game" } r: wanted.Add(r.File.Rel); break;
+                            case IniOp { File.Root: "game" } i: wanted.Add(i.File.Rel); break;
+                            case CopyOp { To.Root: "game" } c:
+                                foreach (var (_, relative) in mod.Expand(c.From)) wanted.Add(relative.Length == 0 ? c.To.Rel : c.To.Combine(relative).Rel);
+                                break;
+                        }
+                    }
+                }
+                var copied = 0;
+                foreach (var rel in wanted)
+                {
+                    var real = GameContext.ResolveIn(from, rel);
+                    if (!File.Exists(real)) continue;
+                    var to = Path.Combine(gameDir, Path.GetRelativePath(from, real));
+                    Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                    File.Copy(real, to, overwrite: true);
+                    copied++;
+                }
+                Console.WriteLine($"Copied {copied} of the game's own files from {from} (the ones these mods work on).");
+            }
+            manager.SetChosenDir(game.Game, gameDir);
+            game = manager.Game(game.Game.Key);
+            var ctx = game.Context!;
+            Console.WriteLine($"\nTrying {string.Join(", ", mods.Select(m => m.Label))} in a pretend {game.Game.Name}, as {ctx.Platform switch { "proton" => "the Windows game on Linux", "linux" => "the Linux version", _ => "on Windows" }}.");
+            if (from is null && mods.Any(m => m.Manifest.Install.Any(op => op is PatchOp or DeltaOp)))
+                Console.WriteLine("These mods patch files of the game. A pretend game doesn't have them: name a real game folder with --from to copy them from.");
+
+            Dictionary<string, string> Snapshot() =>
+                Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+                    .Where(f => (f.StartsWith(gameDir + Path.DirectorySeparatorChar) || f.StartsWith(prefix + Path.DirectorySeparatorChar)) && !f.EndsWith(".gdimm-backup"))
+                    .ToDictionary(f => Path.GetRelativePath(root, f).Replace('\\', '/'), Hashing.Sha256File);
+            var before = Snapshot();
+
+            manager.SetEnabledIds(game.Game.Key, mods.Select(m => m.Manifest.Id));
+            var plan = manager.Plan(game);
+            foreach (var warning in plan.Warnings) Console.WriteLine("warning: " + warning.Message);
+            if (!plan.CanApply)
+            {
+                foreach (var problem in plan.Blocking) Console.Error.WriteLine("can't apply: " + problem.Message);
+                return 2;
+            }
+            Console.WriteLine("\nApply:");
+            foreach (var change in plan.Changes) Console.WriteLine("  " + change);
+            manager.Apply(plan);
+            var applied = manager.State(ctx).Applied;
+            Console.WriteLine($"Fingerprint: {Fingerprint.Of(applied)}");
+            foreach (var mod in mods.Where(m => m.Manifest.Settings.Count > 0))
+                Console.WriteLine($"{mod.Manifest.Name} has settings ({string.Join(", ", mod.Manifest.Settings.Select(s => s.Id))}): they were tried at their defaults.");
+            var skipped = mods.SelectMany(m => m.Manifest.Install).Count(op => op.When?.Platforms is { Count: > 0 } only && !only.Contains(ctx.Platform));
+            if (skipped > 0) Console.WriteLine($"{skipped} step{(skipped == 1 ? " is" : "s are")} for another system and {(skipped == 1 ? "was" : "were")} not tried here.");
+
+            var again = manager.Plan(manager.Game(game.Game.Key));
+            if (!again.NothingToDo) Console.WriteLine("PROBLEM: right after Apply there is still something to apply: " + string.Join(", ", again.Changes));
+
+            manager.SetEnabledIds(game.Game.Key, []);
+            manager.Apply(manager.Plan(manager.Game(game.Game.Key)));
+            var after = Snapshot();
+            var differences = before.Keys.Union(after.Keys).Where(k => before.GetValueOrDefault(k) != after.GetValueOrDefault(k)).OrderBy(k => k).ToList();
+            if (differences.Count == 0 && again.NothingToDo)
+            {
+                Console.WriteLine("\nAll off: the pretend game and its prefix are exactly as they were. OK.");
+                return 0;
+            }
+            foreach (var difference in differences) Console.WriteLine($"PROBLEM: after All off, {difference} is {(before.ContainsKey(difference) ? after.ContainsKey(difference) ? "changed" : "gone" : "left behind")}.");
+            return 3;
+        }
+        finally
+        {
+            if (keep) Console.WriteLine("Kept: " + root);
+            else Directory.Delete(root, recursive: true);
+        }
     }
 
     static int MakeDelta(List<string> args)

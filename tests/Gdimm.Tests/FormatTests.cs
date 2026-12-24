@@ -295,7 +295,8 @@ public class PluginAndUpdateTests
         PluginInfo.Pack(PluginFolder(sb, "1.1.0", "newer library"), newer);
         Assert.Contains("1.0.0 → 1.1.0", sb.Manager.Add(newer).Single().Message);
         Assert.Equal("newer library", File.ReadAllText(sb.Manager.Plugins().Single().AssemblyPath));
-        Assert.Contains("older", Assert.Throws<GdimmException>(() => sb.Manager.Add(file)).Message);
+        Assert.Contains("Went back", sb.Manager.Add(file).Single().Message);      // a plugin has one version at a time: the one added last
+        Assert.Equal("pretend library", File.ReadAllText(sb.Manager.Plugins().Single().AssemblyPath));
 
         sb.Manager.RemovePlugin("test.tools");
         Assert.Empty(sb.Manager.Plugins());
@@ -352,14 +353,14 @@ public class PluginAndUpdateTests
             Package.Pack(sb.ModFolder("a.mod", version, CopyAll, Sandbox.Files(("files/a.dll", content)), extra), Path.Combine(shared, $"A {version}.gdimod"));
         Assert.Equal(1, Updates.WriteFeed(shared, null, null).Count);
 
-        var (found, problems) = await Updates.Check(sb.Manager.Library(), sb.Manager.Plugins());
+        var (found, problems) = await Updates.Check(sb.Manager.NewestOfEach(), sb.Manager.Plugins());
         Assert.Empty(problems);
         var item = Assert.Single(found);
         Assert.Equal(("a.mod", "1.2.0", "1.0.0"), (item.Id, item.Version.ToString(), item.Current.ToString()));
 
         var file = await Updates.Download(item, sb.Manager.DownloadsDir);
         Assert.Contains("1.0.0 → 1.2.0", sb.Manager.Add(file).Single().Message);
-        Assert.Empty((await Updates.Check(sb.Manager.Library(), sb.Manager.Plugins())).Found);
+        Assert.Empty((await Updates.Check(sb.Manager.NewestOfEach(), sb.Manager.Plugins())).Found);
 
         // a file that isn't the one the feed describes is refused and not kept
         var damaged = item with { Sha256 = new string('0', 64) };
@@ -368,6 +369,6 @@ public class PluginAndUpdateTests
 
         // a feed that can't be reached is reported, and isn't the end of the check
         File.Delete(feed);
-        Assert.Single((await Updates.Check(sb.Manager.Library(), sb.Manager.Plugins())).Problems);
+        Assert.Single((await Updates.Check(sb.Manager.NewestOfEach(), sb.Manager.Plugins())).Problems);
     }
 }

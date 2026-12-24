@@ -137,18 +137,74 @@ public class EngineTests
     }
 
     [Fact]
-    public void An_older_version_is_refused_and_the_same_version_with_other_contents_is_called_out()
+    public void Every_version_is_kept_the_one_added_last_is_used_and_any_of_them_can_be_chosen()
+    {
+        using var sb = new Sandbox();
+        sb.AddMod("a.mod", "1.2.0", CopyAll, Sandbox.Files(("files/a.dll", "v1.2.0")));
+        sb.Apply("a.mod");
+
+        // an update is dropped in: it is used, the old one is kept, and the game follows with Apply
+        Assert.Contains("1.2.0 is kept", sb.Manager.Add(Pack(sb, "1.3.0", "v1.3.0 with a regression")).Single().Message);
+        Assert.Equal("1.3.0", sb.Manager.Mods(sb.Game).Single().Manifest.Version.ToString());
+        Assert.Contains("1.2.0 in the game", sb.Manager.Mods(sb.Game).Single().Status);
+        sb.Apply("a.mod");
+        Assert.Equal("v1.3.0 with a regression", sb.Read("a.dll"));
+
+        // going back is choosing the old one; nobody has to find its file again
+        Assert.Equal(["1.3.0", "1.2.0"], sb.Manager.VersionsOf(Sandbox.Key, "a.mod").Select(p => p.Manifest.Version.ToString()));
+        sb.Manager.UseVersion(Sandbox.Key, "a.mod", "1.2.0");
+        sb.Apply("a.mod");
+        Assert.Equal("v1.2.0", sb.Read("a.dll"));
+        Assert.Equal("1.2.0", sb.State.Applied.Single().Version);
+        Assert.Throws<GdimmException>(() => sb.Manager.UseVersion(Sandbox.Key, "a.mod", "9.9.9"));
+
+        // an older file that is dropped in is used too: what someone adds is what they mean
+        Assert.Contains("Went back", sb.Manager.Add(Pack(sb, "1.1.0", "v1.1.0")).Single().Message);
+        Assert.Equal("1.1.0", sb.Manager.Mods(sb.Game).Single().Manifest.Version.ToString());
+        // and so is one that was there all along
+        Assert.Contains("in use again", sb.Manager.Add(Pack(sb, "1.3.0", "v1.3.0 with a regression")).Single().Message);
+        Assert.Equal("1.3.0", sb.Manager.Mods(sb.Game).Single().Manifest.Version.ToString());
+        Assert.Equal(3, sb.Manager.VersionsOf(Sandbox.Key, "a.mod").Count);
+
+        // test builds stand next to each other, each under its own label
+        sb.Manager.Add(Pack(sb, "1.4.0-dev.aaaa1111", "try one"));
+        sb.Manager.Add(Pack(sb, "1.4.0-dev.bbbb2222", "try two"));
+        Assert.Equal(5, sb.Manager.VersionsOf(Sandbox.Key, "a.mod").Count);
+        sb.Manager.UseVersion(Sandbox.Key, "a.mod", "1.4.0-dev.aaaa1111");
+        sb.Apply("a.mod");
+        Assert.Equal("try one", sb.Read("a.dll"));
+
+        // a second start of the manager still uses the chosen one, not the newest
+        sb.Restart();
+        Assert.Equal("1.4.0-dev.aaaa1111", sb.Manager.Mods(sb.Game).Single().Manifest.Version.ToString());
+
+        // one version can go; the one in the game can't until something else is
+        Assert.Contains("is the one in the game", Assert.Throws<GdimmException>(() => sb.Manager.Remove(Sandbox.Key, "a.mod", "1.4.0-dev.aaaa1111")).Message);
+        sb.Manager.Remove(Sandbox.Key, "a.mod", "1.1.0");
+        Assert.Equal(4, sb.Manager.VersionsOf(Sandbox.Key, "a.mod").Count);
+        Assert.Contains("still in the game", Assert.Throws<GdimmException>(() => sb.Manager.Remove(Sandbox.Key, "a.mod")).Message);
+        sb.Apply();
+        sb.Manager.Remove(Sandbox.Key, "a.mod");
+        Assert.Empty(sb.Manager.Library());
+
+        static string Pack(Sandbox sb, string version, string content)
+        {
+            var file = Path.Combine(sb.Root, $"a-{version}-{Guid.NewGuid():N}.gdimod");
+            Package.Pack(sb.ModFolder("a.mod", version, CopyAll, Sandbox.Files(("files/a.dll", content))), file);
+            return file;
+        }
+    }
+
+    [Fact]
+    public void The_same_version_number_with_other_contents_is_called_out()
     {
         using var sb = new Sandbox();
         var first = sb.AddMod("a.mod", "1.2.0", CopyAll, Sandbox.Files(("files/a.dll", "one")));
-        var older = Path.Combine(sb.Root, "older.gdimod");
-        Package.Pack(sb.ModFolder("a.mod", "1.1.9", CopyAll, Sandbox.Files(("files/a.dll", "old"))), older);
-        Assert.Contains("older", Assert.Throws<GdimmException>(() => sb.Manager.Add(older)).Message);
-
         var twin = Path.Combine(sb.Root, "twin.gdimod");
         var twinPackage = Package.Pack(sb.ModFolder("a.mod", "1.2.0", CopyAll, Sandbox.Files(("files/a.dll", "two"))), twin);
         Assert.NotEqual(first.ContentId, twinPackage.ContentId);
         Assert.Contains("same version number", sb.Manager.Add(twin).Single().Message);
+        Assert.Single(sb.Manager.VersionsOf(Sandbox.Key, "a.mod"));      // one number, one file: the build added last
     }
 
     [Fact]
