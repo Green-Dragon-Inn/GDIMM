@@ -1,0 +1,23 @@
+{
+  "format": "gdimm-games-1",
+
+  "//": [
+    "The ids we use for games, so two people who start modding the same game don't name it differently.",
+    "A Steam game is named by its number and can't clash; it is listed here so a mod that gives it a made-up id is caught.",
+    "A game that isn't on Steam has only the id written here: add it BEFORE the first mod for it is released.",
+    "'also' lists other ids the game was released under by mistake; the manager shows their mods with this game's.",
+    "gdimm pack checks a mod against this list. After changing it, build gdimm again (it carries the list)."
+  ],
+
+  "games": [
+    { "id": "bfme2", "name": "The Battle for Middle-earth II", "probe": ["lotrbfme2.exe"] },
+
+    { "steam_appid": 12810, "name": "Overlord II", "probe": ["Overlord2.exe"] },
+    { "steam_appid": 40100, "name": "Supreme Commander 2", "probe": ["bin/SupremeCommander2.exe"] },
+    { "steam_appid": 111900, "name": "Guardians of Middle-earth", "probe": ["x86/GOME.exe"] },
+    { "steam_appid": 270880, "name": "American Truck Simulator", "probe": ["bin/linux_x64/amtrucks", "bin/win_x64/amtrucks.exe"] },
+    { "steam_appid": 694500, "name": "Army Men RTS", "probe": ["amrts.exe"] },
+    { "steam_appid": 1063420, "name": "Void Crew", "probe": ["Void Crew.exe"] },
+    { "steam_appid": 1211020, "name": "Wobbly Life", "probe": ["Wobbly Life.exe"] }
+  ]
+}

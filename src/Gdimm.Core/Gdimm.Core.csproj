@@ -5,5 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Gdimm.Tests" />
+    <!-- the list of agreed game ids travels inside the program -->
+    <EmbeddedResource Include="../../games.json" LogicalName="games.json" />
   </ItemGroup>
 </Project>

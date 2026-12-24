@@ -105,6 +105,19 @@ public partial class MainWindow
             foreach (var button in WhereButtons(game)) where.Children.Add(button.Margin(0, 0, 8, 4));
             if (game.Context is { } found) where.Children.Add(Ui.Btn("Open game folder", "folder", click: () => OpenFolder(found.GameDir)));
             left.Children.Add(where);
+            // other ids whose mods are shown here, because they turned out to be this game
+            foreach (var joined in _manager.JoinedTo(game.Game.Key))
+            {
+                left.Children.Add(Ui.Row(8,
+                    Ui.Text($"Also shows the mods made for “{joined}”, which is this game under another id.", "cap").With(t => t.VerticalAlignment = VerticalAlignment.Center),
+                    Ui.Btn("Separate", click: () =>
+                    {
+                        _manager.Separate(joined);
+                        LoadGame();
+                        Render();
+                        Say($"{joined} is a game of its own again.");
+                    }, tip: "Shows those mods as a game of their own again")).Margin(0, 8, 0, 0));
+            }
         }
 
         _paneHost.Content = ModPane();
@@ -239,6 +252,7 @@ public partial class MainWindow
         if (_game.Context is null)
         {
             all.Children.Add(Ui.Info(null, "info", Ui.Text(_game.WhyNot), [.. WhereButtons(_game)]));
+            foreach (var banner in SameGameBanners()) all.Children.Add(banner);
             return all;
         }
         if (_plan is null) return all;

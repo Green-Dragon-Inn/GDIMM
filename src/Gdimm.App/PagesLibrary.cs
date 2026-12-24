@@ -33,6 +33,7 @@ public partial class MainWindow
                 Ui.Text("A pretend Steam library is in use, so your real games aren't looked for.", "b"),
                 Ui.Text($"The manager was started with GDIMM_STEAM_ROOTS set (to {_pretendSteam}), as scripts/sandbox.sh does for trying things out. Start it without that to use Steam's own libraries.", "cap"))));
         foreach (var problem in _manager.LibraryProblems) page.Children.Add(Ui.Info("crit", "warn", Ui.Text(problem)));
+        foreach (var banner in SameGameBanners()) page.Children.Add(banner);
 
         var tiles = new WrapPanel();
         foreach (var game in _manager.Games()) tiles.Children.Add(GameTile(game));
@@ -46,6 +47,37 @@ public partial class MainWindow
         _adv = on;
         _manager.SetOption("advanced", on ? "true" : "false");
         Render();
+    }
+
+    /// <summary>
+    /// What the manager found out, or suspects, about two entries being one game: mods name their game, and two mod
+    /// makers can name the same game differently.
+    /// </summary>
+    IEnumerable<Control> SameGameBanners()
+    {
+        foreach (var note in _manager.JoinNotes.ToList())
+        {
+            yield return Ui.Info("ok", "check", Ui.Text(note), Ui.Btn(null, "x", "ghost", () =>
+            {
+                _manager.JoinNotes.Remove(note);
+                Render();
+            }, "Close"));
+        }
+        foreach (var (missing, found, file) in _manager.SameGameHints())
+        {
+            var (from, to) = (missing.Game.Key, found.Game.Key);
+            yield return Ui.Info(null, "info", Ui.Column(0,
+                    Ui.Text($"Is “{missing.Game.Name}” the same game as “{found.Game.Name}”?", "b"),
+                    Ui.Text($"It wasn't found, but its {file} is in the folder of {found.Game.Name}. Mods name their game, and two mod makers can name one game differently. As one game, the mods of both are listed together.", "cap")),
+                Ui.Btn("They are the same game", classes: "accent", click: () =>
+                {
+                    var kept = _manager.MarkSame(from, to);
+                    _gameKey = kept;
+                    LoadGame();
+                    Render();
+                    Say($"{missing.Game.Name} and {found.Game.Name} are shown as one game now.");
+                }));
+        }
     }
 
     double TileHeight => _adv ? 322 : 262;

@@ -523,8 +523,9 @@ public partial class MainWindow : Window
         if (!quiet) Say("Looking for newer versions…");
         var (found, problems) = await Updates.Check(_manager.Library(), _manager.Plugins());
         _downloads.RemoveAll(d => d.State is "available" or "failed");
-        foreach (var item in found)
+        foreach (var announced in found)
         {
+            var item = announced with { GameKey = _manager.Canon(announced.GameKey) };
             if (_downloads.Any(d => d.Item is { } a && a.Kind == item.Kind && a.Id == item.Id && a.Version.Equals(item.Version))) continue;
             if (_downloads.Any(d => d.File is not null && Path.GetFileName(d.File) == item.FileName)) continue;      // already here, waiting to be installed
             _downloads.Add(new DownloadItem { Item = item, Total = item.Size });

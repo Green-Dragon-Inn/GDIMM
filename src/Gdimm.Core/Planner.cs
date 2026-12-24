@@ -135,7 +135,9 @@ public static class Planner
     }
 
     /// <param name="knownNames">The names of mods that are in the list but off, so a message can say "needs GOME Mod Loader" instead of its id.</param>
-    public static Plan Build(GameContext ctx, GameState state, IReadOnlyList<EnabledMod> enabled, HashCache hashes, IReadOnlyDictionary<string, string>? knownNames = null)
+    /// <param name="sameGame">Turns a game's key into the one it is kept under, for mods that name the same game differently.</param>
+    public static Plan Build(GameContext ctx, GameState state, IReadOnlyList<EnabledMod> enabled, HashCache hashes, IReadOnlyDictionary<string, string>? knownNames = null,
+        Func<string, string>? sameGame = null)
     {
         var mods = Order(enabled);
         var plan = new Plan { Context = ctx, NewApplied = [.. mods.Select(m => m.ToApplied())] };
@@ -150,7 +152,7 @@ public static class Planner
         foreach (var mod in mods)
         {
             var m = mod.Manifest;
-            if (m.Game.Key != ctx.Game.Key) Block($"{m.Name} is for {m.Game.Name}, not for {ctx.Game.Name}.", m.Id);
+            if ((sameGame?.Invoke(m.Game.Key) ?? m.Game.Key) != ctx.Game.Key) Block($"{m.Name} is for {m.Game.Name}, not for {ctx.Game.Name}.", m.Id);
             if (m.MinManager is { } min && min > managerVersion) Block($"{m.Name} needs GDIMM {min} or newer; this is {ManagerInfo.Version}.", m.Id);
             foreach (var requirement in m.Requires)
             {

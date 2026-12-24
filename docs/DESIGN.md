@@ -348,17 +348,40 @@ and the manager would show two games.
 - **A Steam game can't collide.** Its key is the Steam number, not a name. Two mods that spell the
   name differently are the same game; the newest mod's spelling is shown.
 - **A game that isn't on Steam** has only the id its first mod maker made up (`bfme2`), and that is
-  where it can go wrong. What keeps it from going wrong is agreeing before the second mod exists;
-  what would repair it afterwards is not built yet:
-  1. **A list of the ids we use**, in this repository (`games.json`: id, name, probe file), that
-     `gdimm init` and `gdimm pack` look in. Packing a mod for a game whose probe file is already
-     listed under another id would be refused with "this is `bfme2`". This is the prevention, and it
-     is cheap.
-  2. **The folder as the proof.** Two ids whose mods end up pointing at the same folder, or whose
-     probe file is found in the other's folder, are the same game. The manager could then treat one id
-     as another name for the other and show their mods together. The record of what is in a game is
-     kept in the game's folder, not under its id, so nothing about the game's state would need
-     moving.
+  where it can go wrong. Two things stand against it.
+
+**Prevention: a list of the ids we use.** `games.json` in this repository lists every game by its
+Steam number or its agreed id, with its name and the file it is found by. `gdimm` carries the list,
+and `gdimm pack` checks every mod and plugin against it:
+
+- a mod for a listed game, named the listed way: packed;
+- a mod whose game has a listed game's file or name but another id (a made-up id for a Steam game,
+  or `lotr-bfme2` when `bfme2` is listed): **refused**, with the line to write instead.
+  `--new-game` is for when it really is another game that happens to share a file name;
+- a mod for a game on Steam that isn't listed: packed, nothing to do;
+- a mod for a game that isn't on Steam and isn't listed: packed, with the exact line to add to
+  `games.json`. Add it before the mod is released, and tell the other one.
+
+`gdimm known` prints the list. It only works as far as it is shared: it is in the repository so that
+both of us build `gdimm` with the same one.
+
+**Repair: one game under two ids, on a player's PC.** For when it happened anyway and both mods are
+out. The second id becomes another name for the first, and the mods of both are listed under one
+game. The manager gets there in three ways:
+
+1. *The list says so.* A game's entry can name other ids it was released under (`"also":
+   ["lotr-bfme2"]`). That fixes it for everyone, in the next build of the manager.
+2. *The folder proves it.* Two entries that turn out to be the same folder on this PC are joined
+   without asking, and the Library page says so once.
+3. *The player says so.* An entry that wasn't found, whose game file is in the folder of one that
+   was, is offered: "Is A the same game as B?" It is only offered, because a file name alone
+   (`Game.exe`) proves nothing. `gdimm same A B` does the same.
+
+Of two joined ids the Steam number is kept, else the one in the list, else the first in the alphabet.
+What the player switched on under either id stays on. Joining by 2 or 3 can be taken back
+("Separate" in the advanced details, `gdimm separate ID`). Nothing in the game moves in any of this:
+what is in a game is recorded in the game's folder, not under its id. A mod's own id is not touched
+either, so the fingerprint doesn't change.
 
 ## Mod order
 

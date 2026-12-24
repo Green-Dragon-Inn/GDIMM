@@ -153,7 +153,7 @@ public sealed class Manager
             try
             {
                 var package = Package.Open(file);
-                var key = package.Manifest.Game.Key + "/" + package.Manifest.Id;
+                var key = Canon(package.Manifest.Game.Key) + "/" + package.Manifest.Id;
                 if (!newest.TryGetValue(key, out var have) || package.Manifest.Version > have.Manifest.Version) newest[key] = package;
             }
             catch (GdimmException e)
@@ -196,7 +196,7 @@ public sealed class Manager
         return _plugins = found;
     }
 
-    public IReadOnlyList<PluginInfo> PluginsFor(string gameKey) => [.. Plugins().Where(p => p.Game.Key == gameKey)];
+    public IReadOnlyList<PluginInfo> PluginsFor(string gameKey) => [.. Plugins().Where(p => Canon(p.Game.Key) == Canon(gameKey))];
 
     AddResult AddPlugin(string path, bool allowOlder)
     {
@@ -214,7 +214,7 @@ public sealed class Manager
         Directory.CreateDirectory(PluginsDir);
         var installed = plugin.InstallInto(PluginsDir);
         Refresh();
-        return new AddResult(message, plugin.Game.Key, null, installed);
+        return new AddResult(message, Canon(plugin.Game.Key), null, installed);
     }
 
     public void RemovePlugin(string id)
@@ -244,7 +244,7 @@ public sealed class Manager
         SaveConfig();
     }
 
-    public IReadOnlyList<Package> ModsFor(string gameKey) => [.. Library().Where(p => p.Manifest.Game.Key == gameKey)];
+    public IReadOnlyList<Package> ModsFor(string gameKey) => [.. Library().Where(p => Canon(p.Manifest.Game.Key) == Canon(gameKey))];
 
     static string SafeName(string text) => Regex.Replace(text, @"[^A-Za-z0-9._ -]", "_").Trim();
 
@@ -294,7 +294,7 @@ public sealed class Manager
         if (existing is null) message = $"Added {package.Label} for {m.Game.Name}.";
         else if (existing.ContentId == package.ContentId && existing.Manifest.Version.Equals(m.Version))
         {
-            results.Add(new AddResult($"{package.Label} is already in the list.", m.Game.Key, m.Id));
+            results.Add(new AddResult($"{package.Label} is already in the list.", Canon(m.Game.Key), m.Id));
             return results;
         }
         else if (m.Version > existing.Manifest.Version) message = $"Updated {m.Name}: {existing.Manifest.Version} → {m.Version}.";
@@ -310,7 +310,7 @@ public sealed class Manager
         if (existing is not null && File.Exists(existing.Location)) File.Delete(existing.Location);
         File.Move(destination + ".gdimm-new", destination, overwrite: true);
         Refresh();
-        results.Add(new AddResult(message, m.Game.Key, m.Id));
+        results.Add(new AddResult(message, Canon(m.Game.Key), m.Id));
         return results;
     }
 
@@ -330,6 +330,7 @@ public sealed class Manager
 
     JsonObject GameConfig(string gameKey)
     {
+        gameKey = Canon(gameKey);
         if (_config["games"] is not JsonObject games) _config["games"] = games = new JsonObject();
         if (games[gameKey] is not JsonObject game) games[gameKey] = game = new JsonObject();
         return game;
@@ -427,27 +428,134 @@ public sealed class Manager
 
     public GameContext? Locate(GameRef game, out string whyNot) => GameContext.Locate(game, ChosenDir(game.Key), ChosenPrefix(game.Key), out whyNot);
 
+    // ---- one game under two ids
+    //
+    // A mod names its game. Two mods can name the same game differently (two people, no agreed id yet), and would then
+    // show as two games. The manager can know better in three ways: the list of known games says so ("also"); both ids
+    // turn out to be the same folder on this PC; or the player says so. The second id is then just another name for the
+    // first: every lookup goes through Canon(). What is in a game is recorded in the game's folder, not under its id,
+    // so nothing about the game itself has to be moved.
+
+    /// <summary>The key a game is kept under: itself, unless it is known to be another name for a game.</summary>
+    public string Canon(string key)
+    {
+        for (var hop = 0; hop < 8; hop++)
+        {
+            var next = (_config["same_games"] as JsonObject)?[key]?.GetValue<string>() ?? KnownGames.CanonicalOf(key);
+            if (next is null || next == key) break;
+            key = next;
+        }
+        return key;
+    }
+
+    /// <summary>The other ids whose mods are shown under this game. Only those the player or the manager joined; "also" in the list of known games is not undone here.</summary>
+    public IReadOnlyList<string> JoinedTo(string gameKey)
+    {
+        gameKey = Canon(gameKey);
+        return [.. (_config["same_games"] as JsonObject ?? []).Where(p => Canon(p.Key) == gameKey).Select(p => p.Key)];
+    }
+
+    /// <summary>Says that two ids are the same game. Returns the key both are kept under from now on.</summary>
+    public string MarkSame(string a, string b)
+    {
+        a = Canon(a);
+        b = Canon(b);
+        if (a == b) return a;
+        // which one stays: Steam's number, else the one in the list of known games, else the first in the alphabet
+        int Rank(string key) => key.StartsWith("steam:", StringComparison.Ordinal) ? 0 : KnownGames.All.Any(g => g.Key == key) ? 1 : 2;
+        var (keep, gone) = Rank(a) < Rank(b) || (Rank(a) == Rank(b) && string.CompareOrdinal(a, b) <= 0) ? (a, b) : (b, a);
+
+        // what the player chose for the one becomes what they chose for both
+        if (_config["games"] is JsonObject games && games[gone] is JsonObject from)
+        {
+            if (games[keep] is not JsonObject to) games[keep] = to = new JsonObject();
+            var enabled = (to["enabled"] as JsonArray ?? []).Concat(from["enabled"] as JsonArray ?? []).Select(n => n!.GetValue<string>()).Distinct().OrderBy(i => i, StringComparer.Ordinal).ToList();
+            if (enabled.Count > 0) to["enabled"] = new JsonArray([.. enabled.Select(i => (JsonNode)i)]);
+            if (from["settings"] is JsonObject settings)
+            {
+                if (to["settings"] is not JsonObject merged) to["settings"] = merged = new JsonObject();
+                foreach (var pair in settings.ToList())
+                    if (merged[pair.Key] is null) merged[pair.Key] = pair.Value?.DeepClone();
+            }
+            foreach (var key in new[] { "dir", "prefix" })
+                if (to[key] is null && from[key] is not null) to[key] = from[key]!.DeepClone();
+            games.Remove(gone);
+        }
+        if (_config["same_games"] is not JsonObject same) _config["same_games"] = same = new JsonObject();
+        same[gone] = keep;
+        SaveConfig();
+        Refresh();
+        return keep;
+    }
+
+    /// <summary>Takes back that an id is another name for a game: its mods are a game of their own again.</summary>
+    public void Separate(string joinedKey)
+    {
+        if (_config["same_games"] is not JsonObject same || !same.Remove(joinedKey))
+            throw new GdimmException($"'{joinedKey}' isn't joined to another game here.");
+        SaveConfig();
+        Refresh();
+    }
+
+    /// <summary>The game a set of mods and plugins is for, when they name it in more than one way.</summary>
+    GameRef Joined(string key, IReadOnlyList<GameRef> named)
+    {
+        // the name and number of the one the key belongs to; the files to look for, from all of them
+        var own = named.FirstOrDefault(g => g.Key == key) ?? named[0];
+        int? appId = key.StartsWith("steam:", StringComparison.Ordinal) && int.TryParse(key[6..], out var n) ? n : null;
+        return new GameRef(key, appId, own.Name, [.. named.SelectMany(g => g.Probe).Distinct(StringComparer.OrdinalIgnoreCase)], [.. named.SelectMany(g => g.TestedBuilds).Distinct()]);
+    }
+
+    /// <summary>Games that were found to be one and joined since this was last asked, for the window to say so once.</summary>
+    public List<string> JoinNotes { get; } = [];
+
     /// <summary>The games there are mods for in the library.</summary>
     public IReadOnlyList<GameInfo> Games()
     {
-        var games = new List<GameInfo>();
-        foreach (var group in Library().GroupBy(p => p.Manifest.Game.Key))
+        for (var round = 0; ; round++)
         {
-            // the newest mod's idea of the game (its name, its probe files) is used
-            var game = group.OrderByDescending(p => p.Manifest.Version).First().Manifest.Game;
-            var ctx = Locate(game, out var whyNot);
-            games.Add(new GameInfo(game, ctx, whyNot, group.Count()));
+            var games = new List<GameInfo>();
+            // newest first, so the newest mod's idea of the game (its name) is the one used
+            var named = Library().OrderByDescending(p => p.Manifest.Version).Select(p => (p.Manifest.Game, Mod: true))
+                .Concat(Plugins().Select(p => (p.Game, Mod: false)));
+            foreach (var group in named.GroupBy(g => Canon(g.Game.Key)))
+            {
+                var game = Joined(group.Key, [.. group.Select(g => g.Game)]);
+                var ctx = Locate(game, out var whyNot);
+                games.Add(new GameInfo(game, ctx, whyNot, group.Count(g => g.Mod)));
+            }
+            // two that turn out to be the same folder are one game, whatever their mods call it
+            var twins = games.Where(g => g.Context is not null).GroupBy(g => g.Context!.GameDir, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+                .FirstOrDefault(g => g.Count() > 1);
+            if (twins is null || round >= 8) return [.. games.OrderBy(g => g.Game.Name, StringComparer.OrdinalIgnoreCase)];
+            var pair = twins.Take(2).ToList();
+            var kept = MarkSame(pair[0].Game.Key, pair[1].Game.Key);
+            var (stays, joins) = pair[0].Game.Key == kept ? (pair[0], pair[1]) : (pair[1], pair[0]);
+            JoinNotes.Add($"“{joins.Game.Name}” and “{stays.Game.Name}” are the same folder on this PC, so they are one game: the mods of both are shown under {stays.Game.Name}.");
         }
-        // a game that only has a plugin so far
-        foreach (var plugin in Plugins().Where(p => games.All(g => g.Game.Key != p.Game.Key)).ToList())
-        {
-            var ctx = Locate(plugin.Game, out var whyNot);
-            games.Add(new GameInfo(plugin.Game, ctx, whyNot, 0));
-        }
-        return [.. games.OrderBy(g => g.Game.Name, StringComparer.OrdinalIgnoreCase)];
     }
 
-    public GameInfo Game(string gameKey) => Games().FirstOrDefault(g => g.Game.Key == gameKey) ?? throw new GdimmException($"There are no mods for '{gameKey}' in the list.");
+    /// <summary>
+    /// A game that wasn't found, whose own file is in the folder of one that was: very likely the same game under another id.
+    /// Only offered, not done: a file name alone (Game.exe) is not proof.
+    /// </summary>
+    public IReadOnlyList<(GameInfo Missing, GameInfo Found, string File)> SameGameHints()
+    {
+        var games = Games();
+        var hints = new List<(GameInfo, GameInfo, string)>();
+        foreach (var missing in games.Where(g => g.Context is null))
+        {
+            foreach (var found in games.Where(g => g.Context is not null))
+            {
+                if (GameContext.MatchProbe(missing.Game, found.Context!.GameDir) is not { } file) continue;
+                hints.Add((missing, found, file));
+                break;
+            }
+        }
+        return hints;
+    }
+
+    public GameInfo Game(string gameKey) => Games().FirstOrDefault(g => g.Game.Key == Canon(gameKey)) ?? throw new GdimmException($"There are no mods for '{gameKey}' in the list.");
 
     /// <summary>What starts the game, for the system to open: Steam's own address for it. null for a game Steam doesn't run.</summary>
     public static string? PlayAddress(GameInfo game) => game.Game.SteamAppId is { } id && game.Context is { BuildId: not null } ? "steam://rungameid/" + id : null;
@@ -492,7 +600,7 @@ public sealed class Manager
             foreach (var id in EnabledIds(game.Game.Key))
                 if (packages.TryGetValue(id, out var package)) enabled.Add(EnabledMod.Of(package, SettingsOf(game.Game.Key, id)));
         }
-        var plan = Planner.Build(ctx, state, enabled, Hashes, ModsFor(game.Game.Key).ToDictionary(p => p.Manifest.Id, p => p.Manifest.Name));
+        var plan = Planner.Build(ctx, state, enabled, Hashes, ModsFor(game.Game.Key).ToDictionary(p => p.Manifest.Id, p => p.Manifest.Name), Canon);
         // a mod that is in the game but no longer in the list can still be taken out: its files and originals are on record
         return plan;
     }

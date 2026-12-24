@@ -78,7 +78,7 @@ real ones. `gdimm help` lists every command (the manager's own are there too: `a
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 63 tests, about a second
+dotnet test tests/Gdimm.Tests     # 67 tests, about a second
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 examples/build.sh                 # the example mods as packages, in work/packages
 plugins/ats-convoy/build.sh       # the ATS plugin as a package (needs ../American Truck Sim)
@@ -101,6 +101,7 @@ dotnet run --project src/Gdimm.App
 | `plugins/ats-convoy` | the ATS convoy launcher as a plugin: its page, around the launcher's own logic from `../American Truck Sim` |
 | `tests/Gdimm.Tests` | each test builds a pretend game in a temporary folder |
 | `examples/` | manifests for mods we already have; their files come from `../Third-Party` |
+| `games.json` | the ids we use for games; `gdimm pack` checks mods against it |
 
 ## Status
 

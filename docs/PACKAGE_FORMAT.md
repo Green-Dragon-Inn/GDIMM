@@ -53,6 +53,14 @@ where it is (`install[2].to: …`).
 The probe also tells the manager what kind of game it is on Linux: an `.exe` means the Windows game
 under Wine or Proton, anything else the game's own Linux version.
 
+### Naming the game the way we agreed
+
+Every mod for a game must name it the same way, or the manager shows two games. For a Steam game
+that is its number, which can't differ. For any other game it is the id in `games.json` in the GDIMM
+repository; `gdimm known` prints the list, and `gdimm pack` refuses a mod that names a listed game
+differently. For a game that isn't listed yet, pack says what line to add: add it before the first
+release. [The design notes](DESIGN.md#one-game-two-ids) have the rest.
+
 ### A game that isn't on Steam
 
 ```json

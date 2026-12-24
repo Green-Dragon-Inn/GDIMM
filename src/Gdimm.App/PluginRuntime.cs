@@ -74,7 +74,7 @@ public sealed class PluginRuntime(MainWindow window, Manager manager)
     {
         if (_loaded.Count == 0) Reload();
         if (game.Context is null) yield break;
-        foreach (var loaded in _loaded.Values.Where(l => l.Info.Game.Key == game.Game.Key && l.Instance is not null).ToList())
+        foreach (var loaded in _loaded.Values.Where(l => manager.Canon(l.Info.Game.Key) == game.Game.Key && l.Instance is not null).ToList())
         {
             if (loaded.Pages is null)
             {

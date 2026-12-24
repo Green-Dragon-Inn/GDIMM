@@ -26,6 +26,8 @@ static class Program
           gdimm option GAME ID [NAME [VALUE]]   a mod's settings; VALUE "default" resets one
           gdimm remove GAME ID             take a mod's file out of the list
           gdimm folder GAME [DIR|auto]     say where a game is, when Steam doesn't know it
+          gdimm same GAME GAME             two entries are one game under different ids: show their mods together
+          gdimm separate ID                take that back (ID as "gdimm games" shows it, like game:lotr-bfme2)
           gdimm prefix GAME [DIR|auto]     Linux: the Wine/Proton prefix of a game that Steam doesn't run
 
         FOR MOD MAKERS
@@ -40,6 +42,7 @@ static class Program
           gdimm feed DIR [--base-url URL]  write feed.json for a folder of released files, for the mods' "updates" address
           gdimm plugins                    the plugins that are added
           gdimm steam                      every Steam game found on this PC, with its number and build
+          gdimm known                      the ids we have agreed on for games (games.json); pack checks against them
 
         GAME is a part of the game's name, or its Steam number.
         Options: --dry-run (show, change nothing), --home DIR (another list of mods), --yes
@@ -82,6 +85,10 @@ static class Program
                 case "sha256":
                     foreach (var file in args) Console.WriteLine($"{Hashing.Sha256File(file)}  {file}");
                     return 0;
+                case "known":
+                    foreach (var game in KnownGames.All)
+                        Console.WriteLine($"{game.Key,-16} {game.Name}   ({string.Join(", ", game.Probe)}){(game.Also.Count > 0 ? "   also: " + string.Join(", ", game.Also) : "")}");
+                    return 0;
                 case "steam":
                     foreach (var game in Steam.Games()) Console.WriteLine($"{game.AppId,-9} build {game.BuildId,-10} {game.Name}\n{"",-30}{game.Dir}");
                     return 0;
@@ -113,6 +120,21 @@ static class Program
                     Console.WriteLine("Removed.");
                     return 0;
                 case "folder": return Folder(manager, args);
+                case "same":
+                {
+                    Need(args, 2, "same GAME GAME");
+                    var (one, other) = (manager.FindGame(args[0]), manager.FindGame(args[1]));
+                    if (one.Game.Key == other.Game.Key) throw new GdimmException($"Both of those are {one.Game.Name}.");
+                    var kept = manager.MarkSame(one.Game.Key, other.Game.Key);
+                    var game = manager.Game(kept);
+                    Console.WriteLine($"{one.Game.Name} and {other.Game.Name} are one game now, shown as {game.Game.Name} ({kept}) with {game.ModCount} mods.");
+                    return 0;
+                }
+                case "separate":
+                    Need(args, 1, "separate ID");
+                    manager.Separate(args[0]);
+                    Console.WriteLine($"{args[0]} is a game of its own again.");
+                    return 0;
                 case "prefix":
                 {
                     Need(args, 1, "prefix GAME [DIR|auto]");
@@ -155,14 +177,19 @@ static class Program
     static int Games(Manager manager)
     {
         var games = manager.Games();
+        foreach (var note in manager.JoinNotes) Console.WriteLine("note: " + note);
+        manager.JoinNotes.Clear();
         if (games.Count == 0) Console.WriteLine("No mods in the list yet. Add one: gdimm add FILE.gdimod");
         foreach (var game in games)
         {
-            Console.WriteLine($"{game.Game.Name}  ({game.Game.Key}, {game.ModCount} mod{(game.ModCount == 1 ? "" : "s")})");
+            var joined = manager.JoinedTo(game.Game.Key);
+            Console.WriteLine($"{game.Game.Name}  ({game.Game.Key}, {game.ModCount} mod{(game.ModCount == 1 ? "" : "s")}){(joined.Count > 0 ? "   also holds: " + string.Join(", ", joined) : "")}");
             Console.WriteLine(game.Context is { } ctx
                 ? $"    {ctx.GameDir}  [{ctx.Platform}{(ctx.BuildId is { Length: > 0 } b ? ", build " + b : "")}]"
                 : "    " + game.WhyNot);
         }
+        foreach (var (missing, found, file) in manager.SameGameHints())
+            Console.WriteLine($"note: {missing.Game.Name} wasn't found, but its {file} is in the folder of {found.Game.Name}. If they are the same game:  gdimm same \"{missing.Game.Key}\" \"{found.Game.Key}\"");
         return 0;
     }
 
@@ -362,6 +389,19 @@ static class Program
         return 0;
     }
 
+    static bool _newGame;
+
+    /// <summary>
+    /// Is the game named the way we agreed? A mod that names a known game differently would show as a second game in
+    /// everyone's manager, so it isn't packed. Returns what to tell the maker of a mod for a game nobody has listed yet.
+    /// </summary>
+    static string? CheckGame(GameRef game)
+    {
+        var check = KnownGames.Check(game);
+        if (check.Problem is not null && !_newGame) throw new GdimmException(check.Problem);
+        return check.Hint;
+    }
+
     static string LedgerFile(string dir) => Path.Combine(dir, ".gdimm-releases.json");
 
     static (string? Commit, bool Dirty) Git(string dir)
@@ -392,6 +432,7 @@ static class Program
         var output = Take(args, "-o") ?? Take(args, "--output");
         var bump = Take(args, "--bump");
         var release = Flag(args, "--release");
+        _newGame = Flag(args, "--new-game");
         Need(args, 1, "pack DIR [-o OUT] [--release] [--bump patch|minor|major]");
         var dir = Path.GetFullPath(args[0]);
         if (File.Exists(Path.Combine(dir, "plugin.json")) && !File.Exists(Path.Combine(dir, "mod.json"))) return PackPlugin(dir, args[0], output, bump, release);
@@ -410,6 +451,7 @@ static class Program
 
         var source = Package.Open(dir);
         var manifest = source.Manifest;
+        var hint = CheckGame(manifest.Game);
         if (manifest.Version.Label is not null && release) throw new GdimmException($"{manifest.Version} has a label; a release is a plain version like 1.2.0.");
 
         // the record of what each released version number contained
@@ -449,6 +491,7 @@ static class Program
             Console.WriteLine($"  A test build. For the file you hand to friends: gdimm pack \"{args[0]}\" --release" +
                               (releasedAs is not null ? " --bump patch   (" + manifest.Version + " is already out)" : ""));
         else if (release) Console.WriteLine($"  Released. {Path.GetFileName(LedgerFile(dir))} records it: commit that file with the mod.");
+        if (hint is not null) Console.WriteLine("\nnote: " + hint);
         return 0;
     }
 
@@ -467,6 +510,7 @@ static class Program
             Console.WriteLine($"Version: {old} → {next}");
         }
         var source = PluginInfo.Open(dir);
+        var hint = CheckGame(source.Game);
         if (source.Version.Label is not null && release) throw new GdimmException($"{source.Version} has a label; a release is a plain version like 1.2.0.");
         var ledger = File.Exists(LedgerFile(dir)) ? JsonNode.Parse(File.ReadAllText(LedgerFile(dir))) as JsonObject ?? [] : [];
         var releasedAs = ledger[source.Version.ToString()] is JsonObject r ? r["content_id"]?.GetValue<string>() : null;
@@ -494,6 +538,7 @@ static class Program
         Console.WriteLine(outFile);
         Console.WriteLine($"  plugin {packed.Name} {packed.Version}  build {packed.ContentId}  ({packed.Files.Count} files, {new FileInfo(outFile).Length / 1024.0:0.#} KB)");
         if (label is not null) Console.WriteLine($"  A test build. For the file you hand to friends: gdimm pack \"{shown}\" --release");
+        if (hint is not null) Console.WriteLine("\nnote: " + hint);
         return 0;
     }
 
