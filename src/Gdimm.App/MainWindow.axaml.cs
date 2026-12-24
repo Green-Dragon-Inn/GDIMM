@@ -400,15 +400,16 @@ public partial class MainWindow : Window
         {
             try
             {
-                if (PluginInfo.IsPluginFile(path))
+                // a plugin is a program: it is asked about, also when it comes in a zip between mods
+                var declined = new HashSet<string>();
+                foreach (var plugin in _manager.PluginsIn(path))
                 {
-                    var plugin = PluginInfo.Open(path);
                     var by = plugin.Authors.Count > 0 ? " by " + string.Join(", ", plugin.Authors) : "";
                     if (!await Confirm("Add a plugin?",
                             $"{plugin.Label}{by} is a plugin for {plugin.Game.Name}.\n\nA mod is only a list of file changes. A plugin is a program: it runs inside the manager and can do anything you can do on this PC. Add it only if you know who made it.",
-                            "Add plugin")) continue;
+                            "Add plugin")) declined.Add(plugin.Id);
                 }
-                foreach (var result in _manager.Add(path))
+                foreach (var result in _manager.Add(path, declined))
                 {
                     messages.Add(result.Message);
                     key = result.GameKey;

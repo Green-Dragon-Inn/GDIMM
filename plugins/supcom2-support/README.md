@@ -47,6 +47,8 @@ One manager per game. Each would take the other's files for the game's own.
 
 1. In the **SupCom 2 Mod Manager**: switch every mod off and apply. The game is the original again.
 2. In GDIMM: add `SupCom 2 support ….gdiplugin` and the `.gdimod` files, switch on what you play with, Apply.
+   They can all be dropped on the window at once, or as one zip that holds them: the manager takes every mod and
+   plugin out of a zip, and asks about the plugin as it does when one is added by itself.
 3. Everyone in a game moves together: the two managers' fingerprints can't be compared with each other.
 
 Until step 1 is done GDIMM refuses, and "Game check" says which mods the old manager still has in the game.

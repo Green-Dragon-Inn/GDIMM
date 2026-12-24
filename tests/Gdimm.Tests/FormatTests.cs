@@ -314,6 +314,34 @@ public class PluginAndUpdateTests
     }
 
     [Fact]
+    public void A_zip_of_mods_and_a_plugin_is_added_in_one_go_and_the_plugin_can_be_left_out()
+    {
+        using var sb = new Sandbox();
+        var a = Path.Combine(sb.Root, "A 1.0.0.gdimod");
+        var b = Path.Combine(sb.Root, "B 1.0.0.gdimod");
+        var plugin = Path.Combine(sb.Root, "Tools 1.0.0.gdiplugin");
+        Package.Pack(sb.ModFolder("a.mod", "1.0.0", """[ { "op": "copy", "from": "files", "to": "{game}" } ]""", Sandbox.Files(("files/a.dll", "a"))), a);
+        Package.Pack(sb.ModFolder("b.mod", "1.0.0", """[ { "op": "copy", "from": "files", "to": "{game}" } ]""", Sandbox.Files(("files/b.dll", "b"))), b);
+        PluginInfo.Pack(PluginFolder(sb, "1.0.0"), plugin);
+        var bundle = Path.Combine(sb.Root, "everything.zip");
+        using (var zip = System.IO.Compression.ZipFile.Open(bundle, System.IO.Compression.ZipArchiveMode.Create))
+            foreach (var file in new[] { a, b, plugin }) System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, file, "in a folder/" + Path.GetFileName(file));
+
+        // the window asks about each plugin first: this is how it knows there is one in the zip
+        var inside = Assert.Single(sb.Manager.PluginsIn(bundle));
+        Assert.Empty(sb.Manager.PluginsIn(a));
+
+        // said no to the plugin: the mods still come in
+        Assert.Equal(2, sb.Manager.Add(bundle, new HashSet<string> { inside.Id }).Count);
+        Assert.Empty(sb.Manager.Plugins());
+        Assert.Equal(["a.mod", "b.mod"], sb.Manager.ModsFor(Sandbox.Key).Select(m => m.Manifest.Id).Order());
+
+        // said yes
+        Assert.Equal(3, sb.Manager.Add(bundle).Count);
+        Assert.Equal(inside.Id, Assert.Single(sb.Manager.Plugins()).Id);
+    }
+
+    [Fact]
     public void A_plugin_file_cant_put_its_files_outside_its_folder()
     {
         using var sb = new Sandbox();

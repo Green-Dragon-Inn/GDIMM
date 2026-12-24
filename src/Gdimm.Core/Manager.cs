@@ -285,13 +285,48 @@ public sealed class Manager
 
     static string SafeName(string text) => Regex.Replace(text, @"[^A-Za-z0-9._ -]", "_").Trim();
 
-    /// <summary>Adds a .gdimod, or every .gdimod inside a zip, to the library. A newer version replaces the one that is there.</summary>
-    public IReadOnlyList<AddResult> Add(string path)
+    /// <summary>
+    /// The plugins a file would add: the file itself, or the ones inside a zip. A plugin is a program, so the window
+    /// asks before it adds one, also when it arrives in a zip between mods.
+    /// </summary>
+    public IReadOnlyList<PluginInfo> PluginsIn(string path)
+    {
+        if (PluginInfo.IsPluginFile(path)) return [PluginInfo.Open(path)];
+        if (!path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return [];
+        var found = new List<PluginInfo>();
+        var tmp = Path.Combine(Path.GetTempPath(), "gdimm-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            using var zip = ZipFile.OpenRead(path);
+            foreach (var entry in zip.Entries.Where(e => e.Name.EndsWith(ManagerInfo.PluginExtension, StringComparison.OrdinalIgnoreCase)))
+            {
+                var extracted = Path.Combine(tmp, Guid.NewGuid().ToString("N") + ManagerInfo.PluginExtension);
+                entry.ExtractToFile(extracted);
+                found.Add(PluginInfo.Open(extracted));
+            }
+        }
+        catch (InvalidDataException)
+        {
+            throw new GdimmException($"{Path.GetFileName(path)} is damaged. Download it again.");
+        }
+        finally
+        {
+            Directory.Delete(tmp, recursive: true);
+        }
+        return found;
+    }
+
+    /// <summary>
+    /// Adds a .gdimod or .gdiplugin, or every one of them inside a zip, to the library. A newer version replaces the one
+    /// that is there. <paramref name="withoutPlugins"/>: ids of plugins to leave out (the player said no to them).
+    /// </summary>
+    public IReadOnlyList<AddResult> Add(string path, IReadOnlySet<string>? withoutPlugins = null)
     {
         var results = new List<AddResult>();
         if (PluginInfo.IsPluginFile(path))
         {
-            results.Add(AddPlugin(path));
+            if (withoutPlugins is null || !withoutPlugins.Contains(PluginInfo.Open(path).Id)) results.Add(AddPlugin(path));
             return results;
         }
         if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && File.Exists(path))
@@ -308,7 +343,7 @@ public sealed class Manager
                 {
                     var extracted = Path.Combine(tmp, Guid.NewGuid().ToString("N") + Path.GetExtension(entry.Name).ToLowerInvariant());
                     entry.ExtractToFile(extracted);
-                    results.AddRange(Add(extracted));
+                    results.AddRange(Add(extracted, withoutPlugins));
                 }
             }
             catch (InvalidDataException)
