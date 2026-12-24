@@ -28,6 +28,10 @@ public partial class MainWindow
             ],
             [Ui.LabeledSwitch("Advanced details", _adv, SetAdvanced)]));
 
+        if (_pretendSteam is not null)
+            page.Children.Add(Ui.Info(null, "info", Ui.Column(0,
+                Ui.Text("A pretend Steam library is in use, so your real games aren't looked for.", "b"),
+                Ui.Text($"The manager was started with GDIMM_STEAM_ROOTS set (to {_pretendSteam}), as scripts/sandbox.sh does for trying things out. Start it without that to use Steam's own libraries.", "cap"))));
         foreach (var problem in _manager.LibraryProblems) page.Children.Add(Ui.Info("crit", "warn", Ui.Text(problem)));
 
         var tiles = new WrapPanel();
@@ -43,6 +47,8 @@ public partial class MainWindow
         _manager.SetOption("advanced", on ? "true" : "false");
         Render();
     }
+
+    double TileHeight => _adv ? 322 : 262;
 
     Control GameTile(GameInfo game)
     {
@@ -72,7 +78,7 @@ public partial class MainWindow
         });
         cover.Child = coverGrid;
 
-        var body = new StackPanel { Spacing = 8, Margin = new Thickness(12) };
+        var body = new StackPanel { Spacing = 8 };
         var on = mods.Count(m => m.Enabled);
         var counts = mods.Count == 0 ? "No mods yet" : $"{on} of {mods.Count} mod{(mods.Count == 1 ? "" : "s")} on";
         if (plugins.Count > 0) counts += $" · {plugins.Count} plugin{(plugins.Count == 1 ? "" : "s")}";
@@ -99,22 +105,32 @@ public partial class MainWindow
             var where = game.Context is { } c
                 ? c.GameDir + "\n" + (c.Platform == "proton" ? "Windows game on Linux" : c.Platform == "linux" ? "Linux version" : "Windows") + (c.BuildId is { Length: > 0 } b ? " · build " + b : "")
                 : game.WhyNot;
-            body.Children.Add(new SelectableTextBlock { Text = where, TextWrapping = TextWrapping.Wrap }.With(t =>
+            // two lines at most, so every tile stays the same height; the whole of it is in the tip
+            body.Children.Add(new TextBlock { Text = where, TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis, Opacity = 0.75 }.With(t =>
             {
                 t.Classes.Add("mono");
-                t.Opacity = 0.75;
+                ToolTip.SetTip(t, where);
             }));
         }
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 4, 0, 0) };
-        if (game.Context is null) actions.Children.Add(Ui.Btn("Choose its folder…", "folder", "accent", async () => await ChooseGameFolder(game)));
+        if (game.Context is null) actions.Children.Add(Ui.Btn("Select folder", "folder", "accent", async () => await ChooseGameFolder(game), game.WhyNot));
         else if (Manager.PlayAddress(game) is not null) actions.Children.Add(Ui.Btn("Play", "play", "accent", () => Play(game), "Starts the game through Steam, as it is now"));
         actions.Children.Add(Ui.Btn("Manage mods", click: () => PickGame(key)));
-        body.Children.Add(actions);
+        // every tile is the same height, with its buttons at the bottom, whatever it has to say in between
+        var lower = new DockPanel { Margin = new Thickness(12) };
+        DockPanel.SetDock(actions, Dock.Bottom);
+        lower.Children.Add(actions);
+        lower.Children.Add(body);
+        var whole = new DockPanel();
+        DockPanel.SetDock(cover, Dock.Top);
+        whole.Children.Add(cover);
+        whole.Children.Add(lower);
 
-        var tile = Ui.Card(Ui.Column(0, cover, body), round: true);
+        var tile = Ui.Card(whole, round: true);
         tile.ClipToBounds = true;
         tile.Width = 290;
+        tile.Height = TileHeight;
         tile.Margin = new Thickness(0, 0, 12, 12);
         tile.VerticalAlignment = VerticalAlignment.Top;
         return tile;
@@ -136,7 +152,7 @@ public partial class MainWindow
         outline.Classes.Add("dash");
         var button = new Button
         {
-            Content = new Panel { Children = { outline, content } }, Width = 290, MinHeight = 200, Padding = new Thickness(0), Margin = new Thickness(0, 0, 12, 12),
+            Content = new Panel { Children = { outline, content } }, Width = 290, Height = TileHeight, Padding = new Thickness(0), Margin = new Thickness(0, 0, 12, 12),
             HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top, CornerRadius = new CornerRadius(8),
         };
         button.Classes.Add("ghost");

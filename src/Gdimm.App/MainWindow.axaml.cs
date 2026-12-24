@@ -66,8 +66,9 @@ public partial class MainWindow : Window
     public MainWindow(string[] args)
     {
         InitializeComponent();
-        FontFamily = new FontFamily("Segoe UI Variable Text,Segoe UI,Inter,Noto Sans,Cantarell");
-        StatusRight.Text = "GDIMM " + ManagerInfo.Version;
+        // a pretend Steam library is in use (scripts/sandbox.sh): say so, or real games seem to have gone missing
+        _pretendSteam = Environment.GetEnvironmentVariable("GDIMM_STEAM_ROOTS") is { Length: > 0 } roots ? roots : null;
+        StatusRight.Text = (_pretendSteam is null ? "" : "Pretend Steam library · ") + "GDIMM " + ManagerInfo.Version;
         try
         {
             _manager = new Manager();
@@ -86,10 +87,10 @@ public partial class MainWindow : Window
             _said = null;
             RenderStatus();
         };
-        AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = e.Data.Contains(DataFormats.Files) ? DragDropEffects.Copy : DragDropEffects.None);
+        AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None);
         AddHandler(DragDrop.DropEvent, async (_, e) =>
         {
-            var paths = e.Data.GetFiles()?.Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
+            var paths = e.DataTransfer.TryGetFiles()?.Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
             if (paths is { Count: > 0 }) await AddFiles(paths);
         });
 
@@ -107,12 +108,22 @@ public partial class MainWindow : Window
 
     internal Manager Manager => _manager;
 
-    void ApplyTheme() => Application.Current!.RequestedThemeVariant = _manager.Option("theme", "system") switch
+    readonly string? _pretendSteam;
+
+    void ApplyTheme()
     {
-        "light" => ThemeVariant.Light,
-        "dark" => ThemeVariant.Dark,
-        _ => ThemeVariant.Default,
-    };
+        Application.Current!.RequestedThemeVariant = _manager.Option("theme", "system") switch
+        {
+            "light" => ThemeVariant.Light,
+            "dark" => ThemeVariant.Dark,
+            _ => ThemeVariant.Default,
+        };
+        Tints.Apply(_manager.Option("tint", "blue"));
+        Dress(this);
+    }
+
+    /// <summary>Gives a window the fonts and the text rendering the player chose; every window of the manager gets it.</summary>
+    internal void Dress(Window window) => SystemText.ApplyTo(window, _manager.Option("text", "system"));
 
     // ---- the current game
 
@@ -290,9 +301,10 @@ public partial class MainWindow : Window
         var cancel = Ui.Btn("Cancel");
         var window = new Window
         {
-            Title = title, Width = 480, SizeToContent = SizeToContent.Height, CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner, FontFamily = FontFamily,
+            Title = title, Width = 480, SizeToContent = SizeToContent.Height, CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = Ui.Column(18, Ui.Text(text), Ui.Row(8, ok, cancel).With(r => r.HorizontalAlignment = HorizontalAlignment.Right)).Margin(20, 20, 20, 20),
         };
+        Dress(window);
         ok.Click += (_, _) =>
         {
             result.TrySetResult(true);
@@ -480,11 +492,11 @@ public partial class MainWindow : Window
     /// <summary>Where a game is, as buttons: for the page of a game that wasn't found, and the advanced details.</summary>
     IEnumerable<Control> WhereButtons(GameInfo game)
     {
-        yield return Ui.Btn(game.Context is null ? "Choose its folder…" : "Change game folder…", "folder", click: async () => await ChooseGameFolder(game));
+        yield return Ui.Btn(game.Context is null ? "Select folder" : "Change game folder", "folder", click: async () => await ChooseGameFolder(game));
         if (_manager.ChosenDir(game.Game.Key) is not null && game.Game.SteamAppId is not null)
             yield return Ui.Btn("Find it through Steam again", click: () => Change(() => _manager.SetChosenDir(game.Game, null), game));
         if (!OperatingSystem.IsWindows() && game.Context is { Platform: "proton" })
-            yield return Ui.Btn(game.Context.PrefixDir is null ? "Choose its Wine prefix…" : "Change Wine prefix…", click: async () => await ChoosePrefix(game));
+            yield return Ui.Btn(game.Context.PrefixDir is null ? "Select Wine prefix" : "Change Wine prefix", click: async () => await ChoosePrefix(game));
     }
 
     // ---- updates

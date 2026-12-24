@@ -39,6 +39,9 @@ delta, ini, dll-override) that the manager carries out and can undo.
 
 Around that, the window has:
 
+- **Your desktop's look**: light or dark, seven colour tints, and on Linux the system's own font and
+  text rendering.
+
 - **Documents**: a mod can bring its readme and reference texts; the manager shows them, with a
   filter that works inside tables.
 - **Downloads**: a mod can name the address of a small feed file where its maker publishes new
@@ -112,6 +115,8 @@ Tested, in the sandbox and by the tests, on Linux:
   "All off" it is gone.
 - The window, driven with real clicks and key presses on a hidden screen: every page in light and
   dark, switching mods, the key picker, Apply, the fingerprint box, the document reader's filter.
+  Text rendering was measured there, on a hidden screen given this desktop's settings; how it looks
+  on a real monitor is for eyes to judge.
 - A game that isn't on Steam: the BFME2 example against the real install, **as a dry run** (the game
   and its prefix were found and the change was planned; nothing was written).
 - Updates: a feed on a local web server, checked, downloaded and installed from the window and from

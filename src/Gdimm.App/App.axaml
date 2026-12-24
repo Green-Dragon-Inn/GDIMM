@@ -189,6 +189,9 @@
       <Setter Property="BorderBrush" Value="{DynamicResource StrokeBrush}" />
       <Setter Property="BorderThickness" Value="0,1,0,0" />
     </Style>
+    <Style Selector="Border.dot">
+      <Setter Property="BorderBrush" Value="{DynamicResource TextBrush}" />
+    </Style>
     <Style Selector="Rectangle.dash">
       <Setter Property="Stroke" Value="{DynamicResource CtlBrush}" />
       <Setter Property="StrokeThickness" Value="1" />

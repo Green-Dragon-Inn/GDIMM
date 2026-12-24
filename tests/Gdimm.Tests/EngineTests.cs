@@ -274,7 +274,7 @@ public class EngineTests
 
         var game = sb.Manager.Library()[0].Manifest.Game;
         Assert.Null(sb.Manager.Game(Sandbox.Key).Context);
-        Assert.Contains("Choose the folder", sb.Manager.Game(Sandbox.Key).WhyNot);
+        Assert.Contains("select the folder", sb.Manager.Game(Sandbox.Key).WhyNot);
         Assert.Contains("doesn't look like", Assert.Throws<GdimmException>(() => sb.Manager.SetChosenDir(game, sb.Root)).Message);
         sb.Manager.SetChosenDir(game, gameDir);
         var ctx = sb.Manager.Game(Sandbox.Key).Context!;

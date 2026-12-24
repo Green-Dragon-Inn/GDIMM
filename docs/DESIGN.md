@@ -286,6 +286,23 @@ also taking a friend's whole Copy text and then saying which mod differs; plugin
 
 Not built from the mockup: the list at the left folding to icons in a narrow window.
 
+Three things that came out of using it (2026-12-23):
+
+- **Nothing above the mod list changes height.** The first version showed "Changes not applied" as a
+  bar that appeared above the list, so the list jumped under the pointer at every switch. Now one
+  line is always there and always as high (applied, waiting to be applied, or can't be applied), and
+  whatever else there is to say stands under the list.
+- **Text is drawn the way the desktop draws it.** The toolkit draws its own text, and left alone it
+  was soft grey smoothing in a font of its own choosing, like no other program on the PC. On Linux the
+  manager now reads what the desktop is set to (the `Xft` settings, else fontconfig: how strongly
+  letters are fitted to the pixel grid, and whether the screen's colour stripes are used) and its
+  fonts, and does the same. This needed the toolkit's next major version (Avalonia 12), which has a
+  switch for hinting that 11 lacked; the upgrade touched a dozen lines of the window and none of any
+  plugin, which is what the plugin API not exposing the toolkit was for. Settings has "Sharper" and
+  "Softer" for when the system's own isn't wanted. On Windows the toolkit's own choice is kept.
+- **Colour.** Seven tints in Settings: the accent, and for all but the plain Blue a faint tint of it
+  in the surfaces. Each is defined for the light and the dark theme.
+
 The name is still Green Dragon Inn; "Loadout" was the mockup's.
 
 ## Not built, with what I'd do

@@ -337,6 +337,43 @@ public partial class MainWindow
                 ApplyTheme();
                 Render();
             }, 200)));
+        // the colour: a dot per tint, in the colour it has in the theme that shows now
+        var current = Tints.Get(_manager.Option("tint", "blue"));
+        var dots = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        foreach (var tint in Tints.All)
+        {
+            var id = tint.Id;
+            var dot = new Border
+            {
+                Width = 22, Height = 22, CornerRadius = new CornerRadius(11), Background = new SolidColorBrush(Tints.Shown(tint)),
+                BorderThickness = new Thickness(tint == current ? 2 : 0), Margin = new Thickness(tint == current ? 0 : 2),
+            };
+            dot.Classes.Add("dot");
+            var pick = new Button { Content = dot, Width = 34, Height = 34, Padding = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Center, CornerRadius = new CornerRadius(17) };
+            pick.Classes.Add("ghost");
+            ToolTip.SetTip(pick, tint.Name);
+            pick.Click += (_, _) =>
+            {
+                _manager.SetOption("tint", id);
+                Tints.Apply(id);
+                Render();
+            };
+            dots.Children.Add(pick);
+        }
+        page.Children.Add(Ui.SetRow("Colour", $"{current.Name}. The accent, and for all but Blue a faint tint of it in the background.", dots));
+        var sharpness = new[] { "system", "sharp", "soft" };
+        var text = SystemText.Desktop();
+        var found = OperatingSystem.IsLinux()
+            ? $"Your system: {(text.Rendering == TextRenderingMode.SubpixelAntialias ? "subpixel smoothing" : text.Rendering == TextRenderingMode.Alias ? "no smoothing" : "greyscale smoothing")}, " +
+              $"{text.Hinting.ToString().ToLowerInvariant()} hinting, {text.UiFont ?? "the default font"} (from {text.Source})."
+            : "";
+        page.Children.Add(Ui.SetRow("Text", ("How letters are drawn. “Like the system” follows your desktop's own font settings. " + found).Trim(),
+            Ui.Combo(["Like the system", "Sharper", "Softer"], Math.Max(0, Array.IndexOf(sharpness, _manager.Option("text", "system"))), i =>
+            {
+                _manager.SetOption("text", sharpness[i]);
+                Dress(this);
+                Render();
+            }, 200)));
         page.Children.Add(Ui.SetRow("Advanced details", "Show file paths, build IDs, sizes and what Apply will change, across the app. Leave off for a simpler view.", Ui.Switch(_adv, SetAdvanced)));
         page.Children.Add(Ui.SetRow("Check for updates on start", "Looks for newer versions of your mods each time the manager opens. Only mods that name an address for their updates are asked about.",
             Ui.Switch(_manager.Option("check_updates", "true") == "true", on => _manager.SetOption("check_updates", on ? "true" : "false"))));

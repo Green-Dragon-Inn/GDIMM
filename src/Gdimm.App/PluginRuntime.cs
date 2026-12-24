@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.Loader;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -140,7 +141,7 @@ public sealed class PluginHost(MainWindow window, PluginRuntime.Loaded plugin, G
         if (window.Clipboard is not null) await window.Clipboard.SetTextAsync(text);
     }
 
-    public async Task<string?> GetClipboard() => window.Clipboard is null ? null : await window.Clipboard.GetTextAsync();
+    public async Task<string?> GetClipboard() => window.Clipboard is null ? null : await window.Clipboard.TryGetTextAsync();
 
     public async Task<string?> PickFolder(string title)
     {
@@ -173,9 +174,10 @@ public sealed class PluginHost(MainWindow window, PluginRuntime.Loaded plugin, G
         _dialogSurface.Update(build());
         _dialog = new Window
         {
-            Title = title, Width = 540, Height = 520, WindowStartupLocation = WindowStartupLocation.CenterOwner, FontFamily = window.FontFamily,
+            Title = title, Width = 540, Height = 520, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = new ScrollViewer { Content = _dialogSurface.Root.Margin(20, 12, 20, 20) },
         };
+        window.Dress(_dialog);
         var opened = _dialog;
         opened.Closed += (_, _) =>
         {

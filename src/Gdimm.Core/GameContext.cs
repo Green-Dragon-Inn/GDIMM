@@ -69,9 +69,13 @@ public sealed class GameContext
         }
         if (dir is null)
         {
+            var libraries = Steam.Libraries().Count;
+            var pretend = string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GDIMM_STEAM_ROOTS")) ? "" : " Only the pretend Steam library was searched (GDIMM_STEAM_ROOTS is set).";
             whyNot = game.SteamAppId is null
-                ? $"Choose the folder {game.Name} is installed in."
-                : $"{game.Name} was not found in Steam. Install it, or choose its folder.";
+                ? $"{game.Name} isn't a Steam game, so the manager can't find it by itself: select the folder it is installed in."
+                : libraries == 0
+                    ? $"Steam was not found on this PC, so {game.Name} wasn't either. Select the game's folder.{pretend}"
+                    : $"{game.Name} is not installed in {(libraries == 1 ? "Steam's library" : $"any of Steam's {libraries} libraries")}. Install it, or select its folder.{pretend}";
             return null;
         }
         var probe = MatchProbe(game, dir);

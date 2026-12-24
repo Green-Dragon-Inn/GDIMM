@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Gdimm.Core;
@@ -11,7 +12,7 @@ namespace Gdimm.App;
 public partial class MainWindow
 {
     // the parts of the Mods page that change while the player works in it, so the rest (the search box) stays as it is
-    ContentControl _fpHost = new(), _bannerHost = new(), _rowsHost = new(), _paneHost = new(), _fpResult = new(), _fpDetails = new();
+    ContentControl _fpHost = new(), _stateHost = new(), _bannerHost = new(), _rowsHost = new(), _paneHost = new(), _fpResult = new(), _fpDetails = new();
 
     const string Columns = "52,*,118,96,176";
     const string ColumnsAdvanced = "52,*,104,88,160,64,48";      // size and files; the mod's id and build go under its name
@@ -20,7 +21,7 @@ public partial class MainWindow
     Control PageMods()
     {
         // a page that is drawn again gets holders of its own: the old page still has the old ones
-        (_fpHost, _bannerHost, _rowsHost, _paneHost, _fpResult, _fpDetails) = (new(), new(), new(), new(), new(), new());
+        (_fpHost, _stateHost, _bannerHost, _rowsHost, _paneHost, _fpResult, _fpDetails) = (new(), new(), new(), new(), new(), new(), new());
         var page = new StackPanel();
         page.Children.Add(Ui.Text("Mods", "h1"));
         if (_game is null)
@@ -46,10 +47,12 @@ public partial class MainWindow
             [Ui.Combo([.. games.Select(g => g.Game.Name)], games.ToList().FindIndex(g => g.Game.Key == game.Game.Key), i => PickGame(games[i].Game.Key), 220)],
             right));
 
+        // above the list only what keeps its height, so the list never moves under the pointer while mods are switched
         _fpHost.Content = FingerprintBox();
+        _stateHost.Content = StateRow();
         _bannerHost.Content = Banners();
         page.Children.Add(_fpHost);
-        page.Children.Add(_bannerHost);
+        page.Children.Add(_stateHost);
 
         Button Chip(string value, string label) => Ui.Btn(label, classes: _filter == value ? null : "ghost", click: () =>
         {
@@ -84,7 +87,7 @@ public partial class MainWindow
         _rowsHost.Content = ModRows();
         var list = Ui.Card(Ui.Column(0, head, _rowsHost), round: true);
         list.ClipToBounds = true;
-        var left = Ui.Column(0, list);
+        var left = Ui.Column(0, list, _bannerHost.Margin(0, 12, 0, 0));
         if (_adv)
         {
             var facts = new List<string>();
@@ -125,8 +128,7 @@ public partial class MainWindow
         code.Classes.Add("chip");
         var title = Ui.Row(8, Ui.Text("Fingerprint").With(t => t.VerticalAlignment = VerticalAlignment.Center), code);
         var text = Ui.Column(2, title,
-            Ui.Text("Players who see the same code have the same mods in the game, in the same versions and with the same settings." +
-                    (Pending ? " Apply first, so the game matches your choices." : ""), "cap"));
+            Ui.Text("Players who see the same code have the same mods in the game, in the same versions and with the same settings.", "cap"));
         if (_adv)
             text.Children.Add(Ui.Text($"SHA-256 over the id, build and changed settings of {counted} mod{(counted == 1 ? "" : "s")} · mods that only change your own game are not counted", "cap mono"));
 
@@ -185,6 +187,43 @@ public partial class MainWindow
 
     // ---- what the page says about the game as a whole
 
+    /// <summary>
+    /// One line that is always there and always as high: applied, waiting to be applied, or can't be applied.
+    /// It changes with every switch, so it must not push the list around.
+    /// </summary>
+    Control StateRow()
+    {
+        (string? Tone, string Icon, string Title, string Text, Control[] Actions) state;
+        if (_game is null) return new Border();
+        if (_game.Context is null)
+            state = ("crit", "warn", $"{_game.Game.Name} was not found on this PC", _game.WhyNot, [.. WhereButtons(_game).Take(1)]);
+        else if (_applying)
+            state = (null, "refresh", "Applying…", "Putting your choices into the game folder.", []);
+        else if (_plan is { CanApply: false })
+        {
+            var problems = _plan.Blocking.Select(p => p.Message).Distinct().ToList();
+            state = ("crit", "warn", "Can't be applied as it is", problems[0] + (problems.Count > 1 ? $"  (and {problems.Count - 1} more, under the list)" : ""),
+                _filter == "prob" ? [] : [Ui.Btn("Show them", click: () =>
+                {
+                    _filter = "prob";
+                    Render();
+                })]);
+        }
+        else if (Pending)
+            state = ("warn", "info", "Changes not applied yet", "The game still has your previous setup. " + _plan!.Summary(), [Ui.Btn("Apply now", classes: "accent", click: async () => await Apply(allOff: false))]);
+        else
+            state = ("ok", "check", "Applied", AppliedNow.Count == 0 ? "No mods are in the game: it is the normal game." : "The game matches your choices.", []);
+
+        var title = Ui.Text(state.Title, "b", wrap: false);
+        var text = Ui.Text(state.Text, "cap", wrap: false);
+        ToolTip.SetTip(text, state.Text);
+        var bar = Ui.Info(state.Tone, state.Icon, Ui.Column(0, title, text), state.Actions);
+        bar.Height = 56;
+        if (state.Tone == "ok") bar.Classes.Remove("ok");      // nothing to do is the quiet state: no colour
+        return bar;
+    }
+
+    /// <summary>What there is to say beyond the one line above the list. It stands under the list, where it moves nothing.</summary>
     Control Banners()
     {
         var all = new StackPanel();
@@ -199,31 +238,16 @@ public partial class MainWindow
         }
         if (_game.Context is null)
         {
-            all.Children.Add(Ui.Info("crit", "warn", Ui.Rich(true, $"{_game.Game.Name} was not found on this PC. ", _game.WhyNot), [.. WhereButtons(_game)]));
+            all.Children.Add(Ui.Info(null, "info", Ui.Text(_game.WhyNot), [.. WhereButtons(_game)]));
             return all;
         }
-        if (_applying) all.Children.Add(Ui.Info(null, "refresh", Ui.Text("Putting your choices into the game folder…")));
         if (_plan is null) return all;
-        var blocking = _plan.Blocking.Select(p => p.Message).Distinct().ToList();
-        foreach (var message in blocking)
+        foreach (var message in _plan.Blocking.Select(p => p.Message).Distinct()) all.Children.Add(Ui.Info("crit", "warn", Ui.Text(message)));
+        if (Pending && !_applying && _adv)
         {
-            Control[] show = _filter == "prob" || blocking.IndexOf(message) > 0 ? [] : [Ui.Btn("Show them", click: () =>
-            {
-                _filter = "prob";
-                Render();
-            })];
-            all.Children.Add(Ui.Info("crit", "warn", Ui.Text(message), show));
-        }
-        if (Pending && !_applying)
-        {
-            var text = Ui.Column(2, Ui.Rich(true, "Changes not applied yet. ", "The game still has your previous setup until you apply. " + _plan.Summary()));
-            if (_adv)
-            {
-                var lines = _plan.Changes.Take(10).Select(c => c.ToString()).ToList();
-                if (_plan.Changes.Count > 10) lines.Add($"and {_plan.Changes.Count - 10} more");
-                text.Children.Add(Ui.Text(string.Join("\n", lines), "cap mono").Margin(0, 4, 0, 0));
-            }
-            all.Children.Add(Ui.Info("warn", "info", text, Ui.Btn("Apply now", classes: "accent", click: async () => await Apply(allOff: false))));
+            var lines = _plan.Changes.Take(12).Select(c => c.ToString()).ToList();
+            if (_plan.Changes.Count > 12) lines.Add($"and {_plan.Changes.Count - 12} more");
+            all.Children.Add(Ui.Info(null, "info", Ui.Column(2, Ui.Text("What Apply will do"), Ui.Text(string.Join("\n", lines), "cap mono"))));
         }
         foreach (var warning in _plan.Warnings) all.Children.Add(Ui.Info(null, "info", Ui.Text(warning.Message)));
         foreach (var note in _plan.Notes) all.Children.Add(Ui.Info(null, "info", Ui.Text(note)));
