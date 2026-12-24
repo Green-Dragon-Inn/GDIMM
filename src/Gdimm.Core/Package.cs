@@ -75,7 +75,7 @@ public sealed class Package
         {
             using var zip = ZipFile.OpenRead(path);
             var manifestEntry = zip.GetEntry("mod.json") ?? throw new GdimmException($"{shown} is not a GDIMM mod: there is no mod.json in it");
-            var indexEntry = zip.GetEntry("index.json") ?? throw new GdimmException($"{shown} is not a GDIMM mod: there is no index.json in it (build it with 'gdimm pack')");
+            var indexEntry = zip.GetEntry("index.json") ?? throw new GdimmException($"{shown} is not a GDIMM mod: there is no index.json in it (build it with 'gdimm-cli pack')");
             var manifest = Manifest.Parse(ReadText(manifestEntry), shown);
             var files = new Dictionary<string, PayloadFile>(StringComparer.Ordinal);
             if (JsonNode.Parse(ReadText(indexEntry)) is not JsonObject index || index["files"] is not JsonObject list)
@@ -228,6 +228,18 @@ public sealed class Package
     public static Package Pack(string folder, string outputFile, Func<JsonObject, bool>? stamp = null)
     {
         var source = Open(folder);
+        // Windows has one name for Data/Readme.txt and data/readme.txt. A mod that installs both would lose one there,
+        // and the manager on Linux follows the same rule, so nobody would see it happen.
+        var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var copy in source.Manifest.Install.OfType<CopyOp>())
+        {
+            foreach (var (_, relative) in source.Expand(copy.From))
+            {
+                var target = "{" + copy.To.Root + "}/" + (relative.Length == 0 ? copy.To.Rel : copy.To.Combine(relative).Rel);
+                if (spellings.TryAdd(target, target) || spellings[target] == target) continue;
+                throw new GdimmException($"{spellings[target]} and {target} differ only in capitals. Windows has one name for both, so only one of them would be installed: rename or remove one.");
+            }
+        }
         var manifestBytes = File.ReadAllBytes(Path.Combine(folder, "mod.json"));
         if (stamp is not null)
         {

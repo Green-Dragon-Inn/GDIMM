@@ -116,7 +116,7 @@ Steam would have told us; a game installed inside its prefix (as BFME2 is) gives
 A game's own launcher stays out of this: the manager changes files, the launcher starts the game.
 
 **Versioning is enforced where the file is made.** We both forget to bump. So: `version` is
-required and must be comparable; a plain `gdimm pack` labels the build `-dev.<build id>` so it can't
+required and must be comparable; a plain `gdimm-cli pack` labels the build `-dev.<build id>` so it can't
 be mistaken for a release; `--release` refuses a version number that was already released with other
 contents, and records each release in a file that goes into git. On the receiving side, a file with
 a known version number but other contents is accepted with a warning that names the problem, because
@@ -244,7 +244,7 @@ door. It belongs with the launcher. And compiled this way the launcher's version
 The Downloads page needed something real behind it or it had to go. What is behind it is the
 smallest thing that works without a server of ours: a mod names the address of a **feed**, a small
 JSON file listing the newest release of each of its maker's mods with their hashes, and the manager
-reads it. `gdimm feed FOLDER` writes one.
+reads it. `gdimm-cli feed FOLDER` writes one.
 
 - Anything that serves files can host it: a GitHub release, a web folder, a folder on a network
   share. No API of any one site is used.
@@ -351,8 +351,8 @@ and the manager would show two games.
   where it can go wrong. Two things stand against it.
 
 **Prevention: a list of the ids we use.** `games.json` in this repository lists every game by its
-Steam number or its agreed id, with its name and the file it is found by. `gdimm` carries the list,
-and `gdimm pack` checks every mod and plugin against it:
+Steam number or its agreed id, with its name and the file it is found by. `gdimm-cli` carries the list,
+and `gdimm-cli pack` checks every mod and plugin against it:
 
 - a mod for a listed game, named the listed way: packed;
 - a mod whose game has a listed game's file or name but another id (a made-up id for a Steam game,
@@ -362,8 +362,8 @@ and `gdimm pack` checks every mod and plugin against it:
 - a mod for a game that isn't on Steam and isn't listed: packed, with the exact line to add to
   `games.json`. Add it before the mod is released, and tell the other one.
 
-`gdimm known` prints the list. It only works as far as it is shared: it is in the repository so that
-both of us build `gdimm` with the same one.
+`gdimm-cli known` prints the list. It only works as far as it is shared: it is in the repository so that
+both of us build `gdimm-cli` with the same one.
 
 **Repair: one game under two ids, on a player's PC.** For when it happened anyway and both mods are
 out. The second id becomes another name for the first, and the mods of both are listed under one
@@ -375,11 +375,11 @@ game. The manager gets there in three ways:
    without asking, and the Library page says so once.
 3. *The player says so.* An entry that wasn't found, whose game file is in the folder of one that
    was, is offered: "Is A the same game as B?" It is only offered, because a file name alone
-   (`Game.exe`) proves nothing. `gdimm same A B` does the same.
+   (`Game.exe`) proves nothing. `gdimm-cli same A B` does the same.
 
 Of two joined ids the Steam number is kept, else the one in the list, else the first in the alphabet.
 What the player switched on under either id stays on. Joining by 2 or 3 can be taken back
-("Separate" in the advanced details, `gdimm separate ID`). Nothing in the game moves in any of this:
+("Separate" in the advanced details, `gdimm-cli separate ID`). Nothing in the game moves in any of this:
 what is in a game is recorded in the game's folder, not under its id. A mod's own id is not touched
 either, so the fingerprint doesn't change.
 
@@ -397,7 +397,7 @@ So every version that is added is kept, and one of them is the version in use.
 - **Going back is a choice.** The mod's details have a "Version" list when there is more than one.
   Choosing is like any other change: it shows as not applied, and Apply swaps the files, from the
   originals as always.
-- **Test builds don't collide.** `gdimm pack` gives each a label made from its contents, so they are
+- **Test builds don't collide.** `gdimm-cli pack` gives each a label made from its contents, so they are
   different versions to the manager and all stay.
 - **One number, one file.** A second build under a released number replaces the first and is called
   out, as before.

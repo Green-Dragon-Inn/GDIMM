@@ -186,7 +186,7 @@ public static class Delta
     public static Header ReadHeader(ReadOnlySpan<byte> delta)
     {
         if (delta.Length < Magic.Length + 80 || !delta[..Magic.Length].SequenceEqual(Magic))
-            throw new GdimmException("not a GDIMM delta file (make one with: gdimm delta ORIGINAL MODIFIED -o FILE)");
+            throw new GdimmException("not a GDIMM delta file (make one with: gdimm-cli delta ORIGINAL MODIFIED -o FILE)");
         var p = Magic.Length;
         var sourceSize = BinaryPrimitives.ReadInt64LittleEndian(delta[p..]);
         var sourceHash = Hex.Of(delta.Slice(p + 8, 32));

@@ -9,45 +9,45 @@ namespace Gdimm.Cli;
 static class Program
 {
     const string Help = """
-        gdimm: the Green Dragon Inn Mod Manager, command line
+        gdimm-cli: the Green Dragon Inn Mod Manager, command line
 
         FOR PLAYERS
-          gdimm games                      the games on this PC that have mods in the list
-          gdimm add FILE...                add mods (.gdimod files, or a zip of them) and plugins (.gdiplugin)
-          gdimm updates [--install]        look for newer versions of your mods and plugins; with --install, get them
-          gdimm list [GAME]                the mods and whether each is on
-          gdimm on GAME ID...              switch mods on and apply
-          gdimm off GAME ID...             switch mods off and apply
-          gdimm set GAME ID...             exactly these on, all others off
-          gdimm alloff GAME                back to the normal game
-          gdimm apply GAME                 make the game match the list again (after a game update, or Steam's Verify)
-          gdimm status GAME                what is in the game now, and its fingerprint
-          gdimm compare GAME [FILE]        compare with a friend's status (pasted, or from a file)
-          gdimm option GAME ID [NAME [VALUE]]   a mod's settings; VALUE "default" resets one
-          gdimm versions GAME ID           the versions of a mod you have; adding a file never throws one away
-          gdimm use GAME ID VERSION        go back (or forward) to another version of a mod, and apply
-          gdimm remove GAME ID [VERSION]   take a mod out of the list: all of it, or one version
-          gdimm folder GAME [DIR|auto]     say where a game is, when Steam doesn't know it
-          gdimm same GAME GAME             two entries are one game under different ids: show their mods together
-          gdimm separate ID                take that back (ID as "gdimm games" shows it, like game:lotr-bfme2)
-          gdimm prefix GAME [DIR|auto]     Linux: the Wine/Proton prefix of a game that Steam doesn't run
+          gdimm-cli games                      the games on this PC that have mods in the list
+          gdimm-cli add FILE...                add mods (.gdimod files, or a zip of them) and plugins (.gdiplugin)
+          gdimm-cli updates [--install]        look for newer versions of your mods and plugins; with --install, get them
+          gdimm-cli list [GAME]                the mods and whether each is on
+          gdimm-cli on GAME ID...              switch mods on and apply
+          gdimm-cli off GAME ID...             switch mods off and apply
+          gdimm-cli set GAME ID...             exactly these on, all others off
+          gdimm-cli alloff GAME                back to the normal game
+          gdimm-cli apply GAME                 make the game match the list again (after a game update, or Steam's Verify)
+          gdimm-cli status GAME                what is in the game now, and its fingerprint
+          gdimm-cli compare GAME [FILE]        compare with a friend's status (pasted, or from a file)
+          gdimm-cli option GAME ID [NAME [VALUE]]   a mod's settings; VALUE "default" resets one
+          gdimm-cli versions GAME ID           the versions of a mod you have; adding a file never throws one away
+          gdimm-cli use GAME ID VERSION        go back (or forward) to another version of a mod, and apply
+          gdimm-cli remove GAME ID [VERSION]   take a mod out of the list: all of it, or one version
+          gdimm-cli folder GAME [DIR|auto]     say where a game is, when Steam doesn't know it
+          gdimm-cli same GAME GAME             two entries are one game under different ids: show their mods together
+          gdimm-cli separate ID                take that back (ID as "gdimm-cli games" shows it, like game:lotr-bfme2)
+          gdimm-cli prefix GAME [DIR|auto]     Linux: the Wine/Proton prefix of a game that Steam doesn't run
 
         FOR MOD MAKERS
-          gdimm init DIR                   start a mod: writes an example mod.json
-          gdimm pack DIR [-o OUT]          build the .gdimod, or the .gdiplugin for a folder with plugin.json
+          gdimm-cli init DIR                   start a mod: writes an example mod.json
+          gdimm-cli pack DIR [-o OUT]          build the .gdimod, or the .gdiplugin for a folder with plugin.json
                                            (a test build: its version gets a -dev label)
-          gdimm pack DIR --release         build a release; refuses a version number that was already used
-          gdimm pack DIR --bump patch|minor|major [--release]   raise the version in mod.json first
-          gdimm inspect FILE|DIR           what a mod is and what it would do
-          gdimm try FILE... [--from DIR]   put mods into a throwaway pretend game, show what they do, take them out again
-                                           and check nothing is left. --from: a real game folder to copy the files from
-                                           that the mods patch or replace. Nothing real is touched. --keep leaves it there
-          gdimm delta ORIGINAL MODIFIED -o FILE   the difference between two versions of a file, for a "delta" step
-          gdimm sha256 FILE...             hashes for a patch step's "expect"
-          gdimm feed DIR [--base-url URL]  write feed.json for a folder of released files, for the mods' "updates" address
-          gdimm plugins                    the plugins that are added
-          gdimm steam                      every Steam game found on this PC, with its number and build
-          gdimm known                      the ids we have agreed on for games (games.json); pack checks against them
+          gdimm-cli pack DIR --release         build a release; refuses a version number that was already used
+          gdimm-cli pack DIR --bump patch|minor|major [--release]   raise the version in mod.json first
+          gdimm-cli inspect FILE|DIR           what a mod is and what it would do
+          gdimm-cli try FILE... [--from DIR]   put mods into a throwaway pretend game, show what they do, take them out again
+                                               and check nothing is left. --from: a real game folder to copy the files from
+                                               that the mods patch or replace. Nothing real is touched. --keep leaves it there
+          gdimm-cli delta ORIGINAL MODIFIED -o FILE   the difference between two versions of a file, for a "delta" step
+          gdimm-cli sha256 FILE...             hashes for a patch step's "expect"
+          gdimm-cli feed DIR [--base-url URL]  write feed.json for a folder of released files, for the mods' "updates" address
+          gdimm-cli plugins                    the plugins that are added
+          gdimm-cli steam                      every Steam game found on this PC, with its number and build
+          gdimm-cli known                      the ids we have agreed on for games (games.json); pack checks against them
 
         GAME is a part of the game's name, or its Steam number.
         Options: --dry-run (show, change nothing), --home DIR (another list of mods), --yes
@@ -73,7 +73,7 @@ static class Program
             args.RemoveAt(0);
             switch (command)
             {
-                case "version": Console.WriteLine($"gdimm {ManagerInfo.Version} (package format {ManagerInfo.Format})"); return 0;
+                case "version": Console.WriteLine($"gdimm-cli {ManagerInfo.Version} (package format {ManagerInfo.Format})"); return 0;
                 case "init": return Init(args);
                 case "pack": return Pack(args);
                 case "inspect": return Inspect(args);
@@ -134,7 +134,7 @@ static class Program
                     var inGame = game.Context is null ? null : manager.State(game.Context).Applied.FirstOrDefault(a => a.Id == args[1])?.ContentId;
                     foreach (var v in versions)
                         Console.WriteLine($"  {(v == used ? "*" : " ")} {v.Manifest.Version,-24} build {v.ContentId}{(v.ContentId == inGame ? "   in the game" : "")}");
-                    Console.WriteLine("* = the version in use. Another one: gdimm use " + args[0] + " " + args[1] + " VERSION");
+                    Console.WriteLine("* = the version in use. Another one: gdimm-cli use " + args[0] + " " + args[1] + " VERSION");
                     return 0;
                 }
                 case "use":
@@ -171,7 +171,7 @@ static class Program
                     return 0;
                 }
                 default:
-                    throw new GdimmException($"'{command}' is not a command. 'gdimm help' lists them.");
+                    throw new GdimmException($"'{command}' is not a command. 'gdimm-cli help' lists them.");
             }
         }
         catch (GdimmException e)
@@ -195,7 +195,7 @@ static class Program
 
     static void Need(List<string> args, int count, string usage)
     {
-        if (args.Count < count) throw new GdimmException("usage: gdimm " + usage);
+        if (args.Count < count) throw new GdimmException("usage: gdimm-cli " + usage);
     }
 
     // ---- players
@@ -205,7 +205,7 @@ static class Program
         var games = manager.Games();
         foreach (var note in manager.JoinNotes) Console.WriteLine("note: " + note);
         manager.JoinNotes.Clear();
-        if (games.Count == 0) Console.WriteLine("No mods in the list yet. Add one: gdimm add FILE.gdimod");
+        if (games.Count == 0) Console.WriteLine("No mods in the list yet. Add one: gdimm-cli add FILE.gdimod");
         foreach (var game in games)
         {
             var joined = manager.JoinedTo(game.Game.Key);
@@ -215,7 +215,7 @@ static class Program
                 : "    " + game.WhyNot);
         }
         foreach (var (missing, found, file) in manager.SameGameHints())
-            Console.WriteLine($"note: {missing.Game.Name} wasn't found, but its {file} is in the folder of {found.Game.Name}. If they are the same game:  gdimm same \"{missing.Game.Key}\" \"{found.Game.Key}\"");
+            Console.WriteLine($"note: {missing.Game.Name} wasn't found, but its {file} is in the folder of {found.Game.Name}. If they are the same game:  gdimm-cli same \"{missing.Game.Key}\" \"{found.Game.Key}\"");
         return 0;
     }
 
@@ -308,8 +308,8 @@ static class Program
             foreach (var result in manager.Add(file)) Console.WriteLine("  " + result.Message);
             File.Delete(file);
         }
-        if (found.Count > 0 && !install) Console.WriteLine("Get them with: gdimm updates --install");
-        else if (found.Any(f => f.Kind == "mod") && install) Console.WriteLine("Mods that are on: put the new version into the game with  gdimm apply GAME");
+        if (found.Count > 0 && !install) Console.WriteLine("Get them with: gdimm-cli updates --install");
+        else if (found.Any(f => f.Kind == "mod") && install) Console.WriteLine("Mods that are on: put the new version into the game with  gdimm-cli apply GAME");
         return 0;
     }
 
@@ -319,7 +319,7 @@ static class Program
         var game = manager.FindGame(args[0]);
         var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
         Console.WriteLine($"{ctx.GameDir}  [{ctx.Platform}{(ctx.BuildId is { Length: > 0 } b ? ", build " + b : "")}]");
-        if (ctx.Platform == "proton") Console.WriteLine("prefix: " + (ctx.PrefixDir ?? "not known (gdimm prefix GAME DIR)"));
+        if (ctx.Platform == "proton") Console.WriteLine("prefix: " + (ctx.PrefixDir ?? "not known (gdimm-cli prefix GAME DIR)"));
         Console.Write(manager.Report(game));
         var plan = manager.Plan(game);
         foreach (var note in plan.Notes) Console.WriteLine("note: " + note);
@@ -336,7 +336,7 @@ static class Program
         var game = manager.FindGame(args[0]);
         var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
         var text = args.Count > 1 ? File.ReadAllText(args[1]) : Console.In.ReadToEnd();
-        var theirs = Fingerprint.ParseReport(text) ?? throw new GdimmException("That isn't a GDIMM status. Ask your friend for what 'Copy' (or gdimm status) gives.");
+        var theirs = Fingerprint.ParseReport(text) ?? throw new GdimmException("That isn't a GDIMM status. Ask your friend for what 'Copy' (or gdimm-cli status) gives.");
         var mine = manager.State(ctx).Applied;
         var differences = Fingerprint.Compare(mine, theirs);
         Console.WriteLine($"You: {Fingerprint.Of(mine)}   They: {theirs.Fingerprint}");
@@ -353,7 +353,7 @@ static class Program
         if (args.Count >= 4)
         {
             manager.SetSetting(game.Game.Key, mod.Id, args[2], args[3] == "default" ? null : args[3]);
-            Console.WriteLine("Saved. It takes effect with the next apply: gdimm apply " + args[0]);
+            Console.WriteLine("Saved. It takes effect with the next apply: gdimm-cli apply " + args[0]);
             return 0;
         }
         var values = EnabledMod.Of(mod.Package, mod.Settings).Settings;
@@ -414,7 +414,7 @@ static class Program
             }
 
             """.Replace("\r\n", "\n"));
-        Console.WriteLine($"Wrote {file}. Put the mod's files into {Path.Combine(dir, "files")}, then: gdimm pack \"{dir}\"\nEvery step and field: docs/PACKAGE_FORMAT.md");
+        Console.WriteLine($"Wrote {file}. Put the mod's files into {Path.Combine(dir, "files")}, then: gdimm-cli pack \"{dir}\"\nEvery step and field: docs/PACKAGE_FORMAT.md");
         return 0;
     }
 
@@ -489,7 +489,7 @@ static class Program
         var isTheRelease = releasedAs == source.ContentId;
         if (release && releasedAs is not null && !isTheRelease)
             throw new GdimmException($"{manifest.Name} {manifest.Version} was already released with other contents (build {releasedAs}; this is {source.ContentId}).\n" +
-                                     "Two different mods must not share a version number. Raise it: gdimm pack DIR --release --bump patch");
+                                     "Two different mods must not share a version number. Raise it: gdimm-cli pack DIR --release --bump patch");
         var newer = ledger.Select(p => p.Key).Where(v => ModVersion.TryParse(v, out _)).Select(ModVersion.Parse).Where(v => v > manifest.Version).ToList();
         if (release && newer.Count > 0) throw new GdimmException($"{manifest.Version} is lower than {newer.Max()}, which was already released. Raise the version.");
 
@@ -517,7 +517,7 @@ static class Program
         Console.WriteLine($"{outFile}");
         Console.WriteLine($"  {package.Manifest.Name} {package.Manifest.Version}  build {package.ContentId}  ({package.Files.Count} files, {new FileInfo(outFile).Length / 1024.0:0.#} KB)");
         if (label is not null)
-            Console.WriteLine($"  A test build. For the file you hand to friends: gdimm pack \"{args[0]}\" --release" +
+            Console.WriteLine($"  A test build. For the file you hand to friends: gdimm-cli pack \"{args[0]}\" --release" +
                               (releasedAs is not null ? " --bump patch   (" + manifest.Version + " is already out)" : ""));
         else if (release) Console.WriteLine($"  Released. {Path.GetFileName(LedgerFile(dir))} records it: commit that file with the mod.");
         if (hint is not null) Console.WriteLine("\nnote: " + hint);
@@ -546,7 +546,7 @@ static class Program
         var isTheRelease = releasedAs == source.ContentId;
         if (release && releasedAs is not null && !isTheRelease)
             throw new GdimmException($"{source.Name} {source.Version} was already released with other contents (build {releasedAs}; this is {source.ContentId}).\n" +
-                                     "Two different plugins must not share a version number. Raise it: gdimm pack DIR --release --bump patch");
+                                     "Two different plugins must not share a version number. Raise it: gdimm-cli pack DIR --release --bump patch");
         var (commit, dirty) = Git(dir);
         var label = release || isTheRelease || source.Version.Label is not null ? null : "dev." + source.ContentId;
         var packagedVersion = label is null ? source.Version.ToString() : source.Version + "-" + label;
@@ -566,7 +566,7 @@ static class Program
         }
         Console.WriteLine(outFile);
         Console.WriteLine($"  plugin {packed.Name} {packed.Version}  build {packed.ContentId}  ({packed.Files.Count} files, {new FileInfo(outFile).Length / 1024.0:0.#} KB)");
-        if (label is not null) Console.WriteLine($"  A test build. For the file you hand to friends: gdimm pack \"{shown}\" --release");
+        if (label is not null) Console.WriteLine($"  A test build. For the file you hand to friends: gdimm-cli pack \"{shown}\" --release");
         if (hint is not null) Console.WriteLine("\nnote: " + hint);
         return 0;
     }

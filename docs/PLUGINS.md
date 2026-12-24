@@ -106,15 +106,15 @@ sealed class CounterPage(IPluginHost host) : IPluginPage
 ```
 dotnet build MyPlugin.csproj -c Release -o out
 mkdir dist && cp out/MyPlugin.dll plugin.json dist/
-gdimm pack dist                    # a test build:  "My Plugin 0.1.0-dev.1a2b3c4d.gdiplugin"
-gdimm pack dist --release          # the file for friends
-gdimm inspect "My Plugin 0.1.0.gdiplugin"
+gdimm-cli pack dist                    # a test build:  "My Plugin 0.1.0-dev.1a2b3c4d.gdiplugin"
+gdimm-cli pack dist --release          # the file for friends
+gdimm-cli inspect "My Plugin 0.1.0.gdiplugin"
 ```
 
 `plugins/ats-convoy/build.sh` does exactly this. The version rules are the same as for mods: a test
 build is labelled, and a released version number can't be used again for other contents.
 
-A friend adds the file like a mod (drops it on the window, or `gdimm add`). The plugin's game then
+A friend adds the file like a mod (drops it on the window, or `gdimm-cli add`). The plugin's game then
 has its pages under it in the list on the left. A new plugin works at once; a newer version of one
 that is already running is used from the next start of the manager. Plugins are listed, and removed,
 under Settings.

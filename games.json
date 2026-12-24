@@ -6,7 +6,7 @@
     "A Steam game is named by its number and can't clash; it is listed here so a mod that gives it a made-up id is caught.",
     "A game that isn't on Steam has only the id written here: add it BEFORE the first mod for it is released.",
     "'also' lists other ids the game was released under by mistake; the manager shows their mods with this game's.",
-    "gdimm pack checks a mod against this list. After changing it, build gdimm again (it carries the list)."
+    "gdimm-cli pack checks a mod against this list. After changing it, build gdimm-cli again (it carries the list)."
   ],
 
   "games": [

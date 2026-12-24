@@ -323,7 +323,7 @@ public sealed class Manager
         }
 
         var package = Package.Open(path);
-        if (package.IsFolder) throw new GdimmException($"{path} is a folder: build it into a mod file first (gdimm pack \"{path}\").");
+        if (package.IsFolder) throw new GdimmException($"{path} is a folder: build it into a mod file first (gdimm-cli pack \"{path}\").");
         package.VerifyAll();
         var m = package.Manifest;
         var key = Canon(m.Game.Key);

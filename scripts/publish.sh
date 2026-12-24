@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds what gets handed out: one self-contained program per system, nothing to install.
 #   scripts/publish.sh            -> dist/GDIMM-<version>-windows/  and  dist/GDIMM-<version>-linux/
-# Each folder has GDIMM (the window) and gdimm (the command line, for mod makers).
+# Each folder has GDIMM (the window) and gdimm-cli (the command line, for mod makers).
 #
 # The window is published whole, not trimmed: plugins are loaded into it, and a plugin may use any part of .NET,
 # not only the parts the manager itself happens to use. The command line loads nothing, so it is trimmed.
@@ -18,5 +18,8 @@ for target in windows:win-x64 linux:linux-x64; do
   dotnet publish "$ROOT/src/Gdimm.App" -r "$rid" "${COMMON[@]}" -p:PublishTrimmed=false -p:EnableCompressionInSingleFile=true -o "$out" | grep -E " error " || true
   dotnet publish "$ROOT/src/Gdimm.Cli" -r "$rid" "${COMMON[@]}" -p:PublishTrimmed=true -o "$out" | grep -E " error " || true
   rm -f "$out"/*.pdb "$out"/*.xml
+  # Windows has one name for GDIMM.exe and gdimm.exe: two files that differ only in capitals can't both be unpacked there
+  clash="$(ls "$out" | tr '[:upper:]' '[:lower:]' | sort | uniq -d)"
+  [ -z "$clash" ] || { echo "error: files in $out differ only in capitals: $clash" >&2; exit 1; }
   ls -la "$out"
 done

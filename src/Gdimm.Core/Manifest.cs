@@ -579,7 +579,7 @@ public sealed class Manifest
                         if (bytes.Count + find.Count == 0) Error(where, "a patch needs \"bytes\" or \"find\"");
                         var expect = StrList(o, "expect", where).Select(e => e.ToLowerInvariant()).ToList();
                         foreach (var e in expect)
-                            if (!Regex.IsMatch(e, "^[0-9a-f]{64}$")) Error(where + "expect", "must be SHA-256 hashes of the original file (64 hex digits; 'gdimm sha256 FILE' prints one)");
+                            if (!Regex.IsMatch(e, "^[0-9a-f]{64}$")) Error(where + "expect", "must be SHA-256 hashes of the original file (64 hex digits; 'gdimm-cli sha256 FILE' prints one)");
                         if (file is not null) ops.Add(new PatchOp(file, expect, bytes, find, when));
                         break;
                     }

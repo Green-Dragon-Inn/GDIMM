@@ -16,7 +16,7 @@ public sealed record GameCheck(KnownGame? Known, string? Problem, string? Hint);
 /// <summary>
 /// The ids we use for games. A mod names its game; if two people name the same game differently, the manager sees two
 /// games. A Steam game is named by Steam's number, which can't differ. Every other game has only an id somebody made up,
-/// and this list is where that id is agreed on: gdimm pack checks against it.
+/// and this list is where that id is agreed on: gdimm-cli pack checks against it.
 /// The list is games.json in the repository, carried inside the program; GDIMM_GAMES names a file with more.
 /// </summary>
 public static class KnownGames

@@ -5,10 +5,10 @@ A `.gdimod` is a zip with three kinds of things in it:
 | | |
 |---|---|
 | `mod.json` | what the mod is, and the steps that put it into the game |
-| `index.json` | the size and SHA-256 of every other file; `gdimm pack` writes it |
+| `index.json` | the size and SHA-256 of every other file; `gdimm-cli pack` writes it |
 | everything else | the mod's files, in any folders you like (`files/…`, `patches/…`) |
 
-While you work on a mod, it is a folder with `mod.json` and the files. `gdimm pack FOLDER` makes the
+While you work on a mod, it is a folder with `mod.json` and the files. `gdimm-cli pack FOLDER` makes the
 `.gdimod`. Files and folders whose name starts with a dot are left out.
 
 A package can't run anything. The manager carries out the steps, records what it did, and undoes it.
@@ -57,7 +57,7 @@ under Wine or Proton, anything else the game's own Linux version.
 
 Every mod for a game must name it the same way, or the manager shows two games. For a Steam game
 that is its number, which can't differ. For any other game it is the id in `games.json` in the GDIMM
-repository; `gdimm known` prints the list, and `gdimm pack` refuses a mod that names a listed game
+repository; `gdimm-cli known` prints the list, and `gdimm-cli pack` refuses a mod that names a listed game
 differently. For a game that isn't listed yet, pack says what line to add: add it before the first
 release. [The design notes](DESIGN.md#one-game-two-ids) have the rest.
 
@@ -68,12 +68,12 @@ release. [The design notes](DESIGN.md#one-game-two-ids) have the rest.
 ```
 
 The game shows in the manager as soon as a mod for it is added, as "not found". The player chooses
-its folder once ("Change…" under the game's name, or `gdimm folder GAME DIR`); the probe makes sure it
+its folder once ("Change…" under the game's name, or `gdimm-cli folder GAME DIR`); the probe makes sure it
 is the right one. A Steam game in an unusual place is pointed to the same way.
 
 On Linux, `{documents}`, `{appdata}` and `dll-override` need the game's Wine or Proton prefix. For a
 game installed inside its prefix (`…/pfx/drive_c/BFME2`) the manager finds it by itself. Otherwise
-the player chooses it the same way (`gdimm prefix GAME DIR`): the folder with `drive_c` in it.
+the player chooses it the same way (`gdimm-cli prefix GAME DIR`): the folder with `drive_c` in it.
 
 ## Paths
 
@@ -140,7 +140,7 @@ Takes a game file away. It is kept as the original and comes back with "All off"
   byte; `??` in the replacement keeps the byte. The pattern must be found exactly `occurrences` times
   (default 1) and needs at least 4 fixed bytes.
 - `expect` (optional): hashes of the versions of the original the patch was made for
-  (`gdimm sha256 FILE`). Another version is refused with "made for a different version".
+  (`gdimm-cli sha256 FILE`). Another version is refused with "made for a different version".
 
 Two mods may patch the same file. The same patch from both is applied once; patches that overlap
 and differ are a conflict.
@@ -152,7 +152,7 @@ and differ are a conflict.
 ```
 
 For a mod that changes the game's exe so much that byte patches won't do. Instead of shipping the
-modified exe, ship the difference: `gdimm delta ORIGINAL MODIFIED -o patches/NAME.gdelta`. The delta
+modified exe, ship the difference: `gdimm-cli delta ORIGINAL MODIFIED -o patches/NAME.gdelta`. The delta
 is small, holds none of the game's own code, and only applies to exactly the file it was made from.
 
 ### ini
@@ -232,7 +232,7 @@ The address of a feed file. The manager reads it (on start, when that is switche
 for updates") and offers what is newer than what the player has, under Downloads. Nothing about the
 player is sent: the manager fetches a file.
 
-The feed is made by `gdimm feed FOLDER` from a folder of released `.gdimod` and `.gdiplugin` files.
+The feed is made by `gdimm-cli feed FOLDER` from a folder of released `.gdimod` and `.gdiplugin` files.
 It lists the newest release of each (test builds are left out), with its hash:
 
 ```json
@@ -243,7 +243,7 @@ It lists the newest release of each (test builds are left out), with its hash:
 
 Put `feed.json` and the files anywhere that serves plain files: a GitHub release, a web folder, a
 folder on a network share (then the address is the path to `feed.json`). A `url` without an address
-of its own is looked for next to the feed; `gdimm feed FOLDER --base-url URL` writes full addresses
+of its own is looked for next to the feed; `gdimm-cli feed FOLDER --base-url URL` writes full addresses
 for files that are kept somewhere else. One feed can serve all of someone's mods.
 
 A download is checked against the feed's hash, and again against the mod's own index when it is
@@ -261,21 +261,21 @@ them): the feed must name them as they end up. This hasn't been tried yet.
   settings and every file's contents. The name, the description and the version number are not part
   of it. Two files that both say 1.5.0 but differ have different build ids, and the manager says so.
   The fingerprint is made from build ids, not version numbers.
-- `gdimm pack FOLDER` makes a **test build**. Its version gets a label with the build id,
+- `gdimm-cli pack FOLDER` makes a **test build**. Its version gets a label with the build id,
   `1.5.0-dev.78ca75f1`, and the window says "a test build, not a release".
-- `gdimm pack FOLDER --release` makes the file for friends, and writes the version and its build id
+- `gdimm-cli pack FOLDER --release` makes the file for friends, and writes the version and its build id
   into `.gdimm-releases.json` in the mod's folder (commit that file). Releasing the same version
   number again with other contents is refused; so is a version lower than one already released.
   `--bump patch|minor|major` raises the version in `mod.json` first.
 - So the version in `mod.json` is always the *next* release. After releasing 1.5.0, raise it to 1.5.1
   before you go on, and test builds are `1.5.1-dev.…`, newer than what friends have.
 - When the mod's folder is in a git repository, the commit goes into the package's `mod.json` as
-  `"build": { "commit": "…", "dirty": false }`; `gdimm inspect` shows it.
+  `"build": { "commit": "…", "dirty": false }`; `gdimm-cli inspect` shows it.
 - The same folder always packs to the same file, byte for byte.
 
 What a player's manager does with versions: it keeps every version of a mod that was added. The file
 added last is the version in use, whether it is newer or older than what was there, and any kept
-version can be chosen again under "Version" in the mod's details (`gdimm versions`, `gdimm use`). The
+version can be chosen again under "Version" in the mod's details (`gdimm-cli versions`, `gdimm-cli use`). The
 game gets the chosen version with the next Apply. One version number is one file: a second build with
 the same number replaces the first, and the manager says that someone forgot to raise the version.
 

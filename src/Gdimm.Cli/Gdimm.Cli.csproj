@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <AssemblyName>gdimm</AssemblyName>
+    <AssemblyName>gdimm-cli</AssemblyName>
     <RootNamespace>Gdimm.Cli</RootNamespace>
   </PropertyGroup>
   <ItemGroup>

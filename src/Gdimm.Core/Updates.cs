@@ -75,7 +75,7 @@ public static class Updates
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException)
         {
-            throw new GdimmException($"{address} is not a GDIMM feed (made with: gdimm feed FOLDER).");
+            throw new GdimmException($"{address} is not a GDIMM feed (made with: gdimm-cli feed FOLDER).");
         }
         return entries;
     }

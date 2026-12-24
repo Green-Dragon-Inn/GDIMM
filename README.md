@@ -62,22 +62,22 @@ the window, or press *Add mod*. Switch the mods on, press *Apply*, start the gam
 ## For mod makers
 
 ```
-gdimm init MyMod                  # writes MyMod/mod.json, an example to edit
+gdimm-cli init MyMod                  # writes MyMod/mod.json, an example to edit
 #   put the mod's files into MyMod/files
-gdimm pack MyMod                  # a test build:  "My Mod 0.1.0-dev.784138dc.gdimod"
-gdimm pack MyMod --release        # the file for friends:  "My Mod 0.1.0.gdimod"
-gdimm pack MyMod --release --bump patch     # the next one: 0.1.1
-gdimm inspect "My Mod 0.1.0.gdimod"         # what it is and what it would do
+gdimm-cli pack MyMod                  # a test build:  "My Mod 0.1.0-dev.784138dc.gdimod"
+gdimm-cli pack MyMod --release        # the file for friends:  "My Mod 0.1.0.gdimod"
+gdimm-cli pack MyMod --release --bump patch     # the next one: 0.1.1
+gdimm-cli inspect "My Mod 0.1.0.gdimod"         # what it is and what it would do
 
-gdimm feed releases/              # writes feed.json for a folder of released files: what "updates" points at
+gdimm-cli feed releases/              # writes feed.json for a folder of released files: what "updates" points at
 
-gdimm try MyMod                   # installs it into a pretend game, removes it again, checks nothing is left
+gdimm-cli try MyMod                   # installs it into a pretend game, removes it again, checks nothing is left
 ```
 
 **[docs/PACKAGING.md](docs/PACKAGING.md) is the guide to packaging a mod**: what the manager does for
 a mod, which step is for what, naming the game, versions, and checking a package before it goes out.
 Every field of `mod.json` is in [docs/PACKAGE_FORMAT.md](docs/PACKAGE_FORMAT.md); `examples/` has eight
-real ones. `gdimm help` lists every command (the manager's own are there too: `add`, `on`, `off`,
+real ones. `gdimm-cli help` lists every command (the manager's own are there too: `add`, `on`, `off`,
 `alloff`, `status`, `compare`, `option`, `versions`, `use`).
 
 ## Building
@@ -85,7 +85,7 @@ real ones. `gdimm help` lists every command (the manager's own are there too: `a
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 68 tests, about a second
+dotnet test tests/Gdimm.Tests     # 69 tests, about a second
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 examples/build.sh                 # the example mods as packages, in work/packages
 plugins/ats-convoy/build.sh       # the ATS plugin as a package (needs ../American Truck Sim)
@@ -102,13 +102,13 @@ dotnet run --project src/Gdimm.App
 | | |
 |---|---|
 | `src/Gdimm.Core` | the package format, Steam, the planner and the applier, the fingerprint |
-| `src/Gdimm.Cli` | `gdimm`, the command line |
+| `src/Gdimm.Cli` | `gdimm-cli`, the command line |
 | `src/Gdimm.App` | `GDIMM`, the window (Avalonia) |
 | `src/Gdimm.Plugin.Api` | what a plugin is written against |
 | `plugins/ats-convoy` | the ATS convoy launcher as a plugin: its page, around the launcher's own logic from `../American Truck Sim` |
 | `tests/Gdimm.Tests` | each test builds a pretend game in a temporary folder |
 | `examples/` | manifests for mods we already have; their files come from `../Third-Party` |
-| `games.json` | the ids we use for games; `gdimm pack` checks mods against it |
+| `games.json` | the ids we use for games; `gdimm-cli pack` checks mods against it |
 
 ## Status
 
@@ -132,7 +132,7 @@ Tested, in the sandbox and by the tests, on Linux:
 - Plugins: the ATS plugin packed, added and loaded by the published single-file build. Its page,
   reading only, against the real install: it found the game, read a real convoy save's perks, listed
   the owned DLC, and read a crew code made by the Python launcher.
-- The Windows builds, **under Wine only**: `gdimm.exe` through an install and removal (same
+- The Windows builds, **under Wine only**: `gdimm-cli.exe` through an install and removal (same
   fingerprint as the Linux build for the same mods), and `GDIMM.exe` opens and shows its pages.
 
 Not tested:

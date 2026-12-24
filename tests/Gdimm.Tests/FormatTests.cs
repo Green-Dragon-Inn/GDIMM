@@ -77,6 +77,16 @@ public class FormatTests
     }
 
     [Fact]
+    public void A_mod_whose_files_differ_only_in_capitals_is_not_packed()
+    {
+        if (!OperatingSystem.IsLinux()) return;     // only a system that tells the two names apart can make such a folder
+        using var sb = new Sandbox();
+        var dir = sb.ModFolder("a.mod", "1.0.0", """[ { "op": "copy", "from": "files", "to": "{game}" } ]""", Sandbox.Files(("files/Data/Readme.txt", "one"), ("files/data/readme.txt", "two")));
+        var e = Assert.Throws<GdimmException>(() => Package.Pack(dir, Path.Combine(sb.Root, "a.gdimod")));
+        Assert.Contains("differ only in capitals", e.Message);
+    }
+
+    [Fact]
     public void Packing_the_same_folder_twice_gives_the_same_file_byte_for_byte()
     {
         using var sb = new Sandbox();

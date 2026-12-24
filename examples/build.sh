@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TP="$ROOT/../Third-Party"
 STAGE="$ROOT/work/examples"
 OUT="$ROOT/work/packages"
-GDIMM=(dotnet "$ROOT/src/Gdimm.Cli/bin/Debug/net10.0/gdimm.dll")
+GDIMM=(dotnet "$ROOT/src/Gdimm.Cli/bin/Debug/net10.0/gdimm-cli.dll")
 rm -rf "$STAGE" "$OUT"; mkdir -p "$STAGE" "$OUT"
 
 stage() { mkdir -p "$STAGE/$1/files"; cp "$ROOT/examples/$1/mod.json" "$STAGE/$1/"; }

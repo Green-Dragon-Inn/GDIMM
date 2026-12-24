@@ -61,15 +61,15 @@ mymod/
 ```
 
 ```
-gdimm init mymod                        # writes an example mod.json and files/
-gdimm try mymod                         # installs it into a pretend game, shows what happened, removes it, checks nothing is left
-gdimm pack mymod -o dist/               # a test build:  "My Mod 1.2.0-dev.1a2b3c4d.gdimod"
-gdimm pack mymod -o dist/ --release     # the file for friends:  "My Mod 1.2.0.gdimod"
-gdimm inspect "dist/My Mod 1.2.0.gdimod"
+gdimm-cli init mymod                        # writes an example mod.json and files/
+gdimm-cli try mymod                         # installs it into a pretend game, shows what happened, removes it, checks nothing is left
+gdimm-cli pack mymod -o dist/               # a test build:  "My Mod 1.2.0-dev.1a2b3c4d.gdimod"
+gdimm-cli pack mymod -o dist/ --release     # the file for friends:  "My Mod 1.2.0.gdimod"
+gdimm-cli inspect "dist/My Mod 1.2.0.gdimod"
 ```
 
-`gdimm` is `~/Modding/GDIMM/dist/GDIMM-<version>-linux/gdimm` after `scripts/publish.sh` there, or
-without building: `dotnet run --project ~/Modding/GDIMM/src/Gdimm.Cli --`. `gdimm help` lists
+`gdimm-cli` is `~/Modding/GDIMM/dist/GDIMM-<version>-linux/gdimm-cli` after `scripts/publish.sh` there, or
+without building: `dotnet run --project ~/Modding/GDIMM/src/Gdimm.Cli --`. `gdimm-cli help` lists
 everything.
 
 A minimal `mod.json`:
@@ -99,17 +99,17 @@ This is the part that is easy to get wrong and expensive later: every mod for a 
 same way, or players see two games.
 
 - **A Steam game**: `"steam_appid"` is the number in its store address. **Look it up, don't
-  remember it**: `gdimm steam` lists the games installed here with their numbers; otherwise the store
+  remember it**: `gdimm-cli steam` lists the games installed here with their numbers; otherwise the store
   page. Two of the numbers first written from memory in this project were wrong.
-- **A game that isn't on Steam**: `"id"`, taken from `~/Modding/GDIMM/games.json` (`gdimm known`
+- **A game that isn't on Steam**: `"id"`, taken from `~/Modding/GDIMM/games.json` (`gdimm-cli known`
   prints it). If the game is listed, use that id. If it isn't, choose one, and **add the line that
-  `gdimm pack` prints to `games.json` before the mod is released**, then rebuild `gdimm`. `pack`
+  `gdimm-cli pack` prints to `games.json` before the mod is released**, then rebuild `gdimm-cli`. `pack`
   refuses a mod that names a listed game some other way.
 - **`probe`**: a file that is always in the game's folder and in no other game's, normally its exe,
   as a path from the game folder (`x86/GOME.exe`). It is how a wrong folder is noticed. Ending in
   `.exe` is also how the manager knows, on Linux, that the game runs under Proton. A game with a
   Windows and a Linux version lists both: `["bin/linux_x64/amtrucks", "bin/win_x64/amtrucks.exe"]`.
-- `"tested_builds": ["26010708"]` (Steam build ids, from `gdimm steam`) makes the manager warn on
+- `"tested_builds": ["26010708"]` (Steam build ids, from `gdimm-cli steam`) makes the manager warn on
   another build. It doesn't refuse.
 
 ## The steps, by what you are trying to do
@@ -178,7 +178,7 @@ a file that only the mod writes need no `copy`: an `ini` step makes the file.
 **Change a few bytes of the game's exe.** By position, or by pattern so it survives a game update:
 
 ```json
-{ "op": "patch", "file": "{game}/bin/Game.exe", "expect": ["<sha256 of the original: gdimm sha256 FILE>"],
+{ "op": "patch", "file": "{game}/bin/Game.exe", "expect": ["<sha256 of the original: gdimm-cli sha256 FILE>"],
   "bytes": [ { "offset": 8988047, "old": "0f84c0020000", "new": "eb5690909090", "name": "extra armies" } ],
   "find":  [ { "pattern": "0f 84 ?? ?? 00 00 8b c1", "replace": "90 e9 ?? ?? 00 00 ?? ??" } ] }
 ```
@@ -186,7 +186,7 @@ a file that only the mod writes need no `copy`: an `ini` step makes the file.
 **A heavily modified exe.** Never ship the exe. Ship the difference:
 
 ```
-gdimm delta original/Game.exe modified/Game.exe -o mymod/patches/Game.exe.gdelta
+gdimm-cli delta original/Game.exe modified/Game.exe -o mymod/patches/Game.exe.gdelta
 ```
 ```json
 { "op": "delta", "file": "{game}/Game.exe", "patch": "patches/Game.exe.gdelta" }
@@ -225,9 +225,9 @@ Get this right. `everyone` on a cosmetic mod makes friends' fingerprints differ 
   `2.0.0-beta1`. No `v`, no words.
 - The version in `mod.json` is the **next release**. After releasing 0.5.1, raise it to 0.5.2 before
   going on.
-- `gdimm pack DIR` makes a **test build** and labels it: `0.5.2-dev.1a2b3c4d`. The last part is
+- `gdimm-cli pack DIR` makes a **test build** and labels it: `0.5.2-dev.1a2b3c4d`. The last part is
   made from the mod's contents, so every different test build has its own name.
-- `gdimm pack DIR --release` makes the file for friends and records it in
+- `gdimm-cli pack DIR --release` makes the file for friends and records it in
   `.gdimm-releases.json` in the mod's folder. **Commit that file.** Releasing a version number again
   with other contents is refused. `--bump patch|minor|major` raises the version in `mod.json` first.
 - When the mod's folder is in a git repository, the commit is stamped into the package.
@@ -257,15 +257,15 @@ different fingerprints.
   to know. Not how it was built. They are not copied into the game.
 - `after_install` is one line shown the first time the mod is applied: the key to press, the menu
   to look in.
-- `updates` names a feed. `gdimm feed FOLDER` writes `feed.json` for a folder of released files;
+- `updates` names a feed. `gdimm-cli feed FOLDER` writes `feed.json` for a folder of released files;
   upload it next to them. Leave `updates` out if there is nowhere to publish yet.
 
 ## Check it before handing it out
 
 ```
-gdimm try mymod                                    # a folder, or one or more .gdimod files
-gdimm try a.gdimod loader.gdimod                   # a mod with the mod it requires
-gdimm try mymod --from "/path/to/the real game"    # for mods that patch or replace the game's own files
+gdimm-cli try mymod                                    # a folder, or one or more .gdimod files
+gdimm-cli try a.gdimod loader.gdimod                   # a mod with the mod it requires
+gdimm-cli try mymod --from "/path/to/the real game"    # for mods that patch or replace the game's own files
 ```
 
 `try` builds a pretend game in a temporary folder with a pretend Proton prefix and no Steam. It adds
@@ -289,7 +289,7 @@ project tests its mod.
 
 ## Before a release
 
-- [ ] `gdimm try` ends in OK, with `--from` if the mod touches the game's own files.
+- [ ] `gdimm-cli try` ends in OK, with `--from` if the mod touches the game's own files.
 - [ ] The game is named by the right Steam number, or by the id in `games.json`.
 - [ ] `id` is `game.mod` and will never need to change.
 - [ ] `multiplayer` says who really needs it.
@@ -297,13 +297,13 @@ project tests its mod.
 - [ ] Settings have labels a player understands, and hotkeys are of type `key`.
 - [ ] One package covers Windows and Linux (`when`), and a proxy DLL has its `dll-override`.
 - [ ] No modified copy of the game's exe is in the package; a `delta` is.
-- [ ] `gdimm pack --release`, and `.gdimm-releases.json` is committed.
+- [ ] `gdimm-cli pack --release`, and `.gdimm-releases.json` is committed.
 
 ## In a project's build script
 
 ```bash
 # at the end of scripts/build.sh: stage the mod's files next to its mod.json, then pack
-GDIMM=~/Modding/GDIMM/dist/GDIMM-0.2.0-linux/gdimm
+GDIMM=~/Modding/GDIMM/dist/GDIMM-0.2.0-linux/gdimm-cli
 rm -rf package/files package/docs && mkdir -p package/files/BepInEx/plugins package/docs
 cp build/CSCoop.dll package/files/BepInEx/plugins/
 cp docs/PLAYING.md package/docs/README.md
@@ -325,6 +325,8 @@ Keep `mod.json` (and `.gdimm-releases.json`) in git; the staged `files/` are bui
   file whose bytes at that place happen to match. Give the original's hash.
 - **Folder capitals.** Write paths as the game has them. On Linux the manager matches a path to the
   spelling that exists, but a folder the mod newly creates is created as written.
+- **Two files that differ only in capitals** (`Data/Readme.txt` and `data/readme.txt`). Windows has
+  one name for both. `pack` refuses the mod and names the two.
 - **Changing what a released version contains.** Raise the version instead. The manager tells a
   player who has both that someone forgot.
 - **Shipping an installer "as well".** Friends who have the manager don't need it, and it is the
@@ -338,4 +340,4 @@ Keep `mod.json` (and `.gdimm-releases.json`) in git; the staged `files/` are bui
 | [`../examples/`](../examples) | a loader and mods that need it, a BepInEx mod, a mod for both systems with settings, a non-Steam game, documents |
 | [PLUGINS.md](PLUGINS.md) | when a mod isn't enough |
 | [DESIGN.md](DESIGN.md) | why, and what isn't built |
-| `gdimm help` | the commands |
+| `gdimm-cli help` | the commands |
