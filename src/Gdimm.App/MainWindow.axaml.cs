@@ -118,7 +118,7 @@ public partial class MainWindow : Window
             "dark" => ThemeVariant.Dark,
             _ => ThemeVariant.Default,
         };
-        Tints.Apply(_manager.Option("tint", "blue"));
+        Tints.Apply(_manager.Option("tint", Tints.Default));
         Dress(this);
     }
 

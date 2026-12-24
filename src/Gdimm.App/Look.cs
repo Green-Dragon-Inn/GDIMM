@@ -106,8 +106,8 @@ public static class SystemText
 }
 
 /// <summary>
-/// The colour of the manager: its accent, and a faint tint of the same colour in its surfaces. "Blue" is the plain
-/// look with grey surfaces. Each is defined for the light and the dark theme.
+/// The colour of the manager: its accent, and a faint tint of the same colour in its surfaces. "Grey" is the plain
+/// look: untinted grey surfaces with a blue accent. Each is defined for the light and the dark theme.
 /// </summary>
 public static class Tints
 {
@@ -115,7 +115,7 @@ public static class Tints
 
     public static readonly IReadOnlyList<Tint> All =
     [
-        new("blue", "Blue", "#005FB8", "#60CDFF", false),
+        new("blue", "Grey", "#005FB8", "#60CDFF", false),      // grey surfaces with a blue accent; the id is from when it was called Blue
         new("slate", "Slate", "#3A62B8", "#8EB4FF", true),
         new("green", "Green", "#1A7F45", "#63D08D", true),
         new("teal", "Teal", "#00727C", "#4FD3DA", true),
@@ -124,7 +124,10 @@ public static class Tints
         new("amber", "Amber", "#8F5600", "#FFC95C", true),
     ];
 
-    public static Tint Get(string id) => All.FirstOrDefault(t => t.Id == id) ?? All[0];
+    /// <summary>What the manager has until the player picks another.</summary>
+    public const string Default = "purple";
+
+    public static Tint Get(string id) => All.FirstOrDefault(t => t.Id == id) ?? All.First(t => t.Id == Default);
 
     static Color Mix(Color a, Color b, double t) => Color.FromRgb((byte)(a.R + (b.R - a.R) * t), (byte)(a.G + (b.G - a.G) * t), (byte)(a.B + (b.B - a.B) * t));
 

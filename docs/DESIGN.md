@@ -300,8 +300,9 @@ Three things that came out of using it (2026-12-23):
   switch for hinting that 11 lacked; the upgrade touched a dozen lines of the window and none of any
   plugin, which is what the plugin API not exposing the toolkit was for. Settings has "Sharper" and
   "Softer" for when the system's own isn't wanted. On Windows the toolkit's own choice is kept.
-- **Colour.** Seven tints in Settings: the accent, and for all but the plain Blue a faint tint of it
-  in the surfaces. Each is defined for the light and the dark theme.
+- **Colour.** Seven tints in Settings: the accent, and a faint tint of it in the surfaces. Purple is
+  the default. "Grey" is the mockup's own look, untinted grey surfaces with a blue accent. Each is
+  defined for the light and the dark theme.
 
 The name is still Green Dragon Inn; "Loadout" was the mockup's.
 

@@ -338,7 +338,7 @@ public partial class MainWindow
                 Render();
             }, 200)));
         // the colour: a dot per tint, in the colour it has in the theme that shows now
-        var current = Tints.Get(_manager.Option("tint", "blue"));
+        var current = Tints.Get(_manager.Option("tint", Tints.Default));
         var dots = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         foreach (var tint in Tints.All)
         {
@@ -360,7 +360,7 @@ public partial class MainWindow
             };
             dots.Children.Add(pick);
         }
-        page.Children.Add(Ui.SetRow("Colour", $"{current.Name}. The accent, and for all but Blue a faint tint of it in the background.", dots));
+        page.Children.Add(Ui.SetRow("Colour", current.Id == "blue" ? "Grey: plain grey surfaces, with a blue accent." : $"{current.Name}: the accent, and a faint tint of it in the background.", dots));
         var sharpness = new[] { "system", "sharp", "soft" };
         var text = SystemText.Desktop();
         var found = OperatingSystem.IsLinux()
