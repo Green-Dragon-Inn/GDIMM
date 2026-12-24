@@ -12,6 +12,8 @@ VERSION="$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' "$ROOT/Directory.Build
 COMMON=(-c Release --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -v q)
 for target in windows:win-x64 linux:linux-x64; do
   name="${target%%:*}"; rid="${target##*:}"; out="$ROOT/dist/GDIMM-$VERSION-$name"
+  # a manager that is open from this folder goes on reading its old file: it notices and asks to be started again
+  if pgrep -f "^$out/GDIMM" > /dev/null 2>&1; then echo "note: a manager started from $out is open. It will ask to be started again."; fi
   rm -rf "$out"
   dotnet publish "$ROOT/src/Gdimm.App" -r "$rid" "${COMMON[@]}" -p:PublishTrimmed=false -p:EnableCompressionInSingleFile=true -o "$out" | grep -E " error " || true
   dotnet publish "$ROOT/src/Gdimm.Cli" -r "$rid" "${COMMON[@]}" -p:PublishTrimmed=true -o "$out" | grep -E " error " || true

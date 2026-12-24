@@ -407,6 +407,25 @@ So every version that is added is kept, and one of them is the version in use.
   back to 0.5.0 on purpose isn't told about 0.5.1 again.
 - Plugins have one version at a time: the one added last.
 
+## When the manager itself fails
+
+The window used to close without a word when something failed that nothing was prepared for. The
+first time it happened for real, the cause was not the mod being looked at: the manager had been
+rebuilt while a window from the old build was still open.
+
+A program that is one file goes on reading parts of itself from that file while it runs (the part
+that draws documents, the first time one is opened). Put another build at the same place and the open
+window looks for those parts in a file that is laid out differently, and whatever needed one fails.
+On Windows the file of a running program can't be replaced; on Linux it can.
+
+- **The open window notices.** When it is brought forward or draws a page, it compares its file with
+  what it was started from. If it was replaced, a bar on every page says so and offers "Start again".
+- **An error no longer closes the window.** It is written to `errors.log` in the manager's folder,
+  and a box says what went wrong in the error's own words, with "Copy the details". If the manager
+  was replaced, the box says that this is the likely reason. An error that keeps coming back many
+  times a second still closes the window, so it can't sit there only looking alive.
+- `scripts/publish.sh` says when a manager from the folder it is about to replace is open.
+
 ## Mod order
 
 There is none today: two mods that change the same file differently can't both be on. If it is

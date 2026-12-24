@@ -68,7 +68,7 @@ public static class Markdown
         }
     }
 
-    static readonly Regex InlinePattern = new(@"`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\((https?://[^\s)]+)\)|(?<![\w*])\*(\S[^*]*?)\*(?![\w*])", RegexOptions.Compiled);
+    static readonly Regex InlinePattern = new(@"`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\((https?://[^\s)]+)\)|(?<![\w*])\*(\S[^*]*?)\*(?![\w*])");
 
     static string Plain(string text) => InlinePattern.Replace(text, m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Success ? m.Groups[3].Value : m.Groups[5].Value);
 

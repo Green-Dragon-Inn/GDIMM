@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -79,6 +80,9 @@ public partial class MainWindow : Window
             return;
         }
         _plugins = new PluginRuntime(this, _manager);
+        Trouble.LogFile = System.IO.Path.Combine(_manager.Home, "errors.log");
+        Trouble.Window = this;
+        Activated += (_, _) => CheckProgramFile();
         // the system went from light to dark or back while the manager is open: the text weights go with it
         Application.Current!.ActualThemeVariantChanged += (_, _) =>
         {
@@ -187,12 +191,14 @@ public partial class MainWindow : Window
         var changed = page != _page;
         _page = page;
         Render();
-        if (changed) MainScroll.Offset = default;
+        // a new page starts at its top (Render puts the old position back, for when the same page is drawn again)
+        if (changed) Dispatcher.UIThread.Post(() => MainScroll.Offset = default, DispatcherPriority.Loaded);
     }
 
     void Render()
     {
         if (_manager is null) return;
+        CheckProgramFile();
         RenderNav();
         var offset = MainScroll.Offset;
         MainHost.MaxWidth = _page is "config" or "options" ? 1000 : 1280;
@@ -299,6 +305,64 @@ public partial class MainWindow : Window
         _sayTimer.Stop();
         _sayTimer.Start();
         RenderStatus();
+    }
+
+    // ---- when the manager itself is in trouble
+
+    /// <summary>A newer (or other) build was put where this manager was started from. It has to be started again: see ProgramFile.</summary>
+    void CheckProgramFile()
+    {
+        if (TopNotice.IsVisible || !ProgramFile.Replaced) return;
+        var text = Ui.Column(0,
+            Ui.Text("The manager was replaced by another version while this window was open.", "b"),
+            Ui.Text(ProgramFile.CanRestart ? "Start it again to use the new one. Until then, parts of this window can fail." : "Close this window and open the manager again. Until then, parts of this window can fail.", "cap"));
+        TopNotice.Content = ProgramFile.CanRestart ? Ui.Info("warn", "warn", text, Ui.Btn("Start again", classes: "accent", click: Restart)) : Ui.Info("warn", "warn", text);
+        TopNotice.IsVisible = true;
+    }
+
+    void Restart()
+    {
+        if (ProgramFile.Restart()) Close();
+        else Say("Couldn't start the manager again. Close this window and open it yourself.");
+    }
+
+    bool _troubleShown;
+
+    /// <summary>Something failed that nothing was prepared for. The window stays and says so; the details are in errors.log.</summary>
+    internal void ShowTrouble(Exception error)
+    {
+        if (_troubleShown) return;      // one at a time; the others are in the log
+        _troubleShown = true;
+        var replaced = ProgramFile.Replaced;
+        CheckProgramFile();
+        var details = Trouble.Describe(error, "in the window");
+        var close = Ui.Btn("Close");
+        var copy = Ui.Btn("Copy the details");
+        var again = Ui.Btn("Start again", classes: "accent");
+        var words = Ui.Column(8,
+            Ui.Text("That didn't work.", "b"),
+            Ui.Text(Trouble.Cause(error)),
+            replaced
+                ? Ui.Text("The manager was replaced by another version while this window was open. That is the likely reason: this window can no longer read parts of itself. " + (ProgramFile.CanRestart ? "Start it again." : "Close it and open the manager again."))
+                : Ui.Text("The manager is still open. If it happens again, send whoever looks after the manager the details: " + Trouble.LogFile, "cap"));
+        var window = new Window
+        {
+            Title = "Something went wrong", Width = 520, SizeToContent = SizeToContent.Height, CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = Ui.Column(18, words, Ui.Row(8, [.. replaced && ProgramFile.CanRestart ? new Control[] { again, copy, close } : [copy, close]]).With(r => r.HorizontalAlignment = HorizontalAlignment.Right)).Margin(20, 20, 20, 20),
+        };
+        Dress(window);
+        close.Click += (_, _) => window.Close();
+        again.Click += (_, _) =>
+        {
+            window.Close();
+            Restart();
+        };
+        copy.Click += async (_, _) =>
+        {
+            if (window.Clipboard is not null) await window.Clipboard.SetTextAsync(details);
+        };
+        window.Closed += (_, _) => _troubleShown = false;
+        window.ShowDialog(this);
     }
 
     internal Task<bool> Confirm(string title, string text, string yes = "OK")

@@ -15,9 +15,13 @@
       </DockPanel>
       <!-- the page -->
       <Border Grid.Column="1" Background="{DynamicResource LayerBrush}" BorderBrush="{DynamicResource StrokeBrush}" BorderThickness="1,1,0,0" CornerRadius="8,0,0,0" ClipToBounds="True">
-        <ScrollViewer x:Name="MainScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <ContentControl x:Name="MainHost" Margin="28,20,28,32" MaxWidth="1280" HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" />
-        </ScrollViewer>
+        <DockPanel>
+          <!-- about the manager itself, on every page: it has to be started again -->
+          <ContentControl x:Name="TopNotice" DockPanel.Dock="Top" Margin="28,16,28,0" MaxWidth="1280" HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" IsVisible="False" />
+          <ScrollViewer x:Name="MainScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <ContentControl x:Name="MainHost" Margin="28,20,28,32" MaxWidth="1280" HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" />
+          </ScrollViewer>
+        </DockPanel>
       </Border>
     </Grid>
     <!-- one line about the game, or what just happened -->
