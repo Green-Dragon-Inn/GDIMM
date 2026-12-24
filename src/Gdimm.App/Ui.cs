@@ -71,7 +71,7 @@ public static class Ui
         var bold = startBold;
         foreach (var part in parts)
         {
-            block.Inlines!.Add(new Run(part) { FontWeight = bold ? FontWeight.SemiBold : FontWeight.Normal });
+            block.Inlines!.Add(new Run(part) { FontWeight = bold ? SystemText.Bold : SystemText.Body });
             bold = !bold;
         }
         return block;

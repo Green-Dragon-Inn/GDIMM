@@ -69,7 +69,7 @@ public partial class MainWindow
 
         var cover = new Border { Height = 92, Background = Ui.Cover(game.Game.Name), Padding = new Thickness(12, 10) };
         var coverGrid = new Grid();
-        coverGrid.Children.Add(new TextBlock { Text = Ui.Initials(game.Game.Name), FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Bottom });
+        coverGrid.Children.Add(new TextBlock { Text = Ui.Initials(game.Game.Name), FontSize = 22, FontWeight = SystemText.Bold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Bottom });
         coverGrid.Children.Add(new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(90, 0, 0, 0)), CornerRadius = new CornerRadius(9), Padding = new Thickness(7, 2),

@@ -91,6 +91,33 @@ public static class SystemText
         _ => (Desktop().Rendering, Desktop().Hinting),
     };
 
+    /// <summary>The weights for ordinary and for emphasised text, as they are right now.</summary>
+    public static FontWeight Body { get; private set; } = FontWeight.Normal;
+    public static FontWeight Bold { get; private set; } = FontWeight.SemiBold;
+
+    /// <summary>
+    /// The toolkit's renderer doesn't blend letters the way the rest of a Linux desktop does. Measured against Qt with the
+    /// same font, size and colour, it draws light text on a dark background about 30% heavier (and dark text on a light
+    /// one about 25% lighter), whatever the hinting and smoothing; it has no setting for that. What can be chosen is the
+    /// face: in the dark theme its Light face comes out at 94% of Qt's Regular. So there, text is set one weight lighter,
+    /// to look the weight it is meant to have. A font without a Light face simply stays as it is.
+    /// </summary>
+    public static bool Lighter(string weightOption) => weightOption switch
+    {
+        "light" => true,
+        "normal" => false,
+        _ => OperatingSystem.IsLinux() && Application.Current!.ActualThemeVariant == ThemeVariant.Dark,
+    };
+
+    public static void ApplyWeights(string weightOption)
+    {
+        var lighter = Lighter(weightOption);
+        Body = lighter ? FontWeight.Light : FontWeight.Normal;
+        Bold = lighter ? FontWeight.Medium : FontWeight.SemiBold;
+        Application.Current!.Resources["BodyWeight"] = Body;
+        Application.Current.Resources["BoldWeight"] = Bold;
+    }
+
     public static void ApplyTo(Window window, string option)
     {
         var (rendering, hinting) = Chosen(option);

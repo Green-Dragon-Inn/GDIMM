@@ -81,7 +81,7 @@ public static class Markdown
         {
             if (m.Index > at) block.Inlines!.Add(new Run(text[at..m.Index]));
             if (m.Groups[1].Success) block.Inlines!.Add(new Run(m.Groups[1].Value) { FontFamily = (FontFamily)Application.Current!.FindResource("Mono")!, FontSize = 12, Background = Brush("HoverBrush") });
-            else if (m.Groups[2].Success) block.Inlines!.Add(new Run(m.Groups[2].Value) { FontWeight = FontWeight.SemiBold });
+            else if (m.Groups[2].Success) block.Inlines!.Add(new Run(m.Groups[2].Value) { FontWeight = SystemText.Bold });
             else if (m.Groups[3].Success) block.Inlines!.Add(new Run(m.Groups[3].Value) { Foreground = Brush("AccentBrush"), TextDecorations = TextDecorations.Underline });
             else block.Inlines!.Add(new Run(m.Groups[5].Value) { FontStyle = FontStyle.Italic });
             at = m.Index + m.Length;
@@ -136,7 +136,7 @@ public static class Markdown
                 var title = Regex.Replace(Plain(shown), @"^[-\s]+|[-\s]+$", "");
                 if (title.Length == 0) title = shown;
                 var text = Inline(shown);
-                text.FontWeight = FontWeight.SemiBold;
+                text.FontWeight = SystemText.Bold;
                 Control control = text;
                 if (level == 1)
                 {
@@ -181,7 +181,7 @@ public static class Markdown
                             cell.FontSize = 12;
                             cell.Opacity = 0.7;
                         }
-                        else if (c == 0) cell.FontWeight = FontWeight.SemiBold;
+                        else if (c == 0) cell.FontWeight = SystemText.Bold;
                         cell.Margin = new Thickness(10, isHead ? 6 : 7);
                         Grid.SetColumn(cell, c);
                         grid.Children.Add(cell);

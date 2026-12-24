@@ -79,6 +79,12 @@ public partial class MainWindow : Window
             return;
         }
         _plugins = new PluginRuntime(this, _manager);
+        // the system went from light to dark or back while the manager is open: the text weights go with it
+        Application.Current!.ActualThemeVariantChanged += (_, _) =>
+        {
+            SystemText.ApplyWeights(_manager.Option("weight", "auto"));
+            Render();
+        };
         _adv = _manager.Option("advanced", "false") == "true";
         ApplyTheme();
         _sayTimer.Tick += (_, _) =>
@@ -119,6 +125,7 @@ public partial class MainWindow : Window
             _ => ThemeVariant.Default,
         };
         Tints.Apply(_manager.Option("tint", Tints.Default));
+        SystemText.ApplyWeights(_manager.Option("weight", "auto"));
         Dress(this);
     }
 

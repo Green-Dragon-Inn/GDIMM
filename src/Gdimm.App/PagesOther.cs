@@ -374,6 +374,14 @@ public partial class MainWindow
                 Dress(this);
                 Render();
             }, 200)));
+        var weights = new[] { "auto", "normal", "light" };
+        page.Children.Add(Ui.SetRow("Text weight", "How heavy letters are. This program draws light text on a dark background heavier than other programs do, so in the dark theme “Automatic” uses a lighter face to make up for it.",
+            Ui.Combo(["Automatic", "As the font is", "Lighter"], Math.Max(0, Array.IndexOf(weights, _manager.Option("weight", "auto"))), i =>
+            {
+                _manager.SetOption("weight", weights[i]);
+                SystemText.ApplyWeights(weights[i]);
+                Render();
+            }, 200)));
         page.Children.Add(Ui.SetRow("Advanced details", "Show file paths, build IDs, sizes and what Apply will change, across the app. Leave off for a simpler view.", Ui.Switch(_adv, SetAdvanced)));
         page.Children.Add(Ui.SetRow("Check for updates on start", "Looks for newer versions of your mods each time the manager opens. Only mods that name an address for their updates are asked about.",
             Ui.Switch(_manager.Option("check_updates", "true") == "true", on => _manager.SetOption("check_updates", on ? "true" : "false"))));

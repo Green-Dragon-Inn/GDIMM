@@ -12,7 +12,7 @@ namespace Gdimm.Core;
 /// </summary>
 public static class Fingerprint
 {
-    public const string Vanilla = "NORMAL";
+    public const string Vanilla = "VANILLA";
 
     public static string Of(IEnumerable<AppliedMod> applied)
     {
@@ -43,7 +43,8 @@ public static class Fingerprint
 
     public static Reported? ParseReport(string text)
     {
-        var head = Regex.Match(text, @"fingerprint\s+([0-9A-F]{4}-[0-9A-F]{4}|NORMAL)");
+        // NORMAL is what earlier builds called a game with no mods in it; a friend may still paste it
+        var head = Regex.Match(text, @"fingerprint\s+([0-9A-F]{4}-[0-9A-F]{4}|VANILLA|NORMAL)");
         if (!head.Success) return null;
         var mods = new List<AppliedMod>();
         // found anywhere in the text, not line by line: chat programs quote, indent and sometimes join lines
@@ -58,7 +59,7 @@ public static class Fingerprint
             mods.Add(new AppliedMod(m.Groups[2].Value, m.Groups[6].Success ? m.Groups[6].Value : m.Groups[2].Value, m.Groups[3].Value, m.Groups[4].Value,
                 m.Groups[1].Value == "+" ? Multiplayer.Everyone : Multiplayer.Local, settings));
         }
-        return new Reported(head.Groups[1].Value, mods);
+        return new Reported(head.Groups[1].Value == "NORMAL" ? Vanilla : head.Groups[1].Value, mods);
     }
 
     /// <summary>What differs between my game and a friend's pasted report, in plain sentences. Empty when you can play together.</summary>

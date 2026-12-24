@@ -105,6 +105,9 @@
       <CornerRadius x:Key="ControlCornerRadius">4</CornerRadius>
       <CornerRadius x:Key="OverlayCornerRadius">8</CornerRadius>
       <FontFamily x:Key="Mono">Cascadia Mono,Cascadia Code,Consolas,DejaVu Sans Mono,monospace</FontFamily>
+      <!-- the weights text is drawn in. They are stepped down in the dark theme on Linux: see SystemText in Look.cs -->
+      <FontWeight x:Key="BodyWeight">Normal</FontWeight>
+      <FontWeight x:Key="BoldWeight">SemiBold</FontWeight>
     </ResourceDictionary>
   </Application.Resources>
   <Application.Styles>
@@ -119,6 +122,11 @@
       <Setter Property="Background" Value="{DynamicResource BgBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
       <Setter Property="FontSize" Value="14" />
+      <Setter Property="FontWeight" Value="{DynamicResource BodyWeight}" />
+    </Style>
+    <!-- the toolkit's controls set their own weight; they follow the body text too -->
+    <Style Selector=":is(Button), ComboBox, ComboBoxItem, TextBox, CheckBox, NumericUpDown, ListBoxItem, MenuItem, ToolTip">
+      <Setter Property="FontWeight" Value="{DynamicResource BodyWeight}" />
     </Style>
 
     <!-- text -->
@@ -136,22 +144,22 @@
     <Style Selector="TextBlock.h1">
       <Setter Property="FontSize" Value="28" />
       <Setter Property="LineHeight" Value="36" />
-      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="FontWeight" Value="{DynamicResource BoldWeight}" />
     </Style>
     <Style Selector="TextBlock.h2">
-      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="FontWeight" Value="{DynamicResource BoldWeight}" />
       <Setter Property="Margin" Value="0,24,0,8" />
     </Style>
     <Style Selector="TextBlock.h3">
       <Setter Property="FontSize" Value="20" />
       <Setter Property="LineHeight" Value="28" />
-      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="FontWeight" Value="{DynamicResource BoldWeight}" />
     </Style>
     <Style Selector="TextBlock.h4">
-      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="FontWeight" Value="{DynamicResource BoldWeight}" />
       <Setter Property="Margin" Value="0,14,0,4" />
     </Style>
-    <Style Selector="TextBlock.b"><Setter Property="FontWeight" Value="SemiBold" /></Style>
+    <Style Selector="TextBlock.b"><Setter Property="FontWeight" Value="{DynamicResource BoldWeight}" /></Style>
     <Style Selector="TextBlock.ok"><Setter Property="Foreground" Value="{DynamicResource OkBrush}" /></Style>
     <Style Selector="TextBlock.warn"><Setter Property="Foreground" Value="{DynamicResource WarnBrush}" /></Style>
     <Style Selector="TextBlock.crit"><Setter Property="Foreground" Value="{DynamicResource CritBrush}" /></Style>
@@ -163,7 +171,7 @@
     <Style Selector="SelectableTextBlock.fpc">
       <Setter Property="FontFamily" Value="{StaticResource Mono}" />
       <Setter Property="FontSize" Value="13" />
-      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="FontWeight" Value="{DynamicResource BoldWeight}" />
       <Setter Property="LetterSpacing" Value="0.6" />
     </Style>
 

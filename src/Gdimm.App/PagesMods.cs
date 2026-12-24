@@ -177,7 +177,7 @@ public partial class MainWindow
             details = Ui.Note("warn", [Ui.Rich(true, $"Theirs is {theirs.Fingerprint}.", " What differs:"), .. differences.Select(d => Ui.Text("•  " + d))]).Margin(0, 0, 0, 0);
             return Ui.Pill("Different mods", "warn", "warn");
         }
-        var code = Regex.Match(text.ToUpperInvariant(), @"^([0-9A-F]{4})-?([0-9A-F]{4})$|^NORMAL$");
+        var code = Regex.Match(text.ToUpperInvariant(), @"^([0-9A-F]{4})-?([0-9A-F]{4})$|^VANILLA$|^NORMAL$");
         if (!code.Success) return Ui.Text("A code looks like 4F62-58BE.", "cap");
         var their = code.Groups[1].Success ? code.Groups[1].Value + "-" + code.Groups[2].Value : Fingerprint.Vanilla;
         if (their == Fingerprint.Of(mine)) return Ui.Pill("Same mods", "ok", "check");
@@ -212,7 +212,7 @@ public partial class MainWindow
         else if (Pending)
             state = ("warn", "info", "Changes not applied yet", "The game still has your previous setup. " + _plan!.Summary(), [Ui.Btn("Apply now", classes: "accent", click: async () => await Apply(allOff: false))]);
         else
-            state = ("ok", "check", "Applied", AppliedNow.Count == 0 ? "No mods are in the game: it is the normal game." : "The game matches your choices.", []);
+            state = ("ok", "check", "Applied", AppliedNow.Count == 0 ? "No mods are in the game: it is the vanilla game." : "The game matches your choices.", []);
 
         var title = Ui.Text(state.Title, "b", wrap: false);
         var text = Ui.Text(state.Text, "cap", wrap: false);

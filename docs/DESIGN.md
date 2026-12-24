@@ -300,11 +300,73 @@ Three things that came out of using it (2026-12-23):
   switch for hinting that 11 lacked; the upgrade touched a dozen lines of the window and none of any
   plugin, which is what the plugin API not exposing the toolkit was for. Settings has "Sharper" and
   "Softer" for when the system's own isn't wanted. On Windows the toolkit's own choice is kept.
+- **Text weight.** With the right font and hinting, text still looked heavier than in the mockup.
+  Measured against Qt (what the rest of a KDE desktop draws with), same font, size and colour: the
+  toolkit's renderer lays down about 30% more light for light text on a dark background, and about
+  25% less ink for dark text on a light one, in every hinting and smoothing mode. It blends letters
+  differently and has no setting for it. What can be chosen is the face: in the dark theme its Light
+  face comes out at 94% of Qt's Regular. So in the dark theme on Linux, ordinary text is set in Light
+  and emphasised text in Medium, to look the weights they are meant to be. "Text weight" in Settings
+  overrides it. The light theme is left alone: a little thin reads as crisp, a little heavy as wrong.
 - **Colour.** Seven tints in Settings: the accent, and a faint tint of it in the surfaces. Purple is
   the default. "Grey" is the mockup's own look, untinted grey surfaces with a blue accent. Each is
   defined for the light and the dark theme.
 
 The name is still Green Dragon Inn; "Loadout" was the mockup's.
+
+## Where mods go: into the game folder, on purpose
+
+Apply changes the game's own folder and keeps what it replaces. The alternative that mod managers
+for big modding scenes use is to leave the game untouched and start it some other way, so it sees the
+mods without them being in its folder. That was considered and not chosen as the base, for these
+reasons:
+
+| Way | What it takes | Why not as the base |
+|---|---|---|
+| A virtual file system: hook the game's file calls so it "sees" mod files (Mod Organizer) | injecting code into the game on start, Windows only | it is what antivirus flags hardest; it doesn't cross into Proton; it breaks with each game's launcher and anti-tamper |
+| A second game folder made of links to the real files, with the mods over them, started in place of the game | hard links (no space, same drive), and a way to start that copy | Steam starts the game from its own folder. Starting a copy means going around Steam: some games refuse, and on Linux the Proton setup has to be reproduced. Per game, it works or it doesn't |
+| Loader-level: the loader reads mods from the manager's folder | a loader that can (BepInEx, some engines) | only for mods of that loader; the loader itself still goes into the game folder |
+
+Writing into the game folder works with every engine, every store's launcher and Proton, needs no
+code running inside the game, and is already exact to undo. Its costs are real but small for us: the
+game folder is changed while mods are on, and Steam's Verify or an update undoes it until the next
+Apply (which the manager notices).
+
+The second way is worth having as an **option per game**, not as a replacement: it is what the ATS
+launcher does, it is what makes several setups of one game possible side by side, and for a game
+where it is known to work it is the nicer experience. The engine is ready for it: the planner already
+works out every file from the originals, so the only new part is writing the result into a linked
+copy instead of the game folder, and a "Play" that starts the copy. It needs a per-game note of
+whether the game can be started that way, which is knowledge a mod (or plugin) for that game can
+carry.
+
+## One game, two ids
+
+A mod says which game it is for. Two people who each start modding a game could name it differently,
+and the manager would show two games.
+
+- **A Steam game can't collide.** Its key is the Steam number, not a name. Two mods that spell the
+  name differently are the same game; the newest mod's spelling is shown.
+- **A game that isn't on Steam** has only the id its first mod maker made up (`bfme2`), and that is
+  where it can go wrong. What keeps it from going wrong is agreeing before the second mod exists;
+  what would repair it afterwards is not built yet:
+  1. **A list of the ids we use**, in this repository (`games.json`: id, name, probe file), that
+     `gdimm init` and `gdimm pack` look in. Packing a mod for a game whose probe file is already
+     listed under another id would be refused with "this is `bfme2`". This is the prevention, and it
+     is cheap.
+  2. **The folder as the proof.** Two ids whose mods end up pointing at the same folder, or whose
+     probe file is found in the other's folder, are the same game. The manager could then treat one id
+     as another name for the other and show their mods together. The record of what is in a game is
+     kept in the game's folder, not under its id, so nothing about the game's state would need
+     moving.
+
+## Mod order
+
+There is none today: two mods that change the same file differently can't both be on. If it is
+wanted later, it is a contained change. The planner already applies the mods' steps to each file as
+a chain, in a fixed order (what a mod needs comes first, then by id); a player-set order replaces that
+fixed order, and "different contents is a conflict" becomes "the later one wins, and the manager
+says which files it won". The fingerprint would then have to include the order.
 
 ## Not built, with what I'd do
 
