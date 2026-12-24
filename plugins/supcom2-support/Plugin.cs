@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -12,28 +13,37 @@ namespace SupCom2Support;
 ///   .enc = base64( IV (8 bytes) + 3DES-CBC( key, IV, the archive's MD5 as 32 hex digits, without its first 8 ) )
 ///
 /// The key is the game's own: two-key 3DES (encrypt with the first, decrypt with the second, encrypt with the first).
+/// The cipher is written out in Des.cs instead of asked of the system: Wine doesn't have it, and what Windows and
+/// Linux offer for a cipher this old is theirs to change.
 /// A new stamp keeps the IV of the game's original one, so the same archive always gets the same stamp.
 /// </summary>
 public static class EncStamp
 {
     static readonly byte[] KeySource = Encoding.ASCII.GetBytes("x99d#k8&9kk872h^kl1),[u!%l349u@asd");
 
-    static TripleDES Cipher()
+    // encrypt with the first key, decrypt with the second, encrypt with the first
+    static readonly ulong[] K1 = Des.Subkeys(KeySource.AsSpan(3, 8));
+    static readonly ulong[] K2 = Des.Subkeys(KeySource.AsSpan(17, 8));
+
+    static ulong Encrypt(ulong block) => Des.Block(Des.Block(Des.Block(block, K1), K2, reverse: true), K1);
+    static ulong Decrypt(ulong block) => Des.Block(Des.Block(Des.Block(block, K1, reverse: true), K2), K1, reverse: true);
+
+    /// <summary>The 24 characters the stamp holds, encrypted: an MD5 as 32 hex digits without its first 8.</summary>
+    public static string StampText(string md5Hex, ReadOnlySpan<byte> iv)
     {
-        var k1 = KeySource.AsSpan(3, 8);
-        var k2 = KeySource.AsSpan(17, 8);
-        var key = new byte[24];
-        k1.CopyTo(key);
-        k2.CopyTo(key.AsSpan(8));
-        k1.CopyTo(key.AsSpan(16));
-        var des = TripleDES.Create();
-        des.Mode = CipherMode.CBC;
-        des.Padding = PaddingMode.None;
-        des.Key = key;
-        return des;
+        var plain = Encoding.ASCII.GetBytes(md5Hex.ToLowerInvariant()[8..]);
+        var stamp = new byte[8 + plain.Length];
+        iv.CopyTo(stamp);
+        var previous = BinaryPrimitives.ReadUInt64BigEndian(iv);
+        for (var at = 0; at < plain.Length; at += 8)
+        {
+            previous = Encrypt(BinaryPrimitives.ReadUInt64BigEndian(plain.AsSpan(at)) ^ previous);
+            BinaryPrimitives.WriteUInt64BigEndian(stamp.AsSpan(8 + at), previous);
+        }
+        return Convert.ToBase64String(stamp);
     }
 
-    static byte[] Plain(byte[] archive) => Encoding.ASCII.GetBytes(Convert.ToHexString(MD5.HashData(archive)).ToLowerInvariant()[8..]);
+    static string Md5Of(byte[] archive) => Convert.ToHexString(MD5.HashData(archive)).ToLowerInvariant();
 
     static byte[]? Raw(byte[]? stampFile)
     {
@@ -52,21 +62,22 @@ public static class EncStamp
     public static byte[] Make(byte[]? originalStamp, byte[] archive)
     {
         var raw = Raw(originalStamp) ?? throw new InvalidOperationException("the game's own stamp for this archive is missing or damaged. Steam's \"Verify integrity of game files\" brings it back");
-        var iv = raw.AsSpan(0, 8).ToArray();
-        using var des = Cipher();
-        var encrypted = des.EncryptCbc(Plain(archive), iv, PaddingMode.None);
-        var stamp = new byte[32];
-        iv.CopyTo(stamp, 0);
-        encrypted.CopyTo(stamp, 8);
-        return Encoding.ASCII.GetBytes(Convert.ToBase64String(stamp));
+        return Encoding.ASCII.GetBytes(StampText(Md5Of(archive), raw.AsSpan(0, 8)));
     }
 
     /// <summary>Does the stamp fit the archive, the way the game checks it?</summary>
     public static bool Fits(byte[]? stampFile, byte[] archive)
     {
         if (Raw(stampFile) is not { } raw) return false;
-        using var des = Cipher();
-        return des.DecryptCbc(raw.AsSpan(8), raw.AsSpan(0, 8), PaddingMode.None).AsSpan().SequenceEqual(Plain(archive));
+        var plain = new byte[24];
+        var previous = BinaryPrimitives.ReadUInt64BigEndian(raw);
+        for (var at = 0; at < 24; at += 8)
+        {
+            var block = BinaryPrimitives.ReadUInt64BigEndian(raw.AsSpan(8 + at));
+            BinaryPrimitives.WriteUInt64BigEndian(plain.AsSpan(at), Decrypt(block) ^ previous);
+            previous = block;
+        }
+        return plain.AsSpan().SequenceEqual(Encoding.ASCII.GetBytes(Md5Of(archive)[8..]));
     }
 }
 

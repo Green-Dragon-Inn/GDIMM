@@ -10,8 +10,8 @@
     <GenerateDependencyFile>false</GenerateDependencyFile>
     <!-- a plugin is its own thing: the same source gives the same file, whatever commit the manager is at -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
-    <Version>1.0.0</Version>
-    <NoWarn>$(NoWarn);CA5350;CA5351</NoWarn>
+    <Version>1.0.1</Version>
+    <NoWarn>$(NoWarn);CA5351</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <!-- the manager brings this library itself: the plugin only compiles against it -->

@@ -10,5 +10,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Gdimm.Core/Gdimm.Core.csproj" />
+    <!-- the Supreme Commander 2 plugin's stamp is tested against what the old SupCom 2 Mod Manager wrote -->
+    <ProjectReference Include="../../plugins/supcom2-support/SupCom2Support.csproj" />
   </ItemGroup>
 </Project>

@@ -63,4 +63,8 @@ game's original files:
 - `lua.scd.enc`: accepted by the old manager's check, and the same text the old manager writes for that archive.
 - All off: the originals, byte for byte.
 
-Not checked: starting the game with files GDIMM built.
+- The stamp's cipher is the plugin's own code (`Des.cs`), not the system's: the first version asked the system for
+  3DES and failed in the Windows build under Wine, which has none. It is tested against 24 stamps the old manager made.
+- The Windows build, under Wine: three of the mods and the plugin, in and out.
+
+Not checked: starting the game with files GDIMM built, and real Windows.

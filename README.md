@@ -88,7 +88,7 @@ real ones. `gdimm-cli help` lists every command (the manager's own are there too
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 78 tests, about a second
+dotnet test tests/Gdimm.Tests     # 80 tests, about a second
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 examples/build.sh                 # the example mods as packages, in work/packages
 plugins/ats-convoy/build.sh       # the ATS plugin as a package (needs ../American Truck Sim)
@@ -144,7 +144,8 @@ Tested, in the sandbox and by the tests, on Linux:
   in a live game applied to a copy of the game's original files. The exe and the six added archives
   came out identical to the live game; in `lua.scd` and `ui.scd` every entry is identical, and the
   `.enc` stamp is accepted by the old manager's own check. All off gives the originals back byte for
-  byte. Done with the published single-file command line and the plugin loaded into it.
+  byte. Done with the published single-file command line and the plugin loaded into it; the Windows
+  build did three of the mods and the plugin under Wine.
 
 Not tested:
 
@@ -156,7 +157,7 @@ Not tested:
 - **The ATS plugin's buttons that write or start**: "New from a singleplayer save", "Save perks" and
   "Start the game". They call the launcher's own tested functions, but were not pressed here.
 - **A feed on GitHub.** Only a local web server and a folder were used.
-- **A plugin on Windows**, where loading libraries has its own rules.
+- **A plugin on real Windows.** The Windows build loads and uses one under Wine.
 
 Not built yet (see the design notes for each): archive formats that aren't zips (Unity bundles,
 Unreal `.pak`, SCS files), profiles (several sets of switches per game), signed packages, asking for administrator
