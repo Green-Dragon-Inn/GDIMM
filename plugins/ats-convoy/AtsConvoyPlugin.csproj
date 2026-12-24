@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The ATS convoy launcher as a plugin for the manager. Its logic is the launcher's own Core.cs, unchanged, from the
+    American Truck Sim project next to GDIMM; Plugin.cs is the page around it. Built by build.sh into a .gdiplugin.
+  -->
+  <PropertyGroup>
+    <AssemblyName>AtsConvoyPlugin</AssemblyName>
+    <RootNamespace>AtsConvoyPlugin</RootNamespace>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <NoWarn>$(NoWarn);CA1416;SYSLIB0021;SYSLIB0022;SYSLIB0023;CS0618;CS8632</NoWarn>
+    <DebugType>none</DebugType>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <AtsCore>$(MSBuildThisFileDirectory)../../../American Truck Sim/launcher/windows/Core.cs</AtsCore>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(AtsCore)" Link="Core.cs" />
+    <!-- the manager brings this library itself: the plugin only compiles against it -->
+    <ProjectReference Include="../../src/Gdimm.Plugin.Api/Gdimm.Plugin.Api.csproj" Private="false" ExcludeAssets="runtime" />
+  </ItemGroup>
+</Project>

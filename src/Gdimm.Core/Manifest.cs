@@ -25,7 +25,7 @@ public sealed record SettingChoice(string Value, string Label);
 
 public sealed record SettingDef(
     string Id, string Label, SettingType Type, string Default, long? Min, long? Max,
-    IReadOnlyList<SettingChoice> Choices, string? Note, string TrueText, string FalseText, bool KeyAsName = false)
+    IReadOnlyList<SettingChoice> Choices, string? Note, string TrueText, string FalseText, bool KeyAsName = false, string Section = "")
 {
     /// <summary>The value as the manager stores it: a key becomes its key code, whatever way it was written.</summary>
     public string Normalize(string value) => Type == SettingType.Key && KeyNames.TryParse(value, out var code) ? code.ToString() : value;
@@ -144,6 +144,9 @@ public sealed record BytePatch(long Offset, byte[] Old, byte[] New, string? Name
 /// <summary>Find a byte pattern ("0f 84 ?? ?? 00 00", ?? is any byte) and overwrite it ("eb 56 ?? ?? 90 90", ?? keeps the byte).</summary>
 public sealed record FindPatch(string Pattern, string Replace, int Occurrences, string? Name);
 
+/// <summary>A text that comes with the mod for the player to read in the manager: a readme, a list of what each cheat does.</summary>
+public sealed record DocRef(string Title, string File);
+
 public abstract record Op(Condition? When);
 public sealed record CopyOp(string From, TargetPath To, CopyMode Mode, Condition? When) : Op(When);
 public sealed record RemoveOp(TargetPath File, Condition? When) : Op(When);
@@ -171,6 +174,9 @@ public sealed class Manifest
     public ModVersion? MinManager { get; init; }
     public required IReadOnlyList<SettingDef> Settings { get; init; }
     public required IReadOnlyList<Op> Install { get; init; }
+    public IReadOnlyList<DocRef> Docs { get; init; } = [];
+    /// <summary>Where newer versions are announced: the address of a feed file (see docs/PACKAGE_FORMAT.md).</summary>
+    public string? Updates { get; init; }
     public required JsonObject Json { get; init; }
 
     public static readonly Regex IdPattern = new(@"^[a-z0-9][a-z0-9._-]{1,63}$");
@@ -194,13 +200,13 @@ public sealed class Manifest
         return manifest!;
     }
 
-    sealed class Reader
+    internal sealed class Reader
     {
         public readonly List<string> Errors = [];
 
-        void Error(string where, string what) => Errors.Add($"{where}: {what}");
+        public void Error(string where, string what) => Errors.Add($"{where}: {what}");
 
-        string? Str(JsonObject o, string key, string where, bool required = false)
+        public string? Str(JsonObject o, string key, string where, bool required = false)
         {
             if (o[key] is null)
             {
@@ -212,7 +218,7 @@ public sealed class Manifest
             return null;
         }
 
-        List<string> StrList(JsonObject o, string key, string where)
+        public List<string> StrList(JsonObject o, string key, string where)
         {
             var list = new List<string>();
             switch (o[key])
@@ -244,7 +250,7 @@ public sealed class Manifest
             _ => node.ToJsonString(),
         };
 
-        T? Try<T>(string where, Func<T> parse) where T : class
+        public T? Try<T>(string where, Func<T> parse) where T : class
         {
             try { return parse(); }
             catch (GdimmException e) { Error(where, e.Message); return null; }
@@ -285,6 +291,33 @@ public sealed class Manifest
             var settings = ReadSettings(root);
             var requires = ReadRequires(root);
             var install = ReadInstall(root, settings);
+            var docs = new List<DocRef>();
+            if (root["docs"] is JsonArray docList)
+            {
+                for (var i = 0; i < docList.Count; i++)
+                {
+                    var where = $"docs[{i}]";
+                    string? file;
+                    string? title = null;
+                    if (docList[i] is JsonValue dv && dv.TryGetValue<string>(out var plain)) file = plain;
+                    else if (docList[i] is JsonObject d)
+                    {
+                        file = Str(d, "file", where + ".", required: true);
+                        title = Str(d, "title", where + ".");
+                    }
+                    else
+                    {
+                        Error(where, "must be a file in the package, or { \"title\": ..., \"file\": ... }");
+                        continue;
+                    }
+                    if (file is null) continue;
+                    var clean = Try(where, () => PathRules.Normalize(file, file));
+                    if (clean is { Length: > 0 }) docs.Add(new DocRef(title ?? Path.GetFileNameWithoutExtension(clean), clean));
+                }
+            }
+            else if (root["docs"] is not null) Error("docs", "must be a list");
+            var updates = Str(root, "updates", "");
+            if (updates is not null && !Uri.TryCreate(updates, UriKind.Absolute, out _)) Error("updates", "must be the full address of a feed file, like https://example.org/mods/feed.json");
 
             if (Errors.Count > 0 || version is null || game is null) return null;
             string? commit = null;
@@ -300,11 +333,11 @@ public sealed class Manifest
                 SourceCommit = commit,
                 Game = game, Multiplayer = multiplayer, Requires = requires,
                 Conflicts = StrList(root, "conflicts", ""),
-                MinManager = minManager, Settings = settings, Install = install, Json = root,
+                MinManager = minManager, Settings = settings, Install = install, Docs = docs, Updates = updates, Json = root,
             };
         }
 
-        GameRef? ReadGame(JsonObject root)
+        public GameRef? ReadGame(JsonObject root)
         {
             if (root["game"] is not JsonObject g)
             {
@@ -409,7 +442,7 @@ public sealed class Manifest
                 var writeAs = Str(o, "write", where);
                 if (writeAs is not (null or "code" or "name")) Error(where + "write", "must be \"code\" (the Windows key code, like 119) or \"name\" (like F8)");
                 var def = new SettingDef(id, Str(o, "label", where) ?? id, type, Scalar(o["default"]), Num("min"), Num("max"), choices,
-                    Str(o, "note", where), Str(o, "true", where) ?? "1", Str(o, "false", where) ?? "0", writeAs == "name");
+                    Str(o, "note", where), Str(o, "true", where) ?? "1", Str(o, "false", where) ?? "0", writeAs == "name", Str(o, "section", where) ?? "");
                 def = def with { Default = def.Normalize(def.Default) };
                 if (o["default"] is not null && def.Check(def.Default) is { } problem) Error(where + "default", problem);
                 list.Add(def);

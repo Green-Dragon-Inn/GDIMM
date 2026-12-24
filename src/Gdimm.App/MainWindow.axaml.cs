@@ -2,356 +2,335 @@ using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Gdimm.Core;
 
 namespace Gdimm.App;
 
-public sealed class GameItem(GameInfo info)
+/// <summary>A download: announced, on its way, or here and waiting to be added.</summary>
+public sealed class DownloadItem
 {
-    public GameInfo Info { get; } = info;
-    public string Label => Info.Context is null ? Info.Game.Name + "  (not found)" : Info.Game.Name;
+    public Available? Item { get; init; }
+    public string State { get; set; } = "available";      // available, running, ready, failed
+    public long Done { get; set; }
+    public long Total { get; set; }
+    public string? File { get; set; }
+    public string? Error { get; set; }
+    public CancellationTokenSource? Cancel { get; set; }
+    public string Name => Item is not null ? $"{Item.Name} {Item.Version}" : Path.GetFileNameWithoutExtension(File ?? "");
 }
 
-public sealed class Line(string text, bool bad = false)
-{
-    public string Text { get; } = text;
-    public bool Bad { get; } = bad;
-}
-
+/// <summary>
+/// The window: a list of pages and games at the left, the page at the right, one status line at the bottom.
+/// The pages themselves are in the Pages*.cs files; this file holds what they share.
+/// </summary>
 public partial class MainWindow : Window
 {
     readonly Manager _manager = null!;
+    readonly PluginRuntime _plugins = null!;
+
+    // where the player is
+    string _page = "library";            // library, mods, reader, config, downloads, options, plugin
+    string? _gameKey;
+    string? _sel;                        // the selected mod's id
+    string _filter = "all";
+    string _query = "";
+    bool _adv;
+    string _fpCompare = "";
+    string? _docMod;
+    int _docIndex;
+    bool _docSource;
+    string _docQuery = "";
+    string? _cfgMod;
+    bool _cfgFile;
+    string? _pluginId;
+    int _pluginPage;
+
+    // the current game, worked out again after every change
     GameInfo? _game;
+    IReadOnlyList<ModInfo> _mods = [];
     Plan? _plan;
-    bool _busy;
-    string? _notice;
-    bool _noticeBad;
-    readonly List<ModCard> _cards = [];
-    string? _expanded;          // the id of the mod whose card is open
-    IGameModule? _module;
-    int _page;                  // 0 Mods, 1 the game's module
+    bool _applying;
+    (string Text, bool Bad)? _notice;
+
+    readonly List<DownloadItem> _downloads = [];
+    string? _said;
+    readonly DispatcherTimer _sayTimer = new() { Interval = TimeSpan.FromSeconds(5) };
 
     public MainWindow() : this([]) { }
 
     public MainWindow(string[] args)
     {
         InitializeComponent();
-        VersionText.Text = "Mod Manager " + ManagerInfo.Version;
+        FontFamily = new FontFamily("Segoe UI Variable Text,Segoe UI,Inter,Noto Sans,Cantarell");
+        StatusRight.Text = "GDIMM " + ManagerInfo.Version;
         try
         {
             _manager = new Manager();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            EmptyMessage.Text = "GDIMM can't use its own folder: " + e.Message;
-            AddButton.IsEnabled = false;
-            BottomBar.IsVisible = false;
+            MainHost.Content = Ui.Info("crit", "warn", Ui.Text("The manager can't use its own folder: " + e.Message));
             return;
         }
-        foreach (var module in Modules.All) _manager.RegisterGame(module.Game);
-
-        GamesList.SelectionChanged += (_, _) =>
+        _plugins = new PluginRuntime(this, _manager);
+        _adv = _manager.Option("advanced", "false") == "true";
+        ApplyTheme();
+        _sayTimer.Tick += (_, _) =>
         {
-            if (GamesList.SelectedItem is GameItem item && item.Info.Game.Key != _game?.Game.Key) ShowGame(item.Info.Game.Key);
+            _sayTimer.Stop();
+            _said = null;
+            RenderStatus();
         };
-        PageTabs.SelectionChanged += (_, _) =>
-        {
-            if (PageTabs.SelectedIndex >= 0 && PageTabs.SelectedIndex != _page) ShowPage(PageTabs.SelectedIndex);
-        };
-        AddButton.Click += async (_, _) => await PickMods();
-        ApplyButton.Click += async (_, _) => await Apply(allOff: false);
-        AllOffButton.Click += async (_, _) => await Apply(allOff: true);
-        CopyButton.Click += async (_, _) => await CopyReport();
-        CompareButton.Click += (_, _) => ShowCompare();
-        GameMenuButton.Click += (_, _) => ShowGameMenu();
         AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = e.Data.Contains(DataFormats.Files) ? DragDropEffects.Copy : DragDropEffects.None);
-        AddHandler(DragDrop.DropEvent, (_, e) =>
+        AddHandler(DragDrop.DropEvent, async (_, e) =>
         {
             var paths = e.Data.GetFiles()?.Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
-            if (paths is { Count: > 0 }) AddMods(paths);
+            if (paths is { Count: > 0 }) await AddFiles(paths);
         });
 
+        ScanDownloads();
+        var games = _manager.Games();
+        _gameKey = games.FirstOrDefault(g => g.Game.Name == Environment.GetEnvironmentVariable("GDIMM_SHOW_GAME"))?.Game.Key ?? games.FirstOrDefault()?.Game.Key;
+        LoadGame();
+        if (Environment.GetEnvironmentVariable("GDIMM_SHOW_PAGE") is { Length: > 0 } page) _page = page;
+        if (_page == "plugin" && _game is not null) _pluginId = _plugins.PagesFor(_game).Select(p => p.Plugin.Id).FirstOrDefault();
         var files = args.Where(a => !a.StartsWith('-')).ToList();
-        if (files.Count > 0) AddMods(files);
-        else Reload(Environment.GetEnvironmentVariable("GDIMM_SHOW_GAME"));
+        Render();
+        if (files.Count > 0) Dispatcher.UIThread.Post(async () => await AddFiles(files));
+        else if (_manager.Option("check_updates", "true") == "true") Dispatcher.UIThread.Post(async () => await CheckUpdates(quiet: true));
     }
 
     internal Manager Manager => _manager;
-    internal GameInfo? Game => _game;
-    internal IReadOnlyList<ModCard> Cards => _cards;
-    /// <summary>Which section of an open mod shows: 0 Information, 1 Settings, 2 What changes. Kept while going from mod to mod.</summary>
-    internal int Section { get; set; }
 
-    // ---- the games across the top
-
-    void Reload(string? selectKey)
+    void ApplyTheme() => Application.Current!.RequestedThemeVariant = _manager.Option("theme", "system") switch
     {
-        _manager.Refresh();
-        var games = _manager.Games().Select(g => new GameItem(g)).ToList();
-        GamesList.ItemsSource = games;
-        EmptyState.IsVisible = games.Count == 0;
-        GameView.IsVisible = BottomBar.IsVisible = games.Count > 0;
-        if (_manager.LibraryProblems.Count > 0) Notice(string.Join("\n", _manager.LibraryProblems), bad: true);
+        "light" => ThemeVariant.Light,
+        "dark" => ThemeVariant.Dark,
+        _ => ThemeVariant.Default,
+    };
+
+    // ---- the current game
+
+    /// <summary>Reads the current game again: what is in the list, what is in the game, and what Apply would do.</summary>
+    void LoadGame()
+    {
+        _game = null;
+        _mods = [];
+        _plan = null;
+        var games = _manager.Games();
         if (games.Count == 0)
         {
-            _game = null;
-            EmptyMessage.Text = _notice ?? "";
+            _gameKey = null;
             return;
         }
-        var wanted = games.FirstOrDefault(g => g.Info.Game.Key == selectKey || g.Info.Game.Name == selectKey)
-                     ?? games.FirstOrDefault(g => g.Info.Game.Key == _game?.Game.Key) ?? games[0];
-        _game = null;
-        GamesList.SelectedItem = wanted;
-        if (_game is null) ShowGame(wanted.Info.Game.Key);
-    }
-
-    void Notice(string text, bool bad = false)
-    {
-        _notice = text;
-        _noticeBad = bad;
-    }
-
-    // ---- one game
-
-    void ShowGame(string key)
-    {
-        var sameGame = _game?.Game.Key == key;
+        _game = games.FirstOrDefault(g => g.Game.Key == _gameKey) ?? games[0];
+        _gameKey = _game.Game.Key;
         try
         {
-            _game = _manager.Game(key);
+            _mods = _manager.Mods(_game);
+            if (_game.Context is not null) _plan = _manager.Plan(_game);
         }
         catch (GdimmException e)
         {
-            Notice(e.Message, bad: true);
-            ShowPlan();
-            return;
+            _notice = (e.Message, true);
         }
-        GameName.Text = _game.Game.Name;
-        GamePath.Text = _game.Context is { } ctx
-            ? ctx.GameDir + (ctx.Platform == "proton" ? "   ·   Windows game on Linux" : ctx.Platform == "linux" ? "   ·   Linux version" : "") +
-              (ctx.BuildId is { Length: > 0 } build ? "   ·   build " + build : "")
-            : "Not found on this PC";
-
-        _module = Modules.All.FirstOrDefault(m => m.Game.Key == key);
-        var mods = _manager.Mods(_game);
-        if (!sameGame)
-        {
-            _page = _module is not null && mods.Count == 0 ? 1 : 0;
-            ModuleHost.Content = null;
-        }
-        PageTabs.IsVisible = _module is not null;
-        if (_module is not null)
-        {
-            PageTabs.ItemsSource = new[] { "Mods", _module.Title };
-            PageTabs.SelectedIndex = _page;
-        }
-
-        if (_expanded is null || mods.All(m => m.Id != _expanded)) _expanded = mods.Count == 1 ? mods[0].Id : null;
-        _cards.Clear();
-        ModsPanel.Children.Clear();
-        foreach (var mod in mods)
-        {
-            var card = new ModCard(this, mod);
-            _cards.Add(card);
-            ModsPanel.Children.Add(card);
-        }
-        if (mods.Count == 0)
-            ModsPanel.Children.Add(Ui.Card(Ui.Text(_module is null ? "No mods for this game in your list." : $"No mod files for this game yet. Its tools are under “{_module.Title}”.", "dim")));
-        ShowPage(_page);
-        RefreshPlan();
+        if (_sel is null || _mods.All(m => m.Id != _sel)) _sel = _mods.FirstOrDefault()?.Id;
     }
 
-    void ShowPage(int page)
+    bool Pending => _plan is { CanApply: true, NothingToDo: false };
+    string? ProblemOf(string modId) => _plan?.Blocking.FirstOrDefault(p => p.ModIds.Contains(modId))?.Message;
+    IReadOnlyList<AppliedMod> AppliedNow => _game?.Context is { } ctx ? _manager.State(ctx).Applied : [];
+    Available? UpdateFor(string modId) => _downloads.FirstOrDefault(d => d.Item is { Kind: "mod" } a && a.Id == modId && a.GameKey == _gameKey && d.State != "failed")?.Item;
+
+    void PickGame(string key, string page = "mods")
     {
+        if (key != _gameKey)
+        {
+            _gameKey = key;
+            _sel = null;
+            _query = "";
+            _filter = "all";
+            _fpCompare = "";
+            _notice = null;
+            LoadGame();
+        }
+        Go(page);
+    }
+
+    // ---- going from page to page
+
+    void Go(string page)
+    {
+        var changed = page != _page;
         _page = page;
-        var module = page == 1 && _module is not null && _game?.Context is not null;
-        ModsScroll.IsVisible = !module;
-        ModuleScroll.IsVisible = module;
-        ApplyButton.IsVisible = AllOffButton.IsVisible = !module;
-        if (module && ModuleHost.Content is null)
+        Render();
+        if (changed) MainScroll.Offset = default;
+    }
+
+    void Render()
+    {
+        if (_manager is null) return;
+        RenderNav();
+        var offset = MainScroll.Offset;
+        MainHost.MaxWidth = _page is "config" or "options" ? 1000 : 1280;
+        MainHost.Content = _page switch
         {
-            try
+            "mods" => PageMods(),
+            "reader" => PageReader(),
+            "config" => PageModSettings(),
+            "downloads" => PageDownloads(),
+            "options" => PageOptions(),
+            "plugin" => PagePlugin(),
+            _ => PageLibrary(),
+        };
+        Dispatcher.UIThread.Post(() => MainScroll.Offset = offset, DispatcherPriority.Loaded);
+        RenderStatus();
+    }
+
+    void RenderNav()
+    {
+        NavTop.Children.Clear();
+        NavBottom.Children.Clear();
+        Button Item(string label, Control icon, bool current, Action click, Control? extra = null, double indent = 0)
+        {
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto") };
+            var mark = new Border { IsVisible = current };
+            mark.Classes.Add("mark");
+            grid.Children.Add(mark);
+            icon.Margin = new Thickness(9 + indent, 0, 14, 0);
+            Grid.SetColumn(icon, 1);
+            grid.Children.Add(icon);
+            var text = Ui.Text(label, wrap: false);
+            text.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(text, 2);
+            grid.Children.Add(text);
+            if (extra is not null)
             {
-                ModuleHost.Content = _module!.CreatePage(_game!.Context!, this, (text, bad) =>
+                extra.Margin = new Thickness(6, 0, 10, 0);
+                extra.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(extra, 3);
+                grid.Children.Add(extra);
+            }
+            var button = new Button { Content = grid };
+            button.Classes.Add("nav");
+            if (current) button.Classes.Add("current");
+            ToolTip.SetTip(button, label);
+            button.Click += (_, _) => click();
+            return button;
+        }
+
+        var waiting = _downloads.Count(d => d.State is "available" or "running" or "ready");
+        Border? badge = null;
+        if (waiting > 0)
+        {
+            badge = new Border { Child = new TextBlock { Text = waiting.ToString(), FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
+            badge.Classes.Add("badge");
+        }
+        NavTop.Children.Add(Item("Library", Ui.Icon("grid"), _page == "library", () => Go("library")));
+        NavTop.Children.Add(Item("Mods", Ui.Icon("box"), _page is "mods" or "reader" or "config", () => Go("mods")));
+        NavTop.Children.Add(Item("Downloads", Ui.Icon("down"), _page == "downloads", () => Go("downloads"), badge));
+
+        var games = _manager.Games();
+        if (games.Count > 0)
+        {
+            NavTop.Children.Add(new Border { Height = 1, Margin = new Thickness(0, 4) }.With(b => b.Classes.Add("line")));
+            NavTop.Children.Add(Ui.Text("Games", "cap").Margin(12, 10, 12, 4));
+        }
+        foreach (var game in games)
+        {
+            var key = game.Game.Key;
+            var dot = new Border { Width = 16, Height = 16, CornerRadius = new CornerRadius(4), Background = Ui.Cover(game.Game.Name) };
+            NavTop.Children.Add(Item(game.Game.Name, dot, false, () => PickGame(key)));
+            if (key != _gameKey) continue;
+            // the pages its plugins bring, under the game they are for
+            foreach (var (plugin, index, page) in _plugins.PagesFor(game))
+            {
+                var id = plugin.Id;
+                NavTop.Children.Add(Item(page.Title, Ui.Icon("plug"), _page == "plugin" && _pluginId == id && _pluginPage == index, () =>
                 {
-                    Notice(text, bad);
-                    ShowPlan();
-                });
-            }
-            catch (Exception e)
-            {
-                ModuleHost.Content = Ui.Card(Ui.Text($"{_module!.Title} couldn't start: {e.Message}", "problem"));
+                    _pluginId = id;
+                    _pluginPage = index;
+                    Go("plugin");
+                }, indent: 18));
             }
         }
-        ShowPlan();
+        NavBottom.Children.Add(Item("Settings", Ui.Icon("gear"), _page == "options", () => Go("options")));
     }
 
-    internal void Toggled(ModCard card, bool on)
+    void RenderStatus()
     {
-        if (_game is null) return;
-        _notice = null;
-        if (on)
+        if (_said is not null) StatusLeft.Text = _said;
+        else if (_game is null) StatusLeft.Text = "No mods yet";
+        else
         {
-            // what the mod needs is switched on with it
-            var also = _manager.EnableWithRequirements(_game.Game.Key, card.Info.Id);
-            var others = _cards.Where(c => also.Contains(c.Info.Id)).ToList();
-            foreach (var other in others) other.SetEnabledQuietly(true);
-            if (others.Count > 0) Notice($"{card.Info.Manifest.Name} needs {string.Join(" and ", others.Select(c => c.Info.Manifest.Name))}, so that is switched on too.");
+            var on = _mods.Count(m => m.Enabled);
+            var state = _game.Context is null ? "Game not found" : _applying ? "Applying…" : _plan is { CanApply: false } ? "Can't apply as it is" : Pending ? "Changes not applied" : "Applied";
+            StatusLeft.Text = $"{_game.Game.Name}: {on} of {_mods.Count} mods on · {state} · Fingerprint {Fingerprint.Of(AppliedNow)}";
         }
-        else _manager.SetEnabled(_game.Game.Key, card.Info.Id, false);
-        RefreshPlan();
     }
 
-    internal void Expand(ModCard card)
+    /// <summary>One line at the bottom about what just happened. It goes away by itself.</summary>
+    internal void Say(string text)
     {
-        _expanded = _expanded == card.Info.Id ? null : card.Info.Id;
-        foreach (var c in _cards) c.ShowBody();
+        _said = text.ReplaceLineEndings(" ");
+        _sayTimer.Stop();
+        _sayTimer.Start();
+        RenderStatus();
     }
 
-    internal bool IsExpanded(ModCard card) => _expanded == card.Info.Id;
-
-    /// <summary>A setting of a mod was changed: its line and the plan follow; the editor the player is in stays as it is.</summary>
-    internal void SettingChanged(string modId, string? problem)
+    internal Task<bool> Confirm(string title, string text, string yes = "OK")
     {
-        if (problem is null) _notice = null;
-        else Notice(problem, bad: true);
-        if (_game is null) return;
-        var fresh = _manager.Mods(_game).FirstOrDefault(m => m.Id == modId);
-        if (fresh is not null) _cards.FirstOrDefault(c => c.Info.Id == modId)?.Refresh(fresh);
-        RefreshPlan();
+        var result = new TaskCompletionSource<bool>();
+        var ok = Ui.Btn(yes, classes: "accent");
+        var cancel = Ui.Btn("Cancel");
+        var window = new Window
+        {
+            Title = title, Width = 480, SizeToContent = SizeToContent.Height, CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner, FontFamily = FontFamily,
+            Content = Ui.Column(18, Ui.Text(text), Ui.Row(8, ok, cancel).With(r => r.HorizontalAlignment = HorizontalAlignment.Right)).Margin(20, 20, 20, 20),
+        };
+        ok.Click += (_, _) =>
+        {
+            result.TrySetResult(true);
+            window.Close();
+        };
+        cancel.Click += (_, _) => window.Close();
+        window.Closed += (_, _) => result.TrySetResult(false);
+        window.ShowDialog(this);
+        return result.Task;
     }
 
-    internal void RemoveMod(ModInfo mod)
-    {
-        if (_game is null) return;
-        try
-        {
-            _manager.Remove(_game.Game.Key, mod.Id);
-            Notice($"{mod.Manifest.Name} was removed from the list.");
-            Reload(_game.Game.Key);
-        }
-        catch (GdimmException e)
-        {
-            Notice(e.Message, bad: true);
-            ShowPlan();
-        }
-    }
+    // ---- adding mods and plugins
 
-    void RefreshPlan()
-    {
-        _plan = null;
-        if (_game?.Context is not null)
-        {
-            try
-            {
-                _plan = _manager.Plan(_game);
-            }
-            catch (GdimmException e)
-            {
-                Notice(e.Message, bad: true);
-            }
-        }
-        ShowPlan();
-    }
-
-    void ShowPlan()
-    {
-        var lines = new List<Line>();
-        if (_notice is not null) lines.Add(new Line(_notice, _noticeBad));
-        foreach (var card in _cards) card.SetProblem(null);
-        if (_game is not null && _game.Context is null) lines.Add(new Line(_game.WhyNot + "  (“Change…” under the game's name)", true));
-        var modsPage = _page == 0 || _module is null;
-        if (_plan is not null && modsPage)
-        {
-            foreach (var problem in _plan.Blocking)
-            {
-                lines.Add(new Line(problem.Message, true));
-                foreach (var card in _cards.Where(c => problem.ModIds.Contains(c.Info.Id))) card.SetProblem("can't be used like this (see below)");
-            }
-            foreach (var warning in _plan.Warnings) lines.Add(new Line(warning.Message));
-            foreach (var note in _plan.Notes) lines.Add(new Line(note));
-        }
-        ProblemList.ItemsSource = lines;
-        var pending = modsPage && _plan is { CanApply: true, NothingToDo: false };
-        SummaryText.Text = !modsPage || _plan is null || !_plan.CanApply || _cards.Count == 0 ? "" : _plan.Summary();
-        SummaryText.IsVisible = SummaryText.Text.Length > 0;
-        ChangeList.ItemsSource = pending ? _plan!.Changes.Select(c => new Line(c.ToString())).ToList() : null;
-        ChangesScroll.IsVisible = pending && _plan!.Changes.Count > 0;
-        ApplyButton.IsEnabled = pending && !_busy;
-
-        var applied = _game?.Context is { } ctx ? _manager.State(ctx).Applied : [];
-        FingerprintText.Text = Fingerprint.Of(applied);
-        AllOffButton.IsEnabled = !_busy && _game?.Context is not null && (applied.Count > 0 || _cards.Any(c => c.Enabled));
-        CopyButton.IsEnabled = CompareButton.IsEnabled = _game?.Context is not null;
-    }
-
-    async Task Apply(bool allOff)
-    {
-        if (_game?.Context is null || _busy) return;
-        var key = _game.Game.Key;
-        _notice = null;
-        Plan plan;
-        try
-        {
-            if (allOff) _manager.SetEnabledIds(key, []);
-            plan = _manager.Plan(_game);
-        }
-        catch (GdimmException e)
-        {
-            Notice(e.Message, bad: true);
-            ShowGame(key);
-            return;
-        }
-        if (!plan.CanApply)
-        {
-            ShowGame(key);
-            return;
-        }
-        var before = _manager.State(plan.Context).Applied.Select(a => a.Id).ToHashSet();
-        _busy = true;
-        ApplyButton.IsEnabled = AllOffButton.IsEnabled = false;
-        SummaryText.IsVisible = true;
-        SummaryText.Text = "Working…";
-        try
-        {
-            await Task.Run(() => _manager.Apply(plan, step => Dispatcher.UIThread.Post(() => SummaryText.Text = "Working…  " + step)));
-            var applied = _manager.State(plan.Context).Applied;
-            var done = applied.Count == 0 ? $"{_game.Game.Name} is the normal game again." : "Done. Start the game as usual.";
-            var hints = _manager.Mods(_manager.Game(key)).Where(m => m.Applied is not null && !before.Contains(m.Id) && m.Manifest.AfterInstall is not null)
-                .Select(m => $"{m.Manifest.Name}: {m.Manifest.AfterInstall}");
-            Notice(string.Join("\n", new[] { done }.Concat(hints)));
-        }
-        catch (GdimmException e)
-        {
-            Notice(e.Message, bad: true);
-        }
-        finally
-        {
-            _busy = false;
-        }
-        ShowGame(key);
-    }
-
-    // ---- adding mods, saying where a game is
-
-    void AddMods(IEnumerable<string> paths)
+    internal async Task AddFiles(IEnumerable<string> paths)
     {
         var messages = new List<string>();
         var bad = false;
         string? key = null;
         string? modId = null;
+        var pluginAdded = false;
         foreach (var path in paths)
         {
             try
             {
+                if (PluginInfo.IsPluginFile(path))
+                {
+                    var plugin = PluginInfo.Open(path);
+                    var by = plugin.Authors.Count > 0 ? " by " + string.Join(", ", plugin.Authors) : "";
+                    if (!await Confirm("Add a plugin?",
+                            $"{plugin.Label}{by} is a plugin for {plugin.Game.Name}.\n\nA mod is only a list of file changes. A plugin is a program: it runs inside the manager and can do anything you can do on this PC. Add it only if you know who made it.",
+                            "Add plugin")) continue;
+                }
                 foreach (var result in _manager.Add(path))
                 {
                     messages.Add(result.Message);
-                    key = result.Package.Manifest.Game.Key;
-                    modId = result.Package.Manifest.Id;
+                    key = result.GameKey;
+                    modId = result.ModId ?? modId;
+                    pluginAdded |= result.Plugin is not null;
                 }
             }
             catch (GdimmException e)
@@ -365,142 +344,230 @@ public partial class MainWindow : Window
                 bad = true;
             }
         }
-        Notice(string.Join("\n", messages), bad);
-        if (modId is not null) _expanded = modId;
-        _page = 0;
-        Reload(key);
-        ShowPlan();
+        if (messages.Count == 0) return;
+        _manager.Refresh();
+        if (pluginAdded) _plugins.Reload();
+        if (key is not null) _gameKey = key;
+        if (modId is not null) _sel = modId;
+        _notice = (string.Join("\n", messages), bad);
+        LoadGame();
+        _downloads.RemoveAll(d => d.Item is { } a && a.Kind == "mod" && _manager.Library().Any(p => p.Manifest.Id == a.Id && p.Manifest.Version >= a.Version));
+        Go(modId is not null ? "mods" : _page);
+        Say(messages[^1]);
     }
 
-    async Task PickMods()
+    internal async Task PickFiles()
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = "Add mods",
             AllowMultiple = true,
-            FileTypeFilter = [new FilePickerFileType("Mods (.gdimod, or a zip of them)") { Patterns = ["*.gdimod", "*.zip"] }, FilePickerFileTypes.All],
+            FileTypeFilter = [new FilePickerFileType("Mods and plugins (.gdimod, .gdiplugin, or a zip of them)") { Patterns = ["*.gdimod", "*.gdiplugin", "*.zip"] }, FilePickerFileTypes.All],
         });
         var paths = files.Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
-        if (paths.Count > 0) AddMods(paths);
+        if (paths.Count > 0) await AddFiles(paths);
     }
 
-    void ShowGameMenu()
+    // ---- the game: applying, starting, saying where it is
+
+    async Task Apply(bool allOff)
     {
-        if (_game is null) return;
-        var game = _game;
-        var items = new List<MenuItem>();
-        MenuItem Item(string header, Func<Task> action)
+        if (_game?.Context is null || _applying) return;
+        var key = _game.Game.Key;
+        _notice = null;
+        Plan plan;
+        try
         {
-            var item = new MenuItem { Header = header };
-            item.Click += async (_, _) => await action();
-            return item;
+            if (allOff) _manager.SetEnabledIds(key, []);
+            plan = _manager.Plan(_game);
         }
-        items.Add(Item(game.Context is null ? "Choose the game's folder…" : "Change the game's folder…", async () =>
+        catch (GdimmException e)
         {
-            var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = $"The folder {game.Game.Name} is installed in ({string.Join(" or ", game.Game.Probe)} is in it)" });
-            if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } dir) return;
-            Try(() => _manager.SetChosenDir(game.Game, dir));
-        }));
+            _notice = (e.Message, true);
+            LoadGame();
+            Render();
+            return;
+        }
+        if (!plan.CanApply || plan.NothingToDo)
+        {
+            LoadGame();
+            Render();
+            return;
+        }
+        var before = _manager.State(plan.Context).Applied.Select(a => a.Id).ToHashSet();
+        _applying = true;
+        Render();
+        try
+        {
+            await Task.Run(() => _manager.Apply(plan, step => Dispatcher.UIThread.Post(() => Say("Applying…  " + step))));
+            var applied = _manager.State(plan.Context).Applied;
+            var done = applied.Count == 0 ? $"{_game.Game.Name} is the normal game again." : $"Applied {applied.Count} mod{(applied.Count == 1 ? "" : "s")} to {_game.Game.Name}.";
+            var hints = _manager.Mods(_manager.Game(key)).Where(m => m.Applied is not null && !before.Contains(m.Id) && m.Manifest.AfterInstall is not null)
+                .Select(m => $"{m.Manifest.Name}: {m.Manifest.AfterInstall}").ToList();
+            if (hints.Count > 0) _notice = (string.Join("\n", hints), false);
+            Say(done);
+        }
+        catch (GdimmException e)
+        {
+            _notice = (e.Message, true);
+        }
+        finally
+        {
+            _applying = false;
+        }
+        LoadGame();
+        Render();
+    }
+
+    void Play(GameInfo game)
+    {
+        if (Manager.PlayAddress(game) is not { } address) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(address) { UseShellExecute = true });
+            Say($"Asked Steam to start {game.Game.Name}.");
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Say("Couldn't reach Steam: " + e.Message);
+        }
+    }
+
+    void OpenFolder(string path)
+    {
+        try
+        {
+            Directory.CreateDirectory(path);
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            Say(e.Message);
+        }
+    }
+
+    async Task ChooseGameFolder(GameInfo game)
+    {
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = $"The folder {game.Game.Name} is installed in ({string.Join(" or ", game.Game.Probe)} is in it)" });
+        if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } dir) return;
+        Change(() => _manager.SetChosenDir(game.Game, dir), game);
+    }
+
+    async Task ChoosePrefix(GameInfo game)
+    {
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = $"The Wine or Proton prefix {game.Game.Name} runs in (the folder with drive_c in it)" });
+        if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } dir) return;
+        Change(() => _manager.SetChosenPrefix(game.Game, dir), game);
+    }
+
+    void Change(Action change, GameInfo game)
+    {
+        try
+        {
+            change();
+            _notice = null;
+        }
+        catch (GdimmException e)
+        {
+            _notice = (e.Message, true);
+            _gameKey = game.Game.Key;
+            _page = "mods";
+        }
+        LoadGame();
+        Render();
+    }
+
+    /// <summary>Where a game is, as buttons: for the page of a game that wasn't found, and the advanced details.</summary>
+    IEnumerable<Control> WhereButtons(GameInfo game)
+    {
+        yield return Ui.Btn(game.Context is null ? "Choose its folder…" : "Change game folder…", "folder", click: async () => await ChooseGameFolder(game));
         if (_manager.ChosenDir(game.Game.Key) is not null && game.Game.SteamAppId is not null)
-            items.Add(Item("Find it through Steam again", () =>
-            {
-                Try(() => _manager.SetChosenDir(game.Game, null));
-                return Task.CompletedTask;
-            }));
-        if (!OperatingSystem.IsWindows() && game.Context is not { Platform: "linux" })
-        {
-            items.Add(Item(game.Context?.PrefixDir is null ? "Choose its Wine/Proton prefix…" : "Change its Wine/Proton prefix…", async () =>
-            {
-                var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = $"The Wine or Proton prefix {game.Game.Name} runs in (the folder with drive_c in it)" });
-                if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } dir) return;
-                Try(() => _manager.SetChosenPrefix(game.Game, dir));
-            }));
-        }
-        if (game.Context is { } ctx)
-        {
-            items.Add(Item("Open the game's folder", () =>
-            {
-                try
-                {
-                    Process.Start(new ProcessStartInfo(ctx.GameDir) { UseShellExecute = true });
-                }
-                catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
-                {
-                    Notice(e.Message, bad: true);
-                    ShowPlan();
-                }
-                return Task.CompletedTask;
-            }));
-            if (ctx.PrefixDir is not null) items.Add(new MenuItem { Header = "Prefix: " + ctx.PrefixDir, IsEnabled = false });
-        }
-        new MenuFlyout { ItemsSource = items }.ShowAt(GameMenuButton);
+            yield return Ui.Btn("Find it through Steam again", click: () => Change(() => _manager.SetChosenDir(game.Game, null), game));
+        if (!OperatingSystem.IsWindows() && game.Context is { Platform: "proton" })
+            yield return Ui.Btn(game.Context.PrefixDir is null ? "Choose its Wine prefix…" : "Change Wine prefix…", click: async () => await ChoosePrefix(game));
+    }
 
-        void Try(Action change)
+    // ---- updates
+
+    void ScanDownloads()
+    {
+        if (!Directory.Exists(_manager.DownloadsDir)) return;
+        foreach (var file in Directory.EnumerateFiles(_manager.DownloadsDir))
         {
-            try
-            {
-                change();
-                _notice = null;
-            }
-            catch (GdimmException e)
-            {
-                Notice(e.Message, bad: true);
-            }
-            Reload(game.Game.Key);
+            if (!file.EndsWith(ManagerInfo.PackageExtension, StringComparison.OrdinalIgnoreCase) && !file.EndsWith(ManagerInfo.PluginExtension, StringComparison.OrdinalIgnoreCase)) continue;
+            if (_downloads.All(d => d.File != file)) _downloads.Add(new DownloadItem { File = file, State = "ready", Total = new FileInfo(file).Length });
         }
     }
 
-    // ---- the fingerprint
-
-    async Task CopyReport()
+    internal async Task CheckUpdates(bool quiet = false)
     {
-        if (_game?.Context is null || Clipboard is null) return;
-        await Clipboard.SetTextAsync(_manager.Report(_game));
-        Notice("Copied. Paste it into your chat; friends press Compare… and paste it there.");
-        ShowPlan();
+        if (!quiet) Say("Looking for newer versions…");
+        var (found, problems) = await Updates.Check(_manager.Library(), _manager.Plugins());
+        _downloads.RemoveAll(d => d.State is "available" or "failed");
+        foreach (var item in found)
+        {
+            if (_downloads.Any(d => d.Item is { } a && a.Kind == item.Kind && a.Id == item.Id && a.Version.Equals(item.Version))) continue;
+            if (_downloads.Any(d => d.File is not null && Path.GetFileName(d.File) == item.FileName)) continue;      // already here, waiting to be installed
+            _downloads.Add(new DownloadItem { Item = item, Total = item.Size });
+        }
+        if (!quiet || found.Count > 0)
+            Say(found.Count == 0 ? (problems.Count > 0 ? problems[0] : "Nothing newer than what you have.") : $"{found.Count} newer version{(found.Count == 1 ? "" : "s")} found. See Downloads.");
+        if (!quiet && problems.Count > 0 && _page == "downloads") _notice = (string.Join("\n", problems), true);
+        Render();
     }
 
-    void ShowCompare()
+    internal async Task Download(DownloadItem download)
     {
-        if (_game?.Context is not { } ctx) return;
-        var mine = _manager.State(ctx).Applied;
-        var input = new TextBox { AcceptsReturn = true, Height = 150, Watermark = "Paste here what your friend got from “Copy”", TextWrapping = TextWrapping.NoWrap };
-        var result = new StackPanel { Spacing = 4 };
-        var window = new Window
+        if (download.Item is not { } item || download.State == "running") return;
+        download.State = "running";
+        download.Error = null;
+        download.Cancel = new CancellationTokenSource();
+        Render();
+        var last = DateTime.MinValue;
+        try
         {
-            Title = "Compare with a friend", Width = 640, Height = 460, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Content = new StackPanel
+            download.File = await Task.Run(() => Updates.Download(item, _manager.DownloadsDir, (done, total) =>
             {
-                Margin = new Thickness(20), Spacing = 12,
-                Children =
+                download.Done = done;
+                download.Total = total;
+                if ((DateTime.UtcNow - last).TotalMilliseconds < 150 && done < total) return;
+                last = DateTime.UtcNow;
+                Dispatcher.UIThread.Post(() =>
                 {
-                    Ui.Text($"Your fingerprint for {_game.Game.Name}:  {Fingerprint.Of(mine)}"),
-                    input,
-                    new ScrollViewer { Content = result, MaxHeight = 200 },
-                },
-            },
-        };
-        input.TextChanged += (_, _) =>
+                    if (_page == "downloads") Render();
+                });
+            }, download.Cancel.Token));
+            download.State = "ready";
+            Say($"{download.Name} is here. Install it from Downloads.");
+        }
+        catch (OperationCanceledException)
         {
-            result.Children.Clear();
-            if (string.IsNullOrWhiteSpace(input.Text)) return;
-            var theirs = Fingerprint.ParseReport(input.Text);
-            if (theirs is null)
-            {
-                result.Children.Add(Ui.Text("That isn't what “Copy” gives. Ask your friend to press Copy in their manager and paste all of it.", "problem"));
-                return;
-            }
-            var differences = Fingerprint.Compare(mine, theirs);
-            if (differences.Count == 0)
-            {
-                var same = Ui.Text($"The same ({theirs.Fingerprint}). You have the same mods.", "good");
-                same.FontWeight = FontWeight.SemiBold;
-                result.Children.Add(same);
-                return;
-            }
-            result.Children.Add(new TextBlock { Text = $"Different: theirs is {theirs.Fingerprint}.", FontWeight = FontWeight.SemiBold });
-            foreach (var difference in differences) result.Children.Add(Ui.Text("•  " + difference));
-        };
-        window.ShowDialog(this);
+            download.State = "available";
+            download.Done = 0;
+        }
+        catch (GdimmException e)
+        {
+            download.State = "failed";
+            download.Error = e.Message;
+        }
+        Render();
+    }
+
+    internal async Task Install(DownloadItem download)
+    {
+        if (download.File is null) return;
+        var file = download.File;
+        _downloads.Remove(download);
+        await AddFiles([file]);
+        if (_notice is { Bad: true })
+        {
+            _downloads.Add(download);      // it wasn't added: keep the file, the reason is on the page
+        }
+        else
+        {
+            try { File.Delete(file); }
+            catch (IOException) { }
+        }
+        Render();
     }
 }

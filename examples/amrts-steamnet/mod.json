@@ -9,15 +9,15 @@
   "multiplayer": "everyone",
   "after_install": "amrts_steamnet.log in the game folder should say \"ready: you are <your name>\".",
   "settings": [
-    { "id": "mode", "label": "How the game is shown", "type": "choice", "default": "fullscreen", "choices": [
+    { "id": "mode", "label": "How the game is shown", "type": "choice", "default": "fullscreen", "section": "Display", "choices": [
         { "value": "fullscreen", "label": "Fullscreen (the original look)" },
         { "value": "windowed", "label": "A window you can move" },
         { "value": "borderless", "label": "Borderless (fills the screen, alt-tab friendly)" } ] },
-    { "id": "resolution", "label": "Resolution", "type": "text", "default": "1920x1080",
+    { "id": "resolution", "label": "Resolution", "type": "text", "default": "1920x1080", "section": "Display",
       "note": "For example 1920x1080 or 1280x800; \"desktop\" for your desktop's size." },
-    { "id": "invite_key", "label": "Key that opens Steam's invite window", "type": "key", "default": "F8",
+    { "id": "invite_key", "label": "Key that opens Steam's invite window", "type": "key", "default": "F8", "section": "Steam",
       "note": "While you host. Needs the Steam overlay, which shows in windowed and borderless mode." },
-    { "id": "solo_with_ai", "label": "The host can start alone against AI players", "type": "boolean", "default": true }
+    { "id": "solo_with_ai", "label": "The host can start alone against AI players", "type": "boolean", "default": true, "section": "Game" }
   ],
   "install": [
     { "op": "copy", "from": "files/version.dll", "to": "{game}/version.dll" },

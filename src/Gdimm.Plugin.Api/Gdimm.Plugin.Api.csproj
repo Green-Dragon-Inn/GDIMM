@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- What a plugin is written against. It has no other dependency, so a plugin needs nothing but this and .NET itself. -->
+  <PropertyGroup>
+    <RootNamespace>Gdimm.Plugins</RootNamespace>
+    <AssemblyName>Gdimm.Plugin.Api</AssemblyName>
+    <!-- never changes: a plugin built against an older manager still finds this library in a newer one -->
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+  </PropertyGroup>
+</Project>

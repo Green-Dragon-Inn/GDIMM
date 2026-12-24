@@ -1,5 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
+using Avalonia.Controls.Shapes;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
@@ -8,42 +10,144 @@ using Gdimm.Core;
 
 namespace Gdimm.App;
 
-/// <summary>Small building blocks the window and the modules share, so everything looks like one program.</summary>
+/// <summary>
+/// The building blocks every page is made of. They only set classes; what a class looks like is in App.axaml,
+/// so a page built here follows the light and dark themes by itself.
+/// </summary>
 public static class Ui
 {
-    public static TextBlock Text(string text, string? classes = null, double top = 0)
+    static string Circle(double cx, double cy, double r) => FormattableString.Invariant($"M{cx - r} {cy}a{r} {r} 0 1 0 {2 * r} 0a{r} {r} 0 1 0 {-2 * r} 0");
+
+    /// <summary>Line icons on a 16×16 grid, drawn in the colour of the text around them.</summary>
+    static readonly Dictionary<string, string> Icons = new()
     {
-        var block = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, top, 0, 0) };
+        ["grid"] = "M2.5 2.5H7V7H2.5zM9 2.5h4.5V7H9zM2.5 9H7v4.5H2.5zM9 9h4.5v4.5H9z",
+        ["box"] = "M8 1.8l5.5 3v6.4l-5.5 3-5.5-3V4.8zM2.5 4.8L8 7.8l5.5-3M8 7.8v6.4",
+        ["down"] = "M8 2v8.5M4.5 7.5L8 11l3.5-3.5M3 13.5h10",
+        ["gear"] = Circle(8, 8, 2) + Circle(8, 8, 4.4) + "M8 1.5v2.1M8 12.4v2.1M1.5 8h2.1M12.4 8h2.1M3.4 3.4l1.5 1.5M11.1 11.1l1.5 1.5M3.4 12.6l1.5-1.5M11.1 4.9l1.5-1.5",
+        ["search"] = Circle(7, 7, 4.2) + "M10.2 10.2L14 14",
+        ["add"] = "M8 3v10M3 8h10",
+        ["play"] = "M5 3.2l7.5 4.8L5 12.8z",
+        ["refresh"] = "M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5",
+        ["folder"] = "M2 4h4l1.5 1.5H14V12.5H2z",
+        ["warn"] = "M8 2.2l6.3 11H1.7zM8 6.5v3.2M8 11.6v.1",
+        ["check"] = "M3 8.5l3.2 3.2L13 4.8",
+        ["info"] = Circle(8, 8, 6) + "M8 7.2v4M8 4.9v.1",
+        ["x"] = "M4 4l8 8M12 4l-8 8",
+        ["back"] = "M10 3L5 8l5 5",
+        ["doc"] = "M4 1.8h5.5L12 4.3v9.9H4zM9.5 1.8v2.5H12M6 7.5h4M6 10h4",
+        ["hash"] = "M6 2.5L4.5 13.5M11.5 2.5L10 13.5M2.5 6h11M2 10h11",
+        ["trash"] = "M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5",
+        ["plug"] = "M6 2v3.5M10 2v3.5M4 5.5h8v2.5a4 4 0 0 1-8 0zM8 12v2.5",
+        ["off"] = "M8 2v5.5M4.6 4.4a5 5 0 1 0 6.8 0",
+    };
+
+    public static Control Icon(string name, double size = 16, string? colourClass = null)
+    {
+        var path = new Avalonia.Controls.Shapes.Path
+        {
+            Data = Geometry.Parse(Icons[name]), Width = 16, Height = 16, Stretch = Stretch.None,
+            StrokeThickness = 1.2, StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        if (colourClass is not null) path.Classes.Add(colourClass);
+        else path.Bind(Shape.StrokeProperty, path.GetObservable(TextElement.ForegroundProperty));
+        if (size == 16) return path;
+        return new Viewbox { Width = size, Height = size, Child = path, VerticalAlignment = VerticalAlignment.Center };
+    }
+
+    public static TextBlock Text(string text, string? classes = null, bool wrap = true)
+    {
+        var block = new TextBlock { Text = text, TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap };
+        if (!wrap) block.TextTrimming = TextTrimming.CharacterEllipsis;
         foreach (var c in (classes ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries)) block.Classes.Add(c);
         return block;
     }
 
-    public static Border Card(Control content, Thickness? padding = null)
+    /// <summary>Text with parts in bold: every second piece, starting with the first when <paramref name="startBold"/>.</summary>
+    public static TextBlock Rich(bool startBold, params string[] parts)
     {
-        var card = new Border { Child = content, Padding = padding ?? new Thickness(18, 14) };
-        card.Classes.Add("card");
-        return card;
-    }
-
-    /// <summary>A card with a heading, for a page that is a column of sections.</summary>
-    public static Border Section(string heading, params Control[] content)
-    {
-        var panel = new StackPanel { Spacing = 8 };
-        panel.Children.Add(Text(heading.ToUpperInvariant(), "heading"));
-        foreach (var c in content) panel.Children.Add(c);
-        return Card(panel);
-    }
-
-    /// <summary>A row of rounded choices, one of which is selected.</summary>
-    public static ListBox Pills(IReadOnlyList<string> labels, int selected, Action<int> chosen)
-    {
-        var list = new ListBox { ItemsSource = labels, SelectedIndex = selected, HorizontalAlignment = HorizontalAlignment.Left };
-        list.Classes.Add("pills");
-        list.SelectionChanged += (_, _) =>
+        var block = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var bold = startBold;
+        foreach (var part in parts)
         {
-            if (list.SelectedIndex >= 0) chosen(list.SelectedIndex);
-        };
-        return list;
+            block.Inlines!.Add(new Run(part) { FontWeight = bold ? FontWeight.SemiBold : FontWeight.Normal });
+            bold = !bold;
+        }
+        return block;
+    }
+
+    public static T With<T>(this T control, Action<T> set) where T : Control
+    {
+        set(control);
+        return control;
+    }
+
+    public static T Margin<T>(this T control, double left, double top, double right, double bottom) where T : Control
+    {
+        control.Margin = new Thickness(left, top, right, bottom);
+        return control;
+    }
+
+    public static Button Btn(string? text, string? icon = null, string? classes = null, Action? click = null, string? tip = null)
+    {
+        var button = new Button();
+        if (icon is not null && text is not null) button.Content = Row(8, Icon(icon), new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
+        else if (icon is not null) button.Content = Icon(icon);
+        else button.Content = text;
+        foreach (var c in (classes ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries)) button.Classes.Add(c);
+        if (icon is not null && text is null) button.Classes.Add("icon");
+        if (click is not null) button.Click += (_, _) => click();
+        if (tip is not null) ToolTip.SetTip(button, tip);
+        return button;
+    }
+
+    public static Border Pill(string text, string? tone = null, string? icon = null, string? tip = null)
+    {
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        if (icon is not null) content.Children.Add(Icon(icon, 12));
+        content.Children.Add(new TextBlock { Text = text, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+        var pill = new Border { Child = content };
+        pill.Classes.Add("pill");
+        if (tone is not null) pill.Classes.Add(tone);
+        if (tip is not null) ToolTip.SetTip(pill, tip);
+        return pill;
+    }
+
+    /// <summary>A bar across the page: an icon, a text, and what can be done about it.</summary>
+    public static Border Info(string? tone, string icon, Control text, params Control[] actions)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        var mark = Icon(icon, 16, tone is null ? null : tone + "c").Margin(0, 2, 12, 0);
+        mark.VerticalAlignment = VerticalAlignment.Top;
+        grid.Children.Add(mark);
+        text.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(text);
+        var buttons = Row(8, actions).Margin(12, 0, 0, 0);
+        Grid.SetColumn(buttons, 2);
+        grid.Children.Add(buttons);
+        var bar = new Border { Child = grid };
+        bar.Classes.Add("info");
+        if (tone is not null) bar.Classes.Add(tone);
+        return bar;
+    }
+
+    public static Border Note(string? tone, params Control[] content)
+    {
+        var note = new Border { Child = Column(6, content) };
+        note.Classes.Add("note");
+        if (tone is not null) note.Classes.Add(tone);
+        return note;
+    }
+
+    public static Border Card(Control child, bool round = false, Thickness? padding = null)
+    {
+        var card = new Border { Child = child };
+        if (padding is { } p) card.Padding = p;
+        card.Classes.Add("card");
+        if (round) card.Classes.Add("r8");
+        return card;
     }
 
     public static StackPanel Row(double spacing, params Control[] controls)
@@ -51,6 +155,161 @@ public static class Ui
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = spacing };
         foreach (var c in controls) row.Children.Add(c);
         return row;
+    }
+
+    public static StackPanel Column(double spacing, params Control[] controls)
+    {
+        var column = new StackPanel { Spacing = spacing };
+        foreach (var c in controls) column.Children.Add(c);
+        return column;
+    }
+
+    /// <summary>A line of controls: some at the left (they wrap), some at the right.</summary>
+    public static Control Bar(IEnumerable<Control> left, IEnumerable<Control>? right = null, double top = 16, double bottom = 12)
+    {
+        var dock = new DockPanel { Margin = new Thickness(0, top, 0, bottom) };
+        if (right is not null)
+        {
+            var end = Row(8, [.. right]);
+            end.VerticalAlignment = VerticalAlignment.Top;
+            DockPanel.SetDock(end, Dock.Right);
+            dock.Children.Add(end);
+        }
+        var start = new WrapPanel { Orientation = Orientation.Horizontal };
+        foreach (var c in left)
+        {
+            c.Margin = new Thickness(0, 0, 8, 4);
+            c.VerticalAlignment = VerticalAlignment.Center;
+            start.Children.Add(c);
+        }
+        dock.Children.Add(start);
+        return dock;
+    }
+
+    public static ToggleSwitch Switch(bool on, Action<bool> changed, string? tip = null)
+    {
+        var toggle = new ToggleSwitch { IsChecked = on, VerticalAlignment = VerticalAlignment.Center };
+        toggle.IsCheckedChanged += (_, _) => changed(toggle.IsChecked == true);
+        if (tip is not null) ToolTip.SetTip(toggle, tip);
+        return toggle;
+    }
+
+    public static Control LabeledSwitch(string label, bool on, Action<bool> changed) =>
+        Row(10, new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center }, Switch(on, changed));
+
+    /// <summary>Two or three choices side by side, one of them pressed.</summary>
+    public static Control Seg(IReadOnlyList<string> labels, int selected, Action<int> chosen)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        for (var i = 0; i < labels.Count; i++)
+        {
+            var index = i;
+            var button = Btn(labels[i], classes: i == selected ? "segb on" : "segb", click: () => chosen(index));
+            row.Children.Add(button);
+        }
+        var box = new Border { Child = row, VerticalAlignment = VerticalAlignment.Center };
+        box.Classes.Add("seg");
+        return box;
+    }
+
+    /// <summary>Names and values in two columns.</summary>
+    public static Grid Kv(bool mono, params (string Key, string Value)[] rows)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        foreach (var (key, value) in rows)
+        {
+            var row = grid.RowDefinitions.Count;
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            var k = Text(key, mono ? "t2 mono" : "t2").Margin(0, 2, 16, 2);
+            var v = new SelectableTextBlock { Text = value, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 2) };
+            if (mono) v.Classes.Add("mono");
+            Grid.SetRow(k, row);
+            Grid.SetRow(v, row);
+            Grid.SetColumn(v, 1);
+            grid.Children.Add(k);
+            grid.Children.Add(v);
+        }
+        return grid;
+    }
+
+    public static TextBox Search(string placeholder, string value, Action<string> changed, double width = 220)
+    {
+        var box = new TextBox { Watermark = placeholder, Text = value, Width = width, InnerRightContent = Icon("search").Margin(0, 0, 10, 0) };
+        box.TextChanged += (_, _) => changed(box.Text ?? "");
+        return box;
+    }
+
+    public static ComboBox Combo(IReadOnlyList<string> options, int selected, Action<int> chosen, double minWidth = 0)
+    {
+        var combo = new ComboBox { ItemsSource = options, SelectedIndex = selected, MinWidth = minWidth, VerticalAlignment = VerticalAlignment.Center };
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedIndex >= 0 && combo.SelectedIndex != selected) chosen(combo.SelectedIndex);
+        };
+        return combo;
+    }
+
+    /// <summary>A settings line: what it is and a caption at the left, its control at the right.</summary>
+    public static Border SetRow(string title, string? caption, Control control, string? monoLine = null)
+    {
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(Text(title));
+        if (!string.IsNullOrEmpty(caption)) text.Children.Add(Text(caption, "cap"));
+        if (!string.IsNullOrEmpty(monoLine)) text.Children.Add(Text(monoLine, "cap mono"));
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        grid.Children.Add(text);
+        control.VerticalAlignment = VerticalAlignment.Center;
+        control.Margin = new Thickness(16, 0, 0, 0);
+        Grid.SetColumn(control, 1);
+        grid.Children.Add(control);
+        var row = Card(grid);
+        row.Classes.Add("setrow");
+        return row;
+    }
+
+    /// <summary>A heading that opens and closes what is under it.</summary>
+    public static Control Details(string title, Control content, bool open)
+    {
+        var arrow = new TextBlock { Text = open ? "▾" : "▸", Width = 14 };
+        var head = new Button { Content = Row(4, arrow, Text(title, "b")), Padding = new Thickness(4, 0), Margin = new Thickness(-4, 0, 0, 0) };
+        head.Classes.Add("ghost");
+        content.IsVisible = open;
+        content.Margin = new Thickness(0, 6, 0, 0);
+        head.Click += (_, _) =>
+        {
+            content.IsVisible = !content.IsVisible;
+            arrow.Text = content.IsVisible ? "▾" : "▸";
+        };
+        return Column(0, head, content);
+    }
+
+    public static string Size(long bytes) =>
+        bytes >= 1L << 30 ? $"{bytes / (double)(1L << 30):0.00} GB" : bytes >= 1 << 20 ? $"{bytes / (double)(1 << 20):0.#} MB" : $"{Math.Max(1, bytes / 1024)} KB";
+
+    /// <summary>"Overlord II" → OII, "The Battle for Middle-earth II" → BME: the letters on a game's tile.</summary>
+    public static string Initials(string name)
+    {
+        var skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "the", "of", "for", "and", "a", "an" };
+        var letters = "";
+        foreach (var word in name.Split([' ', ':'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (skip.Contains(word)) continue;
+            // a number stays whole (II, 2, 2077 → the first two characters)
+            letters += word.All(c => c is 'I' or 'V' or 'X') || char.IsDigit(word[0]) ? word[..Math.Min(2, word.Length)] : char.ToUpperInvariant(word[0]).ToString();
+        }
+        return letters.Length > 4 ? letters[..4] : letters.Length == 0 ? "?" : letters;
+    }
+
+    /// <summary>A colour of the game's own, from its name: the same on every PC.</summary>
+    public static IBrush Cover(string name, bool flat = false)
+    {
+        var hue = (double)(Hashing.Sha256Text(name)[..4].Aggregate(0, (n, c) => n * 16 + Convert.ToInt32(c.ToString(), 16)) % 360);
+        if (flat) return new SolidColorBrush(HslColor.ToRgb(hue, 0.42, 0.42));
+        return new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
+            GradientStops = { new GradientStop(HslColor.ToRgb(hue, 0.40, 0.42), 0), new GradientStop(HslColor.ToRgb(hue, 0.45, 0.17), 1) },
+        };
     }
 }
 
@@ -70,14 +329,14 @@ public sealed class KeyPicker : Button
     {
         _code = code;
         _chosen = chosen;
-        MinWidth = 150;
-        HorizontalContentAlignment = HorizontalAlignment.Center;
+        Classes.Add("key");
+        ToolTip.SetTip(this, "Click, then press the new key");
         Show();
         Click += (_, _) =>
         {
-            _listening = true;
-            Content = "Press a key…  (Esc cancels)";
-            Focus();
+            _listening = !_listening;
+            Show();
+            if (_listening) Focus();
         };
         LostFocus += (_, _) =>
         {
@@ -88,7 +347,11 @@ public sealed class KeyPicker : Button
         AddHandler(KeyDownEvent, OnKey, RoutingStrategies.Tunnel);
     }
 
-    void Show() => Content = KeyNames.Name(_code);
+    void Show()
+    {
+        Content = _listening ? "Press a key (Esc cancels)" : KeyNames.Name(_code);
+        Classes.Set("listening", _listening);
+    }
 
     void OnKey(object? sender, KeyEventArgs e)
     {
@@ -99,7 +362,9 @@ public sealed class KeyPicker : Button
         if (e.Key != Key.Escape && WindowsCode(e.Key) is { } code && code != _code)
         {
             _code = code;
+            Show();
             _chosen(code);
+            return;
         }
         Show();
     }
@@ -120,27 +385,4 @@ public sealed class KeyPicker : Button
         Key.OemTilde => 192, Key.OemOpenBrackets => 219, Key.OemPipe => 220, Key.OemCloseBrackets => 221, Key.OemQuotes => 222,
         _ => null,
     };
-}
-
-/// <summary>
-/// A page of the manager for one game, for what a mod package can't do: a package is a list of file changes, and some
-/// tools need to read the game's saves, talk to the player, or start the game in a special way.
-/// </summary>
-public interface IGameModule
-{
-    GameRef Game { get; }
-    /// <summary>The name of its tab next to "Mods".</summary>
-    string Title { get; }
-    /// <summary>say(text, isProblem) shows a line at the bottom of the window.</summary>
-    Control CreatePage(GameContext game, Window owner, Action<string, bool> say);
-}
-
-public static class Modules
-{
-    public static readonly IReadOnlyList<IGameModule> All =
-    [
-#if ATS_MODULE
-        new AtsConvoyModule(),
-#endif
-    ];
 }

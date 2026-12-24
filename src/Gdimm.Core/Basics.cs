@@ -10,9 +10,12 @@ public sealed class GdimmException(string message) : Exception(message);
 
 public static class ManagerInfo
 {
-    public const string Version = "0.1.0";
+    public const string Version = "0.2.0";
     public const string Format = "gdimm-1";
     public const string PackageExtension = ".gdimod";
+    public const string PluginExtension = ".gdiplugin";
+    public const string PluginFormat = "gdimm-plugin-1";
+    public const string FeedFormat = "gdimm-feed-1";
 }
 
 public static class Hex

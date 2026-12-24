@@ -10,8 +10,15 @@
   "multiplayer": "local",
   "settings": [
     // the mod's ini wants a Windows key code (119); the player picks the key and never sees the number
-    { "id": "key", "label": "Key that opens the menu", "type": "key", "default": "F8" },
-    { "id": "log", "label": "Write cheatmenu.log", "type": "boolean", "default": false }
+    { "id": "key", "label": "Open or close the menu", "type": "key", "default": "F8", "section": "Hotkeys" },
+    { "id": "log", "label": "Write a log file", "type": "boolean", "default": false, "section": "Debug",
+      "note": "cheatmenu.log in the game folder. Useful when reporting a problem." }
+  ],
+
+  // texts that come with the mod; the player reads them in the manager
+  "docs": [
+    { "title": "README", "file": "docs/README.md" },
+    { "title": "Cheat menu reference", "file": "docs/cheats.md" }
   ],
   "install": [
     { "op": "copy", "from": "files/cheatmenu.asi", "to": "{game}/cheatmenu.asi" },

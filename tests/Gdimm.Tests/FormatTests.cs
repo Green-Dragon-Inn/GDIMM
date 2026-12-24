@@ -252,3 +252,122 @@ public class FormatTests
         Assert.Contains("doesn't look like", whyNot);
     }
 }
+
+public class PluginAndUpdateTests
+{
+    const string CopyAll = """[ { "op": "copy", "from": "files", "to": "{game}" } ]""";
+
+    static string PluginFolder(Sandbox sb, string version, string dll = "pretend library")
+    {
+        var dir = Path.Combine(sb.Root, "plugin-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "plugin.json"), $$"""
+            { "format": "gdimm-plugin-1", "id": "test.tools", "name": "Test Tools", "version": "{{version}}", "authors": ["me"],
+              "game": {{Sandbox.GameJson}}, "assembly": "TestTools.dll", "type": "TestTools.Plugin" }
+            """);
+        File.WriteAllText(Path.Combine(dir, "TestTools.dll"), dll);
+        return dir;
+    }
+
+    [Fact]
+    public void A_plugin_is_packed_added_listed_with_its_game_updated_and_removed()
+    {
+        using var sb = new Sandbox();
+        var file = Path.Combine(sb.Root, "tools.gdiplugin");
+        var packed = PluginInfo.Pack(PluginFolder(sb, "1.0.0"), file);
+        Assert.Equal("test.tools", packed.Id);
+        Assert.Equal(File.ReadAllBytes(file), File.ReadAllBytes(PluginInfo.Pack(PluginFolder(sb, "1.0.0"), Path.Combine(sb.Root, "again.gdiplugin")).Location));
+
+        var added = sb.Manager.Add(file).Single();
+        Assert.NotNull(added.Plugin);
+        Assert.Null(added.ModId);
+        var installed = sb.Manager.Plugins().Single();
+        Assert.True(File.Exists(installed.AssemblyPath));
+        Assert.Equal("pretend library", File.ReadAllText(installed.AssemblyPath));
+        // a game that has only a plugin is listed, and is found once its folder is named
+        var game = sb.Manager.Games().Single();
+        Assert.Equal(0, game.ModCount);
+        Assert.Null(game.Context);
+        sb.Manager.SetChosenDir(game.Game, sb.GameDir);
+        Assert.NotNull(sb.Manager.Games().Single().Context);
+
+        var newer = Path.Combine(sb.Root, "newer.gdiplugin");
+        PluginInfo.Pack(PluginFolder(sb, "1.1.0", "newer library"), newer);
+        Assert.Contains("1.0.0 → 1.1.0", sb.Manager.Add(newer).Single().Message);
+        Assert.Equal("newer library", File.ReadAllText(sb.Manager.Plugins().Single().AssemblyPath));
+        Assert.Contains("older", Assert.Throws<GdimmException>(() => sb.Manager.Add(file)).Message);
+
+        sb.Manager.RemovePlugin("test.tools");
+        Assert.Empty(sb.Manager.Plugins());
+        Assert.Empty(sb.Manager.Games());
+    }
+
+    [Fact]
+    public void A_plugin_file_cant_put_its_files_outside_its_folder()
+    {
+        using var sb = new Sandbox();
+        var file = Path.Combine(sb.Root, "evil.gdiplugin");
+        PluginInfo.Pack(PluginFolder(sb, "1.0.0"), file);
+        using (var zip = ZipFile.Open(file, ZipArchiveMode.Update))
+        {
+            using var s = zip.CreateEntry("../../outside.dll").Open();
+            s.Write("x"u8);
+        }
+        Assert.Throws<GdimmException>(() => sb.Manager.Add(file));
+        Assert.False(File.Exists(Path.Combine(sb.Root, "outside.dll")));
+        Assert.Empty(sb.Manager.Plugins());
+    }
+
+    [Fact]
+    public void Documents_come_with_a_mod_and_dont_make_it_another_build()
+    {
+        using var sb = new Sandbox();
+        const string extra = """ "docs": [ { "title": "Read me", "file": "docs/README.md" }, "docs/CHANGES.md" ] """;
+        var files = Sandbox.Files(("files/a.dll", "a"), ("docs/README.md", "# Hello\n\nText."), ("docs/CHANGES.md", "# Changes"));
+        var package = sb.AddMod("a.mod", "1.0.0", CopyAll, files, extra);
+        Assert.Equal(["Read me", "CHANGES"], package.Manifest.Docs.Select(d => d.Title));
+        Assert.StartsWith("# Hello", package.ReadText("docs/README.md"));
+        Assert.Equal(1, package.InstalledFiles);
+        sb.Apply("a.mod");
+        Assert.False(Directory.Exists(sb.PathOf("docs")), "documents are for reading in the manager; they don't go into the game");
+
+        var reworded = Package.Open(sb.ModFolder("a.mod", "1.0.0", CopyAll, Sandbox.Files(("files/a.dll", "a"), ("docs/README.md", "# Hello again"), ("docs/CHANGES.md", "# Changes")), extra));
+        Assert.Equal(package.ContentId, reworded.ContentId);
+        Assert.Contains("not in the package", Assert.Throws<GdimmException>(() => Package.Open(sb.ModFolder("a.mod", "1.0.0", CopyAll, Sandbox.Files(("files/a.dll", "a")), extra))).Message);
+    }
+
+    [Fact]
+    public async Task A_feed_announces_newer_versions_and_the_download_is_checked_against_it()
+    {
+        using var sb = new Sandbox();
+        var shared = Path.Combine(sb.Root, "shared folder");
+        Directory.CreateDirectory(shared);
+        var feed = Path.Combine(shared, "feed.json");
+        var extra = $"\"updates\": \"{new Uri(feed)}\"";
+        sb.AddMod("a.mod", "1.0.0", CopyAll, Sandbox.Files(("files/a.dll", "one")), extra);
+        sb.AddMod("quiet.mod", "1.0.0", CopyAll, Sandbox.Files(("files/q.dll", "q")));      // names no feed: never asked about
+
+        // the maker releases 1.1.0 and 1.2.0, and a test build that must not be announced
+        foreach (var (version, content) in new[] { ("1.1.0", "two"), ("1.2.0", "three"), ("1.3.0-dev.abcd1234", "four") })
+            Package.Pack(sb.ModFolder("a.mod", version, CopyAll, Sandbox.Files(("files/a.dll", content)), extra), Path.Combine(shared, $"A {version}.gdimod"));
+        Assert.Equal(1, Updates.WriteFeed(shared, null, null).Count);
+
+        var (found, problems) = await Updates.Check(sb.Manager.Library(), sb.Manager.Plugins());
+        Assert.Empty(problems);
+        var item = Assert.Single(found);
+        Assert.Equal(("a.mod", "1.2.0", "1.0.0"), (item.Id, item.Version.ToString(), item.Current.ToString()));
+
+        var file = await Updates.Download(item, sb.Manager.DownloadsDir);
+        Assert.Contains("1.0.0 → 1.2.0", sb.Manager.Add(file).Single().Message);
+        Assert.Empty((await Updates.Check(sb.Manager.Library(), sb.Manager.Plugins())).Found);
+
+        // a file that isn't the one the feed describes is refused and not kept
+        var damaged = item with { Sha256 = new string('0', 64) };
+        Assert.Contains("damaged", (await Assert.ThrowsAsync<GdimmException>(() => Updates.Download(damaged, sb.Manager.DownloadsDir))).Message);
+        Assert.Empty(Directory.GetFiles(sb.Manager.DownloadsDir, "*.part"));
+
+        // a feed that can't be reached is reported, and isn't the end of the check
+        File.Delete(feed);
+        Assert.Single((await Updates.Check(sb.Manager.Library(), sb.Manager.Plugins())).Problems);
+    }
+}

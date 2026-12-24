@@ -1,0 +1,126 @@
+# Plugins
+
+A mod is a list of file changes. A **plugin** is for the tools that aren't: reading a game's saves,
+trading codes between players, starting the game in a special way. It adds pages to one game in the
+manager, comes as one `.gdiplugin` file, and is added like a mod.
+
+A plugin is a program. The manager loads it and it can do whatever the player can do on that PC.
+That is the difference from mods, on purpose, and the manager says so once when a plugin is added.
+There is no sandbox and no signing: this is for tools we make for each other.
+
+`plugins/ats-convoy/` is a complete one (the ATS convoy launcher), and the example to copy from.
+
+## What a plugin is made of
+
+```
+myplugin/
+  plugin.json            what it is, and which class to load
+  MyPlugin.csproj        a .NET class library
+  Plugin.cs
+```
+
+```jsonc
+{
+  "format": "gdimm-plugin-1",
+  "id": "ats.convoy",                  // like a mod's id; can never change once friends have it
+  "name": "ATS Convoy",
+  "version": "0.1.0",                  // the same rules as for mods
+  "authors": ["NorthernCalamari"],
+  "description": "One or two sentences for the Settings page.",
+  "game": { "steam_appid": 270880, "name": "American Truck Simulator",
+            "probe": ["bin/linux_x64/amtrucks", "bin/win_x64/amtrucks.exe"] },
+  "assembly": "AtsConvoyPlugin.dll",   // the library to load
+  "type": "AtsConvoyPlugin.Plugin",    // the class in it that is the plugin
+  "min_manager": "0.2",
+  "updates": "https://…/feed.json"     // optional, as for mods
+}
+```
+
+The project needs one reference, to the plugin API, which the manager brings itself:
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="…/GDIMM/src/Gdimm.Plugin.Api/Gdimm.Plugin.Api.csproj" Private="false" ExcludeAssets="runtime" />
+  </ItemGroup>
+</Project>
+```
+
+A plugin may use anything in .NET. Other libraries it needs go into the package next to its own
+`.dll`. It doesn't reference the manager, or the window toolkit the manager is made with.
+
+## Writing one
+
+The plugin describes what is on its page; the manager draws it. So every plugin looks like the rest
+of the manager, in light and dark, and none of them has to know how the window is made.
+
+```csharp
+using Gdimm.Plugins;
+
+public sealed class Plugin : IPlugin
+{
+    public IReadOnlyList<IPluginPage> CreatePages(IPluginHost host) => [new CounterPage(host)];
+}
+
+sealed class CounterPage(IPluginHost host) : IPluginPage
+{
+    int _count;
+    string _name = "";
+
+    public string Title => "Counter";          // its name under the game, in the list on the left
+
+    public View Build() => new View().Add(
+        new Section("A counter", "The caption under the heading.").Add(
+            new Text($"Hello {_name}, you pressed {_count} times.", _count > 5 ? Tone.Warn : Tone.Normal),
+            new TextInput("name", _name, text => { _name = text; host.Refresh(); }) { Label = "Your name", Width = 200 },
+            new Row(
+                new Button("Press", () => { _count++; host.Refresh(); }) { Accent = true },
+                new Button("Where is the game?", () => host.Say(host.Game.GameDir)))));
+}
+```
+
+- **Keep the state in the plugin and describe it in `Build()`.** After a change, call
+  `host.Refresh()`: the manager calls `Build()` again and brings the page up to date where it stands.
+  The box the player is typing in stays the same box, with its cursor.
+- **Give every input an id that stays the same** between builds (`"name"` above).
+- **What it can show**: `Text` (with a tone: normal, caption, good, warn, problem), `TextInput` (one
+  line or several), `NumberInput`, `Toggle`, `Choice` (a drop-down, or a list with `AsList`),
+  `Button`, `Row` (things side by side), `Table`. Sections give the page its headings.
+- **What the manager does for it** (`IPluginHost`): the game's folder, system and Wine prefix
+  (`Game`); a folder for its own settings (`DataDir`); a line to the player (`Say`, with
+  `problem: true` for what went wrong); the clipboard; a folder picker; a yes/no question
+  (`Confirm`); a small window over the manager (`ShowDialog`, which is drawn and refreshed like a
+  page).
+- **Work that takes a while** goes into a button with an `async` handler: the button is greyed until
+  it is done, and what it throws is shown to the player. From a background task or a timer, use
+  `host.Post(…)` to get back to the window.
+- An exception in a handler or in `Build()` is shown on the page. It doesn't take the manager down.
+
+`src/Gdimm.Plugin.Api/Api.cs` is the whole API, about 200 lines, with a comment on everything.
+
+## Building and handing it out
+
+```
+dotnet build MyPlugin.csproj -c Release -o out
+mkdir dist && cp out/MyPlugin.dll plugin.json dist/
+gdimm pack dist                    # a test build:  "My Plugin 0.1.0-dev.1a2b3c4d.gdiplugin"
+gdimm pack dist --release          # the file for friends
+gdimm inspect "My Plugin 0.1.0.gdiplugin"
+```
+
+`plugins/ats-convoy/build.sh` does exactly this. The version rules are the same as for mods: a test
+build is labelled, and a released version number can't be used again for other contents.
+
+A friend adds the file like a mod (drops it on the window, or `gdimm add`). The plugin's game then
+has its pages under it in the list on the left. A new plugin works at once; a newer version of one
+that is already running is used from the next start of the manager. Plugins are listed, and removed,
+under Settings.
+
+## What a plugin should not be
+
+Anything a mod can do. A mod can be shown before it is applied, undone exactly, combined with other
+mods and counted in the fingerprint; a plugin's doings can't. If a tool needs to put files into the
+game, the clean split is a mod for the files and a plugin for the rest.

@@ -13,7 +13,8 @@ static class Program
 
         FOR PLAYERS
           gdimm games                      the games on this PC that have mods in the list
-          gdimm add FILE...                add mods (.gdimod files, or a zip of them)
+          gdimm add FILE...                add mods (.gdimod files, or a zip of them) and plugins (.gdiplugin)
+          gdimm updates [--install]        look for newer versions of your mods and plugins; with --install, get them
           gdimm list [GAME]                the mods and whether each is on
           gdimm on GAME ID...              switch mods on and apply
           gdimm off GAME ID...             switch mods off and apply
@@ -29,12 +30,15 @@ static class Program
 
         FOR MOD MAKERS
           gdimm init DIR                   start a mod: writes an example mod.json
-          gdimm pack DIR [-o OUT]          build the .gdimod (a test build: its version gets a -dev label)
+          gdimm pack DIR [-o OUT]          build the .gdimod, or the .gdiplugin for a folder with plugin.json
+                                           (a test build: its version gets a -dev label)
           gdimm pack DIR --release         build a release; refuses a version number that was already used
           gdimm pack DIR --bump patch|minor|major [--release]   raise the version in mod.json first
           gdimm inspect FILE|DIR           what a mod is and what it would do
           gdimm delta ORIGINAL MODIFIED -o FILE   the difference between two versions of a file, for a "delta" step
           gdimm sha256 FILE...             hashes for a patch step's "expect"
+          gdimm feed DIR [--base-url URL]  write feed.json for a folder of released files, for the mods' "updates" address
+          gdimm plugins                    the plugins that are added
           gdimm steam                      every Steam game found on this PC, with its number and build
 
         GAME is a part of the game's name, or its Steam number.
@@ -66,6 +70,15 @@ static class Program
                 case "pack": return Pack(args);
                 case "inspect": return Inspect(args);
                 case "delta": return MakeDelta(args);
+                case "feed":
+                {
+                    var baseUrl = Take(args, "--base-url");
+                    var output = Take(args, "-o");
+                    Need(args, 1, "feed DIR [-o FILE] [--base-url URL]");
+                    var (file, count) = Updates.WriteFeed(args[0], output, baseUrl);
+                    Console.WriteLine($"{file}: {count} package{(count == 1 ? "" : "s")}. Upload it next to the files; a mod's \"updates\" is this file's address.");
+                    return 0;
+                }
                 case "sha256":
                     foreach (var file in args) Console.WriteLine($"{Hashing.Sha256File(file)}  {file}");
                     return 0;
@@ -85,6 +98,11 @@ static class Program
                         foreach (var result in manager.Add(file, allowOlder: older)) Console.WriteLine(result.Message);
                     return 0;
                 case "list": return List(manager, args);
+                case "plugins":
+                    foreach (var plugin in manager.Plugins()) Console.WriteLine($"{plugin.Id,-28} {plugin.Version,-12} {plugin.Name}  (for {plugin.Game.Name})");
+                    if (manager.Plugins().Count == 0) Console.WriteLine("No plugins.");
+                    return 0;
+                case "updates": return CheckUpdates(manager, Flag(args, "--install"));
                 case "on" or "off" or "set" or "alloff" or "apply": return Switch(manager, command, args);
                 case "status": return Status(manager, args);
                 case "compare": return Compare(manager, args);
@@ -218,6 +236,24 @@ static class Program
         Console.WriteLine(applied.Count == 0 ? $"Done. {game.Game.Name} is the normal game again." : $"Done. Fingerprint: {Fingerprint.Of(applied)}");
         foreach (var mod in manager.Mods(manager.Game(game.Game.Key)).Where(m => m.Applied is not null && !before.Contains(m.Id) && m.Manifest.AfterInstall is not null))
             Console.WriteLine($"{mod.Manifest.Name}: {mod.Manifest.AfterInstall}");
+        return 0;
+    }
+
+    static int CheckUpdates(Manager manager, bool install)
+    {
+        var (found, problems) = Updates.Check(manager.Library(), manager.Plugins()).GetAwaiter().GetResult();
+        foreach (var problem in problems) Console.Error.WriteLine("note: " + problem);
+        if (found.Count == 0) Console.WriteLine("Nothing newer than what you have.");
+        foreach (var item in found)
+        {
+            Console.WriteLine($"{item.Name}: {item.Current} → {item.Version}   ({item.GameName})");
+            if (!install) continue;
+            var file = Updates.Download(item, manager.DownloadsDir).GetAwaiter().GetResult();
+            foreach (var result in manager.Add(file)) Console.WriteLine("  " + result.Message);
+            File.Delete(file);
+        }
+        if (found.Count > 0 && !install) Console.WriteLine("Get them with: gdimm updates --install");
+        else if (found.Any(f => f.Kind == "mod") && install) Console.WriteLine("Mods that are on: put the new version into the game with  gdimm apply GAME");
         return 0;
     }
 
@@ -358,6 +394,7 @@ static class Program
         var release = Flag(args, "--release");
         Need(args, 1, "pack DIR [-o OUT] [--release] [--bump patch|minor|major]");
         var dir = Path.GetFullPath(args[0]);
+        if (File.Exists(Path.Combine(dir, "plugin.json")) && !File.Exists(Path.Combine(dir, "mod.json"))) return PackPlugin(dir, args[0], output, bump, release);
         var manifestFile = Path.Combine(dir, "mod.json");
 
         if (bump is not null)
@@ -415,9 +452,65 @@ static class Program
         return 0;
     }
 
+    /// <summary>The same rules as for a mod: a test build is labelled, a released version number is never reused for other contents.</summary>
+    static int PackPlugin(string dir, string shown, string? output, string? bump, bool release)
+    {
+        var manifestFile = Path.Combine(dir, "plugin.json");
+        if (bump is not null)
+        {
+            var text = File.ReadAllText(manifestFile);
+            var old = PluginInfo.Open(dir).Version;
+            var next = old.Bump(bump);
+            var pattern = new Regex("(\"version\"\\s*:\\s*\")" + Regex.Escape(old.ToString()) + "\"");
+            if (!pattern.IsMatch(text)) throw new GdimmException($"Couldn't find \"version\": \"{old}\" in plugin.json to raise it.");
+            File.WriteAllText(manifestFile, pattern.Replace(text, "${1}" + next + "\"", 1));
+            Console.WriteLine($"Version: {old} → {next}");
+        }
+        var source = PluginInfo.Open(dir);
+        if (source.Version.Label is not null && release) throw new GdimmException($"{source.Version} has a label; a release is a plain version like 1.2.0.");
+        var ledger = File.Exists(LedgerFile(dir)) ? JsonNode.Parse(File.ReadAllText(LedgerFile(dir))) as JsonObject ?? [] : [];
+        var releasedAs = ledger[source.Version.ToString()] is JsonObject r ? r["content_id"]?.GetValue<string>() : null;
+        var isTheRelease = releasedAs == source.ContentId;
+        if (release && releasedAs is not null && !isTheRelease)
+            throw new GdimmException($"{source.Name} {source.Version} was already released with other contents (build {releasedAs}; this is {source.ContentId}).\n" +
+                                     "Two different plugins must not share a version number. Raise it: gdimm pack DIR --release --bump patch");
+        var (commit, dirty) = Git(dir);
+        var label = release || isTheRelease || source.Version.Label is not null ? null : "dev." + source.ContentId;
+        var packagedVersion = label is null ? source.Version.ToString() : source.Version + "-" + label;
+        var fileName = Regex.Replace(source.Name, @"[^A-Za-z0-9._ -]", "_").Trim() + " " + packagedVersion + ManagerInfo.PluginExtension;
+        var outFile = output is null ? Path.Combine(Directory.GetCurrentDirectory(), fileName)
+            : Directory.Exists(output) || output.EndsWith('/') || output.EndsWith('\\') ? Path.Combine(output, fileName) : output;
+        var packed = PluginInfo.Pack(dir, outFile, json =>
+        {
+            json["version"] = packagedVersion;
+            if (commit is not null) json["build"] = new JsonObject { ["commit"] = commit, ["dirty"] = dirty };
+            return true;
+        });
+        if (release && releasedAs is null)
+        {
+            ledger[source.Version.ToString()] = new JsonObject { ["content_id"] = source.ContentId, ["commit"] = commit, ["date"] = DateTime.Now.ToString("yyyy-MM-dd") };
+            File.WriteAllText(LedgerFile(dir), ledger.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
+        }
+        Console.WriteLine(outFile);
+        Console.WriteLine($"  plugin {packed.Name} {packed.Version}  build {packed.ContentId}  ({packed.Files.Count} files, {new FileInfo(outFile).Length / 1024.0:0.#} KB)");
+        if (label is not null) Console.WriteLine($"  A test build. For the file you hand to friends: gdimm pack \"{shown}\" --release");
+        return 0;
+    }
+
     static int Inspect(List<string> args)
     {
         Need(args, 1, "inspect FILE|DIR");
+        if (PluginInfo.IsPluginFile(args[0]))
+        {
+            var plugin = PluginInfo.Open(args[0]);
+            Console.WriteLine($"plugin {plugin.Name} {plugin.Version}   id {plugin.Id}   build {plugin.ContentId}");
+            Console.WriteLine($"for {plugin.Game.Name} ({plugin.Game.Key})");
+            if (plugin.Authors.Count > 0) Console.WriteLine("by " + string.Join(", ", plugin.Authors));
+            if (plugin.Description.Length > 0) Console.WriteLine("\n" + plugin.Description);
+            Console.WriteLine($"\nA plugin is a program: {plugin.AssemblyFile}, class {plugin.TypeName}. It can do whatever you can.");
+            foreach (var file in plugin.Files.Values) Console.WriteLine($"  {file.Path}  ({file.Size} bytes)");
+            return 0;
+        }
         var package = Package.Open(args[0]);
         var m = package.Manifest;
         if (!package.IsFolder) package.VerifyAll();

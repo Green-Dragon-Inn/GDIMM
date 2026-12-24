@@ -56,7 +56,8 @@ The comparison with `.deb` holds up well, and the differences are instructive.
 do before it does it, undo it exactly, combine it with other mods, and refuse a path that leaves the
 game folder. A package with a script could do none of that, and a `.gdimod` from a stranger would be
 as dangerous as an `.exe`. The cost is that a mod can only do what the manager has a step for. For
-the game-specific things, see [handlers](#game-specific-file-formats-handlers).
+game-specific file formats, see [handlers](#game-specific-file-formats-handlers); for tools that
+aren't file changes at all, [plugins](#plugins).
 
 **Desired state, not install/uninstall.** The player ticks mods; Apply makes the game match. For
 every file any mod touches, the manager starts from the original and applies each ticked mod's steps
@@ -197,72 +198,114 @@ The SupCom manager's `sc2mod.json` maps almost one-to-one onto this, so its 13 m
 converted by a script rather than by hand. I'd do this next, because it is the proof that the design
 is as universal as it claims.
 
-## Modules
+## Plugins
 
 A package is a list of file changes. The ATS convoy launcher is not that: it reads encrypted saves,
 edits perks in them, trades codes between players, and starts the game from a trimmed copy. No list
-of steps expresses it, and letting packages carry code to do it would give up everything the package
-format is for.
+of steps expresses it.
 
-So the manager has a second kind of thing: a **module**, a page for one game that is part of the
-manager itself (`IGameModule` in `src/Gdimm.App/Ui.cs`). A module gets a tab next to "Mods" on its
-game, the game's folder from the manager, the shared look, and a line at the bottom of the window to
-talk to the player.
+The first attempt built such tools into the manager ("modules"). That was wrong for us: a tool for
+one game would ship to everyone, and changing it would mean a new manager. So a tool like that is
+now a **plugin**: its own package (`.gdiplugin`), added like a mod, that puts pages under its game.
+[PLUGINS.md](PLUGINS.md) is how to write one.
 
-The first module is the ATS convoy launcher, and it is the argument for the idea:
+The decisions in it:
 
-- The launcher's logic (`launcher/windows/Core.cs` in the American Truck Sim project, about 1,600
-  lines) is compiled into the manager **unchanged**. It was written in C# already, to run inside
-  PowerShell on Windows.
-- Today that logic exists twice, in C# and in Python, with a test that keeps the two in step, because
-  no single program ran on both systems without installing something. The manager is such a program.
-  The page (`AtsConvoyModule.cs`, about 350 lines) replaces both of the launcher's windows.
-- It uses the same convoy saves and the same codes, so players on the page and players on the old
-  launcher can be in one crew. A crew code made by the Python launcher was read by the page.
+- **A plugin is code, and is trusted.** A .NET library, loaded into the manager, with no sandbox and
+  no signing. We already run each other's scripts; pretending otherwise would buy nothing. The line
+  that is kept is between the two kinds of package: a mod still can't run anything, so a `.gdimod`
+  from anywhere stays harmless, and the manager says once, when a plugin is added, that this one is
+  a program.
+- **A plugin describes its page; the manager draws it.** The API is sections of texts, inputs,
+  buttons and tables, not the window toolkit. Every plugin looks like the manager in both themes, a
+  plugin doesn't break when the manager's window is rebuilt (this one has been, twice), and the API
+  is small enough to keep stable: one file, no dependencies.
+- **The page is updated in place.** A plugin says "draw me again" after each change, and the manager
+  changes the controls that are there instead of making new ones. The first version made new ones,
+  and fast typing lost the keyboard partway through a pasted code.
+- **The window is no longer trimmed.** A plugin may use any part of .NET, so the manager has to carry
+  all of it: 48 MB instead of 38. The command line loads nothing and stays trimmed.
+- **Nothing is unloaded.** A new plugin works at once. A newer version of a running one is used from
+  the next start; its file is read into memory, so it can be replaced while the manager runs.
 
-What this costs:
+The ATS plugin is the test of all this. The launcher's logic (`launcher/windows/Core.cs` in the
+American Truck Sim project, about 1,600 lines) is compiled into the plugin **unchanged**; the page
+around it is 300 lines. Today that logic exists twice, in C# and in Python, because no single program
+ran on both systems without installing something. The manager is such a program, so the plugin can
+replace both of the launcher's windows. It uses the same convoy saves and the same codes: a crew code
+made by the Python launcher was read by the plugin.
 
-- **A module ships with the manager.** A new or changed module means a new manager for everyone,
-  where a mod is just a new file. That is right for the few tools that need it and wrong for
-  anything a package could do.
-- **The source is in the other project.** The manager's build takes `Core.cs` from
-  `../American Truck Sim` when it is there, and builds without the ATS page when it isn't. If the page
-  becomes the launcher, the file should move here and the PowerShell and Python editions retire.
-- **The launcher's version label** is filled in by its own build script. Compiled in here it says
-  `v0.0.0-dev`, which other players' lists show as a different build.
+Still open: the plugin's source is in this repository and takes `Core.cs` from the project next
+door. It belongs with the launcher. And compiled this way the launcher's version label says
+`v0.0.0-dev`, which other players' lists show as a different build.
 
-Tested only as far as reading goes; see the README's status.
+## Updates
+
+The Downloads page needed something real behind it or it had to go. What is behind it is the
+smallest thing that works without a server of ours: a mod names the address of a **feed**, a small
+JSON file listing the newest release of each of its maker's mods with their hashes, and the manager
+reads it. `gdimm feed FOLDER` writes one.
+
+- Anything that serves files can host it: a GitHub release, a web folder, a folder on a network
+  share. No API of any one site is used.
+- The manager only ever fetches files. It sends nothing about the player or their games.
+- A download is announced, fetched and installed in three steps the player sees, and the new version
+  goes into the game only with Apply. Nothing updates itself.
+- There is no catalogue and no searching for mods. Finding a mod is still someone sending a file;
+  the feed is for the second version of it.
 
 ## The window
 
-Reworked after the first look at it (2026-12-22):
+The window follows the "Loadout" mockup (2026-12-23): a Windows 11 style shell at ordinary desktop
+sizes, a list of pages and games at the left, the page at the right, one status line. Light and dark,
+with the system's choice by default. Its colours, sizes and spacing are the mockup's.
 
-- **Dark, with rounded surfaces.** One charcoal background, cards a shade lighter, one green.
-- **One column instead of three panels.** The games are a strip across the top (it wraps when there
-  are many). A game's mods are cards; a card opens in place. Nothing is selected in one panel to be
-  shown in another.
-- **Three sections per mod**: Information, Mod settings, What changes. "Mod settings" is left out for
-  a mod that has none. The section stays the same while going from mod to mod.
-- **Apply and All off stay at the bottom**, with what Apply would do, because they act on the whole
-  game and not on one mod.
+What was changed to fit what the manager really does:
+
+| In the mockup | Here | Why |
+|---|---|---|
+| Deploy | **Apply** | the word the rest of the manager uses |
+| Enabled / Disabled | **On / Off** | |
+| Mod fingerprint | **Fingerprint** | |
+| Load order: a number column, move up/down, "the lower one wins" | gone | two mods that change the same file differently are refused, not ordered. See the first open question |
+| Category column | **Who needs it** (everyone, the host, just you) | a mod has no category; it does have this, and it is what the fingerprint goes by |
+| Status: up to date / update / conflict | On, Off, **On after Apply**, Off after Apply, Settings changed, Missing requirement, Conflict, Update | what the engine knows |
+| Profile selector | gone | not built |
+| Add a game, Scan for games | **Add a mod**, Look again | a game appears with its first mod |
+| Last played | gone | not known |
+| Play | kept, for Steam games | asks Steam to start the game |
+| Deployment method, "Back up original files", staging folder | gone | there is one way, and originals are always kept |
+| Open in editor | gone | a document is inside the mod's file; a settings file is written by Apply |
+| Hotkeys with Ctrl/Alt/Shift | one key | the mods take one key code |
+| Its own title bar | the system's | it can't be drawn on Linux, and one look for both is worth more |
+| Downloads: pause and resume | cancel only | |
+
+What was added: **All off**; "What it changes" for the selected mod; the notes about what happened
+behind the manager's back (Steam's Verify, a game update, a deleted file); the pasted fingerprint
+also taking a friend's whole Copy text and then saying which mod differs; plugins and their pages.
+
+Not built from the mockup: the list at the left folding to icons in a narrow window.
+
+The name is still Green Dragon Inn; "Loadout" was the mockup's.
 
 ## Not built, with what I'd do
 
 | | |
 |---|---|
 | Signed packages | Each mod maker has a key; the manager keeps a short list of keys it knows ("from SpookyJello ✓" against "unknown maker"). Worth it once files travel beyond the group. |
-| Updates | A mod names a URL with a small JSON of its releases; the manager says "1.5.1 is out". A GitHub releases page would do. |
+| Profiles | Several sets of switches and settings per game ("Main playthrough", "Testing"), as in the mockup. The switches are already kept apart from what is in the game, so a profile is a named copy of them. |
 | A set of mods as one thing | Export the ticks and settings as a short text ("play with exactly this"), import it on the other side. The fingerprint report is already most of this. |
 | Administrator rights | Steam's own library folders are writable; a game elsewhere under Program Files needs the manager restarted as administrator, as the SupCom manager does. Today the error says so. |
 | Double-click a `.gdimod` | The window already takes files as arguments; registering the file type is left. |
 | Saves | Battle Rock copies save games. A `copy` into `{documents}` with `"mode": "new"` covers handing out saves; migrating a player's own saves is a step that doesn't exist. |
-| Free space, progress | Needed before a 370 MB mod is pleasant. |
+| Free space | Needed before a 370 MB mod is pleasant. |
 
 ## Open questions for the two of you
 
 1. **Does one mod ever replace another's file on purpose?** The SupCom format has `overrides` for
-   it. If yes, the manager needs that, or a load order. If no, "different contents is a conflict"
-   stays, which is simpler for friends.
+   it, and the mockup had a load order ("the lower one wins"). If yes, the manager needs one of
+   them. If no, "different contents is a conflict" stays, which is simpler for friends: nobody has
+   to understand an order.
 2. **Who holds a signing certificate**, and is it worth the yearly cost?
 3. **Where do friends keep the manager?** Today the list of mods is in the user's data folder, so a
    new copy of the program finds everything. The SupCom manager keeps a `mods` folder next to
@@ -278,4 +321,6 @@ Reworked after the first look at it (2026-12-22):
    as changing only your own game is left out, so a personal UI mod doesn't make two friends' codes
    differ. If the fingerprint is to be a plain "do we have the same list", it should count them all.
    Both are one line of code; the choice is what a mismatch should mean.
-8. **Should the ATS launcher move in?** See Modules.
+8. **Should the ATS plugin's source move to the launcher's project?** See Plugins.
+9. **Where do our releases go?** The feed works from anything that serves files. Choosing one place
+   (one GitHub repository with a release per mod, say) decides the address every mod names.

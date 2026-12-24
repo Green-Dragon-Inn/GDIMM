@@ -1,0 +1,613 @@
+using System.Reflection;
+using System.Runtime.Loader;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using Gdimm.Core;
+using Gdimm.Plugins;
+
+namespace Gdimm.App;
+
+/// <summary>
+/// Loads the plugins that were added and keeps them running. A plugin is a .NET library in its own folder; it is read
+/// into memory, so its file is free to be replaced by a newer version while the manager runs.
+/// </summary>
+public sealed class PluginRuntime(MainWindow window, Manager manager)
+{
+    sealed class Context(string dir) : AssemblyLoadContext(isCollectible: false)
+    {
+        protected override Assembly? Load(AssemblyName name)
+        {
+            // what the manager has itself (the plugin API, .NET) comes from the manager; the rest from the plugin's folder
+            var path = Path.Combine(dir, name.Name + ".dll");
+            if (name.Name == "Gdimm.Plugin.Api" || !File.Exists(path)) return null;
+            return LoadFromStream(new MemoryStream(File.ReadAllBytes(path)));
+        }
+
+        public Assembly LoadMain(string path) => LoadFromStream(new MemoryStream(File.ReadAllBytes(path)));
+    }
+
+    public sealed class Loaded
+    {
+        public required PluginInfo Info { get; init; }
+        public IPlugin? Instance { get; set; }
+        public string? Error { get; set; }
+        public PluginHost? Host { get; set; }
+        public IReadOnlyList<IPluginPage>? Pages { get; set; }
+    }
+
+    readonly Dictionary<string, Loaded> _loaded = [];
+
+    /// <summary>Takes in plugins that were added since. One that is already running keeps running as it is until the next start.</summary>
+    public void Reload()
+    {
+        foreach (var info in manager.Plugins())
+        {
+            if (_loaded.ContainsKey(info.Id)) continue;
+            var loaded = new Loaded { Info = info };
+            _loaded[info.Id] = loaded;
+            try
+            {
+                if (info.MinManager is { } min && min > ModVersion.Parse(ManagerInfo.Version))
+                    throw new GdimmException($"it needs GDIMM {min} or newer; this is {ManagerInfo.Version}");
+                var assembly = new Context(info.Location).LoadMain(info.AssemblyPath);
+                var type = assembly.GetType(info.TypeName) ?? throw new GdimmException($"there is no class {info.TypeName} in {info.AssemblyFile}");
+                loaded.Instance = Activator.CreateInstance(type) as IPlugin ?? throw new GdimmException($"{info.TypeName} is not a plugin (it doesn't implement IPlugin)");
+            }
+            catch (Exception e)
+            {
+                loaded.Error = (e as TargetInvocationException)?.InnerException?.Message ?? e.Message;
+            }
+        }
+    }
+
+    public string? ErrorOf(string id) => _loaded.GetValueOrDefault(id)?.Error;
+
+    public Loaded? Get(string? id) => id is null ? null : _loaded.GetValueOrDefault(id);
+
+    /// <summary>The pages the game's plugins bring. A plugin makes its pages the first time its game is shown and found.</summary>
+    public IEnumerable<(PluginInfo Plugin, int Index, IPluginPage Page)> PagesFor(GameInfo game)
+    {
+        if (_loaded.Count == 0) Reload();
+        if (game.Context is null) yield break;
+        foreach (var loaded in _loaded.Values.Where(l => l.Info.Game.Key == game.Game.Key && l.Instance is not null).ToList())
+        {
+            if (loaded.Pages is null)
+            {
+                try
+                {
+                    var data = Path.Combine(manager.Home, "plugin-data", loaded.Info.Id);
+                    Directory.CreateDirectory(data);
+                    loaded.Host = new PluginHost(window, loaded, game.Context, data);
+                    loaded.Pages = loaded.Instance!.CreatePages(loaded.Host);
+                }
+                catch (Exception e)
+                {
+                    loaded.Error = e.Message;
+                    loaded.Pages = [];
+                }
+            }
+            for (var i = 0; i < loaded.Pages.Count; i++) yield return (loaded.Info, i, loaded.Pages[i]);
+        }
+    }
+}
+
+/// <summary>What the manager does for one plugin.</summary>
+public sealed class PluginHost(MainWindow window, PluginRuntime.Loaded plugin, GameContext game, string dataDir) : IPluginHost
+{
+    Window? _dialog;
+    Func<View>? _dialogBuild;
+    bool _refreshQueued;
+
+    public (string Text, bool Problem)? Notice { get; set; }
+
+    public GameFacts Game { get; } = new(game.Game.Name, game.GameDir, game.Platform, game.PrefixDir, game.BuildId);
+    public string DataDir => dataDir;
+    public string PluginVersion => plugin.Info.Version.ToString();
+    public string ManagerVersion => ManagerInfo.Version;
+
+    public void Say(string text, bool problem = false) => Post(() =>
+    {
+        Notice = (text, problem);
+        window.Say(text);
+        Refresh();
+    });
+
+    public void Refresh()
+    {
+        // several changes in one go draw the page once, after the click or key press that caused them is over
+        if (_refreshQueued) return;
+        _refreshQueued = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _refreshQueued = false;
+            if (_dialog is not null && _dialogBuild is not null && _dialogSurface is not null) Try(() => _dialogSurface.Update(_dialogBuild()));
+            window.RedrawPlugin(this);
+        });
+    }
+
+    public void Post(Action action)
+    {
+        if (Dispatcher.UIThread.CheckAccess()) action();
+        else Dispatcher.UIThread.Post(action);
+    }
+
+    public async Task SetClipboard(string text)
+    {
+        if (window.Clipboard is not null) await window.Clipboard.SetTextAsync(text);
+    }
+
+    public async Task<string?> GetClipboard() => window.Clipboard is null ? null : await window.Clipboard.GetTextAsync();
+
+    public async Task<string?> PickFolder(string title)
+    {
+        var folders = await window.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = title });
+        return folders.Count == 0 ? null : folders[0].TryGetLocalPath();
+    }
+
+    public Task<bool> Confirm(string title, string text, string yes = "OK") => window.Confirm(title, text, yes);
+
+    PluginSurface? _dialogSurface;
+
+    void Try(Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception e)
+        {
+            Notice = (e.Message, true);
+            window.Say(e.Message);
+        }
+    }
+
+    public void ShowDialog(string title, Func<View> build)
+    {
+        CloseDialog();
+        _dialogBuild = build;
+        _dialogSurface = new PluginSurface(this, inDialog: true);
+        _dialogSurface.Update(build());
+        _dialog = new Window
+        {
+            Title = title, Width = 540, Height = 520, WindowStartupLocation = WindowStartupLocation.CenterOwner, FontFamily = window.FontFamily,
+            Content = new ScrollViewer { Content = _dialogSurface.Root.Margin(20, 12, 20, 20) },
+        };
+        var opened = _dialog;
+        opened.Closed += (_, _) =>
+        {
+            if (_dialog == opened) _dialog = null;
+        };
+        opened.ShowDialog(window);
+    }
+
+    public void CloseDialog()
+    {
+        var open = _dialog;
+        _dialog = null;
+        _dialogBuild = null;
+        open?.Close();
+    }
+}
+
+/// <summary>
+/// Draws what a plugin describes with the manager's own controls, and keeps it up to date. When the plugin describes
+/// its page again, the controls that are there are changed in place: the box the player is typing in stays the same
+/// box, with its cursor, and nothing flickers. Only a part whose shape changed is made anew.
+/// </summary>
+public sealed class PluginSurface(PluginHost host, bool inDialog = false)
+{
+    sealed class Node
+    {
+        public Item Model = null!;
+        public Control Control = null!;
+        public List<Node> Children = [];
+        public Panel? ChildPanel;
+        /// <summary>True while the manager itself sets a value, so that isn't taken for the player's doing.</summary>
+        public bool Quiet;
+        public string LastText = "";
+        public bool Busy;
+    }
+
+    sealed class SectionNode
+    {
+        public TextBlock? Title, Caption;
+        public StackPanel Items = null!;
+        public List<Node> Nodes = [];
+        public Control Control = null!;
+    }
+
+    public StackPanel Root { get; } = new();
+    readonly List<SectionNode> _sections = [];
+
+    public void Update(View view)
+    {
+        // the same sections as before: change them in place; otherwise start over
+        var same = view.Sections.Count == _sections.Count &&
+                   view.Sections.Select(s => (s.Title.Length > 0, s.Caption is not null)).SequenceEqual(_sections.Select(s => (s.Title is not null, s.Caption is not null)));
+        if (!same)
+        {
+            Root.Children.Clear();
+            _sections.Clear();
+            foreach (var section in view.Sections)
+            {
+                var node = new SectionNode { Items = new StackPanel { Spacing = 10 } };
+                if (section.Title.Length > 0)
+                {
+                    node.Title = Ui.Text(section.Title, "h2");
+                    if (inDialog) node.Title.Margin = new Thickness(0, 12, 0, 8);
+                    Root.Children.Add(node.Title);
+                }
+                if (section.Caption is not null) Root.Children.Add(node.Caption = Ui.Text(section.Caption, "cap").Margin(2, 0, 0, 8));
+                node.Control = inDialog ? node.Items : Ui.Card(node.Items, round: true, padding: new Thickness(16, 14));
+                Root.Children.Add(node.Control);
+                _sections.Add(node);
+            }
+        }
+        for (var i = 0; i < view.Sections.Count; i++)
+        {
+            var section = view.Sections[i];
+            var node = _sections[i];
+            if (node.Title is not null) node.Title.Text = section.Title;
+            if (node.Caption is not null) node.Caption.Text = section.Caption;
+            Sync(node.Items, node.Nodes, section.Items, inRow: false);
+        }
+    }
+
+    /// <summary>Makes the panel show the items: each is updated where it is if it can be, else replaced.</summary>
+    void Sync(Panel panel, List<Node> nodes, IReadOnlyList<Item> items, bool inRow)
+    {
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (i < nodes.Count && Apply(nodes[i], items[i])) continue;
+            var fresh = Create(items[i]);
+            if (inRow)
+            {
+                fresh.Control.Margin = new Thickness(0, 0, items[i] is Toggle ? 18 : 8, 4);
+                fresh.Control.VerticalAlignment = VerticalAlignment.Center;
+            }
+            if (i < nodes.Count)
+            {
+                panel.Children[i] = fresh.Control;
+                nodes[i] = fresh;
+            }
+            else
+            {
+                panel.Children.Add(fresh.Control);
+                nodes.Add(fresh);
+            }
+        }
+        while (nodes.Count > items.Count)
+        {
+            panel.Children.RemoveAt(nodes.Count - 1);
+            nodes.RemoveAt(nodes.Count - 1);
+        }
+    }
+
+    static string? ToneClass(Tone tone) => tone switch { Tone.Caption => "cap", Tone.Good => "ok", Tone.Warn => "warn", Tone.Problem => "crit", _ => null };
+
+    static void SetClasses(Control control, params string?[] classes)
+    {
+        control.Classes.Clear();
+        foreach (var c in classes)
+            if (c is not null) control.Classes.Add(c);
+    }
+
+    /// <summary>What a plugin throws while the player works in its page is shown, not allowed to take the manager down.</summary>
+    void Guard(Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception e)
+        {
+            host.Say(e.Message, problem: true);
+        }
+    }
+
+    static Control Labelled(string label, Control control, bool beside)
+    {
+        var text = Ui.Text(label);
+        if (!beside) return Ui.Column(4, text, control);
+        text.VerticalAlignment = VerticalAlignment.Center;
+        text.MinWidth = 190;
+        return Ui.Row(8, text, control);
+    }
+
+    Node Create(Item item)
+    {
+        var node = new Node { Model = item };
+        switch (item)
+        {
+            case Text:
+                node.Control = new TextBlock { TextWrapping = TextWrapping.Wrap };
+                break;
+            case TextInput input:
+            {
+                var box = new TextBox { Text = input.Value, Tag = input.Id, Watermark = input.Placeholder };
+                node.LastText = input.Value;
+                if (input.Lines > 1)
+                {
+                    box.AcceptsReturn = true;
+                    box.TextWrapping = TextWrapping.Wrap;
+                    box.Height = input.Lines * 20 + 14;
+                    box.VerticalContentAlignment = VerticalAlignment.Top;
+                }
+                if (input.Width > 0)
+                {
+                    box.Width = input.Width;
+                    box.HorizontalAlignment = HorizontalAlignment.Left;
+                }
+                if (input.MaxLength > 0) box.MaxLength = input.MaxLength;
+                if (input.Mono) box.Classes.Add("mono");
+                box.TextChanged += (_, _) =>
+                {
+                    // only what the player changed is reported: a box also "changes" to the text it is given
+                    var now = box.Text ?? "";
+                    if (node.Quiet || now == node.LastText) return;
+                    node.LastText = now;
+                    Guard(() => ((TextInput)node.Model).Changed(now));
+                };
+                node.Control = input.Label is null ? box : Labelled(input.Label, box, input.Width > 0);
+                if (node.Control != box) node.Control.Tag = box;      // the box inside its label, for Apply
+                break;
+            }
+            case NumberInput number:
+            {
+                var box = new NumericUpDown { Value = number.Value, Minimum = number.Min, Maximum = number.Max, Increment = 1, FormatString = "0", Width = 130 };
+                box.ValueChanged += (_, _) =>
+                {
+                    var model = (NumberInput)node.Model;
+                    if (!node.Quiet && box.Value is { } v && (int)v != model.Value) Guard(() => model.Changed((int)v));
+                };
+                node.Control = Labelled(number.Label, box, beside: true);
+                node.Control.Tag = box;
+                break;
+            }
+            case Toggle toggle:
+            {
+                var check = new CheckBox { Content = toggle.Label, IsChecked = toggle.Value, MinHeight = 28, Padding = new Thickness(8, 0, 0, 0) };
+                check.IsCheckedChanged += (_, _) =>
+                {
+                    var model = (Toggle)node.Model;
+                    if (!node.Quiet && (check.IsChecked == true) != model.Value) Guard(() => model.Changed(check.IsChecked == true));
+                };
+                node.Control = check;
+                break;
+            }
+            case Choice choice:
+            {
+                Avalonia.Controls.Primitives.SelectingItemsControl picker = choice.AsList
+                    ? new ListBox { Height = 170 }
+                    : new ComboBox { PlaceholderText = choice.Placeholder, MinWidth = 280 };
+                picker.ItemsSource = choice.Options.ToList();
+                picker.SelectedIndex = choice.Selected;
+                picker.SelectionChanged += (_, _) =>
+                {
+                    var model = (Choice)node.Model;
+                    if (!node.Quiet && picker.SelectedIndex >= 0 && picker.SelectedIndex != model.Selected) Guard(() => model.Changed(picker.SelectedIndex));
+                };
+                Control shown = picker;
+                if (choice.AsList)
+                {
+                    var frame = new Border { Child = picker, ClipToBounds = true };
+                    frame.Classes.Add("card");
+                    shown = frame;
+                }
+                node.Control = choice.Label is null ? shown : Labelled(choice.Label, shown, beside: false);
+                node.Control.Tag = picker;
+                break;
+            }
+            case Gdimm.Plugins.Button:
+            {
+                var control = new Avalonia.Controls.Button();
+                control.Click += async (_, _) =>
+                {
+                    if (node.Busy) return;
+                    node.Busy = true;
+                    control.IsEnabled = false;
+                    try
+                    {
+                        await ((Gdimm.Plugins.Button)node.Model).Clicked();
+                    }
+                    catch (Exception e)
+                    {
+                        host.Say(e.Message, problem: true);
+                    }
+                    node.Busy = false;
+                    control.IsEnabled = ((Gdimm.Plugins.Button)node.Model).Enabled;
+                };
+                node.Control = control;
+                break;
+            }
+            case Row:
+                node.ChildPanel = new WrapPanel();
+                node.Control = node.ChildPanel;
+                break;
+            case Table:
+                node.Control = new ContentControl();
+                break;
+            default:
+                node.Control = Ui.Text($"(this manager can't show a {item.GetType().Name}: the plugin needs a newer GDIMM)", "cap");
+                break;
+        }
+        Apply(node, item);
+        return node;
+    }
+
+    /// <summary>Makes a control that is there show the item. False when it is another kind of item: then it is replaced.</summary>
+    bool Apply(Node node, Item item)
+    {
+        if (node.Model.GetType() != item.GetType()) return false;
+        var before = node.Model;
+        node.Model = item;
+        node.Quiet = true;
+        try
+        {
+            switch (item)
+            {
+                case Text text:
+                    var block = (TextBlock)node.Control;
+                    block.Text = text.Value;
+                    SetClasses(block, ToneClass(text.Tone), text.Mono ? "mono" : null, text.Bold ? "b" : null);
+                    return true;
+                case TextInput input:
+                {
+                    var was = (TextInput)before;
+                    if (was.Id != input.Id || was.Label != input.Label || was.Lines != input.Lines || was.Width != input.Width) return false;
+                    var box = node.Control as TextBox ?? (TextBox)node.Control.Tag!;
+                    // the plugin's value differs from what the box last told it: the plugin changed it (a code was normalised, a form was cleared)
+                    if (input.Value != node.LastText)
+                    {
+                        node.LastText = input.Value;
+                        box.Text = input.Value;
+                    }
+                    return true;
+                }
+                case NumberInput number:
+                {
+                    if (((NumberInput)before).Label != number.Label) return false;
+                    var box = (NumericUpDown)node.Control.Tag!;
+                    box.Minimum = number.Min;
+                    box.Maximum = number.Max;
+                    if (box.Value != number.Value) box.Value = number.Value;
+                    return true;
+                }
+                case Toggle toggle:
+                {
+                    var check = (CheckBox)node.Control;
+                    check.Content = toggle.Label;
+                    if ((check.IsChecked == true) != toggle.Value) check.IsChecked = toggle.Value;
+                    return true;
+                }
+                case Choice choice:
+                {
+                    var was = (Choice)before;
+                    if (was.AsList != choice.AsList || was.Label != choice.Label) return false;
+                    var picker = (Avalonia.Controls.Primitives.SelectingItemsControl)node.Control.Tag!;
+                    if (!was.Options.SequenceEqual(choice.Options)) picker.ItemsSource = choice.Options.ToList();
+                    if (picker.SelectedIndex != choice.Selected) picker.SelectedIndex = choice.Selected;
+                    return true;
+                }
+                case Gdimm.Plugins.Button button:
+                {
+                    var control = (Avalonia.Controls.Button)node.Control;
+                    control.Content = button.Label;
+                    control.Classes.Set("accent", button.Accent);
+                    if (!node.Busy) control.IsEnabled = button.Enabled;
+                    return true;
+                }
+                case Row row:
+                    Sync(node.ChildPanel!, node.Children, row.Items, inRow: true);
+                    return true;
+                case Table table:
+                    ((ContentControl)node.Control).Content = TableGrid(table);
+                    return true;
+                default:
+                    return true;
+            }
+        }
+        finally
+        {
+            node.Quiet = false;
+        }
+    }
+
+    static Grid TableGrid(Table table)
+    {
+        var grid = new Grid();
+        for (var c = 0; c < table.Headers.Count; c++) grid.ColumnDefinitions.Add(new ColumnDefinition(c == table.Headers.Count - 1 ? GridLength.Star : GridLength.Auto));
+        void Cell(int r, int c, string text, string? classes)
+        {
+            var cell = Ui.Text(text, classes, wrap: c == table.Headers.Count - 1);
+            cell.Margin = new Thickness(0, 3, 24, 3);
+            Grid.SetRow(cell, r);
+            Grid.SetColumn(cell, c);
+            grid.Children.Add(cell);
+        }
+        grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        for (var c = 0; c < table.Headers.Count; c++) Cell(0, c, table.Headers[c], "cap");
+        foreach (var cells in table.Rows)
+        {
+            var r = grid.RowDefinitions.Count;
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            for (var c = 0; c < cells.Length && c < table.Headers.Count; c++)
+                Cell(r, c, cells[c].Text, string.Join(' ', new[] { ToneClass(cells[c].Tone), cells[c].Mono ? "mono" : null }.Where(x => x is not null)));
+        }
+        return grid;
+    }
+}
+
+public partial class MainWindow
+{
+    PluginSurface? _surface;
+    PluginHost? _surfaceHost;
+    ContentControl? _surfaceNotice;
+    int _surfacePage;
+
+    Control? PluginNotice(PluginHost host) => host.Notice is not { } notice
+        ? null
+        : Ui.Info(notice.Problem ? "crit" : "ok", notice.Problem ? "warn" : "check", Ui.Text(notice.Text), Ui.Btn(null, "x", "ghost", () =>
+        {
+            host.Notice = null;
+            host.Refresh();
+        }, "Close"));
+
+    /// <summary>The plugin asked for its page to be drawn again: what is on screen is brought up to date where it stands.</summary>
+    internal void RedrawPlugin(PluginHost host)
+    {
+        var loaded = _plugins.Get(_pluginId);
+        if (_page != "plugin" || loaded?.Host != host || loaded.Pages is null) return;
+        if (_surface is null || _surfaceHost != host || _surfacePage != _pluginPage || _surfaceNotice is null)
+        {
+            Render();
+            return;
+        }
+        try
+        {
+            _surfaceNotice.Content = PluginNotice(host);
+            _surface.Update(loaded.Pages[_pluginPage].Build());
+        }
+        catch (Exception e)
+        {
+            _surfaceNotice.Content = Ui.Info("crit", "warn", Ui.Text($"{loaded.Info.Name} ran into a problem drawing this page: {e.Message}"));
+        }
+        RenderStatus();
+    }
+
+    /// <summary>A plugin's page: its title, where it comes from, and what the plugin describes.</summary>
+    Control PagePlugin()
+    {
+        var page = new StackPanel();
+        _surface = null;
+        var loaded = _plugins.Get(_pluginId);
+        if (loaded?.Pages is null || _pluginPage >= loaded.Pages.Count || _game is null)
+        {
+            page.Children.Add(Ui.Text("Plugin", "h1"));
+            page.Children.Add(Ui.Info("crit", "warn", Ui.Text(loaded?.Error is { } error ? $"{loaded.Info.Name} couldn't be started: {error}" : "This plugin's page isn't there any more.")));
+            return page;
+        }
+        var info = loaded.Info;
+        var pluginPage = loaded.Pages[_pluginPage];
+        page.Children.Add(Ui.Text(pluginPage.Title, "h1"));
+        page.Children.Add(Ui.Text($"{_game.Game.Name} · from the plugin {info.Name} {info.Version}" + (info.Authors.Count > 0 ? " by " + string.Join(", ", info.Authors) : ""), "t2").Margin(0, 2, 0, 12));
+        _surfaceNotice = new ContentControl { Content = PluginNotice(loaded.Host!) };
+        page.Children.Add(_surfaceNotice);
+        try
+        {
+            var surface = new PluginSurface(loaded.Host!);
+            surface.Update(pluginPage.Build());
+            page.Children.Add(surface.Root);
+            (_surface, _surfaceHost, _surfacePage) = (surface, loaded.Host, _pluginPage);
+        }
+        catch (Exception e)
+        {
+            page.Children.Add(Ui.Info("crit", "warn", Ui.Text($"{info.Name} ran into a problem drawing this page: {e.Message}")));
+        }
+        return page;
+    }
+}

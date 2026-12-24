@@ -4,10 +4,10 @@ One mod manager for all the games we mod, instead of a new Python window, shell 
 script per mod. A mod is one `.gdimod` file. A friend drops it on the window, ticks it and presses
 Apply. "All off" puts the game back exactly as it was.
 
-**This is a prototype** (0.1.0) to try the idea out. What works and what doesn't is listed under
+**This is a prototype** (0.2.0) to try the idea out. What works and what doesn't is listed under
 [Status](#status). Why it is built this way, and the decisions still open: [docs/DESIGN.md](docs/DESIGN.md).
 
-![The window: one game's mods as cards, one of them open on its settings, and the changes Apply would make](docs/screenshot.png)
+![The Mods page: one game's mods with their switches and states, the selected mod's details, the fingerprint, and changes waiting to be applied](docs/screenshot.png)
 
 ## What it does
 
@@ -37,15 +37,21 @@ Apply. "All off" puts the game back exactly as it was.
 A mod package is data only. It can't run a program or a script: it lists steps (copy, remove, patch,
 delta, ini, dll-override) that the manager carries out and can undo.
 
-What a package can't do, a **module** does: a page of the manager for one game. The first one is the
-ATS convoy launcher (convoy saves, perk codes, crew codes, starting the game with only the DLC the
-whole crew has). It runs the launcher's own code unchanged, and replaces only its two windows (one
-for Windows, one for Linux) with one. See [the design notes](docs/DESIGN.md#modules).
+Around that, the window has:
+
+- **Documents**: a mod can bring its readme and reference texts; the manager shows them, with a
+  filter that works inside tables.
+- **Downloads**: a mod can name the address of a small feed file where its maker publishes new
+  versions (a GitHub release, a web folder, a shared network folder). The manager offers what is
+  newer than what you have.
+- **Plugins**: what a mod can't do (read saves, trade codes between players, start the game its own
+  way) is a plugin: a separate `.gdiplugin` file, added like a mod, that puts its own pages under
+  its game. The ATS convoy launcher is the first one. See [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## For players
 
 Unzip the folder for your system and start **GDIMM** (`GDIMM.exe` on Windows). Drop a `.gdimod` on
-the window, or press *Add mod…*. Tick the mods, press *Apply*, start the game from Steam as usual.
+the window, or press *Add mod*. Switch the mods on, press *Apply*, start the game as usual.
 
 ## For mod makers
 
@@ -56,9 +62,11 @@ gdimm pack MyMod                  # a test build:  "My Mod 0.1.0-dev.784138dc.gd
 gdimm pack MyMod --release        # the file for friends:  "My Mod 0.1.0.gdimod"
 gdimm pack MyMod --release --bump patch     # the next one: 0.1.1
 gdimm inspect "My Mod 0.1.0.gdimod"         # what it is and what it would do
+
+gdimm feed releases/              # writes feed.json for a folder of released files: what "updates" points at
 ```
 
-`mod.json` is described in [docs/PACKAGE_FORMAT.md](docs/PACKAGE_FORMAT.md); `examples/` has seven
+`mod.json` is described in [docs/PACKAGE_FORMAT.md](docs/PACKAGE_FORMAT.md); `examples/` has eight
 real ones. `gdimm help` lists every command (the manager's own are there too: `add`, `on`, `off`,
 `alloff`, `status`, `compare`, `option`).
 
@@ -67,9 +75,10 @@ real ones. `gdimm help` lists every command (the manager's own are there too: `a
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 59 tests, about a second
+dotnet test tests/Gdimm.Tests     # 63 tests, about a second
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 examples/build.sh                 # the example mods as packages, in work/packages
+plugins/ats-convoy/build.sh       # the ATS plugin as a package (needs ../American Truck Sim)
 ```
 
 To try it without touching a real game:
@@ -85,7 +94,8 @@ dotnet run --project src/Gdimm.App
 | `src/Gdimm.Core` | the package format, Steam, the planner and the applier, the fingerprint |
 | `src/Gdimm.Cli` | `gdimm`, the command line |
 | `src/Gdimm.App` | `GDIMM`, the window (Avalonia) |
-| `src/Gdimm.Modules.Ats` | the ATS convoy launcher's logic, compiled in from `../American Truck Sim` when that project is there |
+| `src/Gdimm.Plugin.Api` | what a plugin is written against |
+| `plugins/ats-convoy` | the ATS convoy launcher as a plugin: its page, around the launcher's own logic from `../American Truck Sim` |
 | `tests/Gdimm.Tests` | each test builds a pretend game in a temporary folder |
 | `examples/` | manifests for mods we already have; their files come from `../Third-Party` |
 
@@ -100,23 +110,28 @@ Tested, in the sandbox and by the tests, on Linux:
   in the middle of an Apply.
 - The Proton DLL override, against a prefix made by the real Wine: Wine reads the value, and after
   "All off" it is gone.
-- The window: adding, ticking, the settings editor with the key picker, Apply, Compare. Driven with
-  real clicks and key presses on a hidden screen.
+- The window, driven with real clicks and key presses on a hidden screen: every page in light and
+  dark, switching mods, the key picker, Apply, the fingerprint box, the document reader's filter.
 - A game that isn't on Steam: the BFME2 example against the real install, **as a dry run** (the game
   and its prefix were found and the change was planned; nothing was written).
-- The ATS Convoy page, reading only, against the real install: it found the game, read a real convoy
-  save's perks, listed the owned DLC, and read a crew code made by the Python launcher.
+- Updates: a feed on a local web server, checked, downloaded and installed from the window and from
+  the command line.
+- Plugins: the ATS plugin packed, added and loaded by the published single-file build. Its page,
+  reading only, against the real install: it found the game, read a real convoy save's perks, listed
+  the owned DLC, and read a crew code made by the Python launcher.
 - The Windows builds, **under Wine only**: `gdimm.exe` through an install and removal (same
-  fingerprint as the Linux build for the same mods), and `GDIMM.exe` opens and shows its lists.
+  fingerprint as the Linux build for the same mods), and `GDIMM.exe` opens and shows its pages.
 
 Not tested:
 
 - **On real Windows.** Nothing has run there yet.
 - **With a real game.** No real install was changed. The example packages are built from our real
   mods, but they were only installed into pretend game folders, and no game was started.
-- **The ATS page's buttons that write or start**: "New from a singleplayer save", "Save perks" and
+- **The ATS plugin's buttons that write or start**: "New from a singleplayer save", "Save perks" and
   "Start the game". They call the launcher's own tested functions, but were not pressed here.
+- **A feed on GitHub.** Only a local web server and a folder were used.
+- **A plugin on Windows**, where loading libraries has its own rules.
 
 Not built yet (see the design notes for each): archive handlers (SupCom's `.scd` entries, SCS
-files), signed packages, an update feed, asking for administrator rights on Windows, opening a
-`.gdimod` by double-click, a free-space check, a progress bar for big files.
+files), profiles (several sets of switches per game), signed packages, asking for administrator
+rights on Windows, opening a `.gdimod` by double-click, a free-space check.

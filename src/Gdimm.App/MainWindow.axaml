@@ -1,114 +1,31 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:app="using:Gdimm.App"
         x:Class="Gdimm.App.MainWindow"
         Title="Green Dragon Inn Mod Manager"
-        Width="1100" Height="820" MinWidth="780" MinHeight="560"
+        Width="1320" Height="860" MinWidth="900" MinHeight="560"
         DragDrop.AllowDrop="True">
-  <DockPanel>
-
-    <!-- across the top: the games there are mods for -->
-    <Border DockPanel.Dock="Top" Background="{StaticResource BarBrush}" Padding="20,10">
-      <Grid ColumnDefinitions="Auto,*,Auto">
-        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-          <Border Width="30" Height="30" CornerRadius="9" Background="{StaticResource AccentBrush}">
-            <TextBlock Text="G" FontWeight="Bold" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#FFFFFF" />
-          </Border>
-          <StackPanel VerticalAlignment="Center">
-            <TextBlock Text="Green Dragon Inn" FontWeight="SemiBold" />
-            <TextBlock x:Name="VersionText" Classes="dim small" />
-          </StackPanel>
-        </StackPanel>
-        <ListBox x:Name="GamesList" Grid.Column="1" Classes="pills games" Margin="26,0,16,0" VerticalAlignment="Center"
-                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-          <ListBox.ItemsPanel>
-            <ItemsPanelTemplate>
-              <WrapPanel />
-            </ItemsPanelTemplate>
-          </ListBox.ItemsPanel>
-          <ListBox.ItemTemplate>
-            <DataTemplate x:DataType="app:GameItem">
-              <TextBlock Text="{Binding Label}" />
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
-        <Button x:Name="AddButton" Grid.Column="2" Content="Add mod…" VerticalAlignment="Center" />
-      </Grid>
-    </Border>
-
-    <!-- across the bottom: what Apply would do, and the two buttons -->
-    <Border x:Name="BottomBar" DockPanel.Dock="Bottom" Background="{StaticResource BarBrush}" Padding="24,12">
-      <Grid ColumnDefinitions="*,Auto">
-        <StackPanel VerticalAlignment="Center" Spacing="3" Margin="0,0,20,0">
-          <ItemsControl x:Name="ProblemList">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="app:Line">
-                <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Classes.problem="{Binding Bad}" Classes.dim="{Binding !Bad}" Margin="0,1" />
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-          <TextBlock x:Name="SummaryText" TextWrapping="Wrap" FontWeight="SemiBold" />
-          <ScrollViewer x:Name="ChangesScroll" MaxHeight="84" VerticalScrollBarVisibility="Auto">
-            <ItemsControl x:Name="ChangeList">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="app:Line">
-                  <TextBlock Text="{Binding Text}" Classes="dim small" TextTrimming="CharacterEllipsis" FontFamily="{StaticResource Mono}" />
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-          </ScrollViewer>
-        </StackPanel>
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom">
-          <Button x:Name="AllOffButton" Content="All off" ToolTip.Tip="Back to the normal game, exactly as it was" />
-          <Button x:Name="ApplyButton" Content="Apply" Classes="accent" MinWidth="104" HorizontalContentAlignment="Center" />
-        </StackPanel>
-      </Grid>
-    </Border>
-
-    <Panel>
-      <!-- nothing added yet -->
-      <StackPanel x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="10" MaxWidth="460">
-        <TextBlock Text="No mods yet" FontSize="24" FontWeight="SemiBold" HorizontalAlignment="Center" />
-        <TextBlock TextWrapping="Wrap" TextAlignment="Center" Classes="dim"
-                   Text="Drop a mod file (.gdimod) anywhere on this window, or press “Add mod…”. The manager finds the game it is for by itself." />
-        <TextBlock x:Name="EmptyMessage" TextWrapping="Wrap" TextAlignment="Center" Classes="problem" />
-      </StackPanel>
-
-      <DockPanel x:Name="GameView" IsVisible="False">
-        <!-- which game, where it is, and the fingerprint of what is in it -->
-        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="24,18,24,12">
-          <StackPanel VerticalAlignment="Center">
-            <TextBlock x:Name="GameName" FontSize="24" FontWeight="SemiBold" />
-            <StackPanel Orientation="Horizontal" Spacing="2" Margin="0,2,0,0">
-              <TextBlock x:Name="GamePath" Classes="dim small" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" MaxWidth="520" />
-              <Button x:Name="GameMenuButton" Content="Change…" Padding="8,1" FontSize="11" Margin="8,0,0,0" VerticalAlignment="Center" ToolTip.Tip="Where the game is" />
-            </StackPanel>
-            <ListBox x:Name="PageTabs" Classes="pills" Margin="-2,12,0,0" IsVisible="False" />
-          </StackPanel>
-          <Border Grid.Column="1" Classes="card" Padding="16,10" VerticalAlignment="Top"
-                  ToolTip.Tip="A short name for the set of mods in this game. The same fingerprint means the same mods, versions and settings. Mods that only change your own game don't count.">
-            <StackPanel Orientation="Horizontal" Spacing="14">
-              <StackPanel VerticalAlignment="Center">
-                <TextBlock Text="FINGERPRINT" Classes="heading" />
-                <TextBlock x:Name="FingerprintText" FontSize="21" FontWeight="SemiBold" FontFamily="{StaticResource Mono}" MinWidth="120" />
-              </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Button x:Name="CopyButton" Content="Copy" ToolTip.Tip="Copies the fingerprint and the list of mods, to paste into a chat" />
-                <Button x:Name="CompareButton" Content="Compare…" ToolTip.Tip="Paste what a friend copied, and see what differs" />
-              </StackPanel>
-            </StackPanel>
-          </Border>
-        </Grid>
-
-        <Panel>
-          <ScrollViewer x:Name="ModsScroll" VerticalScrollBarVisibility="Auto">
-            <StackPanel x:Name="ModsPanel" Spacing="8" Margin="24,2,24,18" />
-          </ScrollViewer>
-          <ScrollViewer x:Name="ModuleScroll" VerticalScrollBarVisibility="Auto" IsVisible="False">
-            <ContentControl x:Name="ModuleHost" Margin="24,2,24,18" />
-          </ScrollViewer>
-        </Panel>
+  <Grid RowDefinitions="*,Auto">
+    <Grid ColumnDefinitions="240,*">
+      <!-- where you are: the pages, then your games -->
+      <DockPanel Margin="4,4,4,8">
+        <StackPanel x:Name="NavBottom" DockPanel.Dock="Bottom" Spacing="2" />
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel x:Name="NavTop" Spacing="2" />
+        </ScrollViewer>
       </DockPanel>
-    </Panel>
-  </DockPanel>
+      <!-- the page -->
+      <Border Grid.Column="1" Background="{DynamicResource LayerBrush}" BorderBrush="{DynamicResource StrokeBrush}" BorderThickness="1,1,0,0" CornerRadius="8,0,0,0" ClipToBounds="True">
+        <ScrollViewer x:Name="MainScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <ContentControl x:Name="MainHost" Margin="28,20,28,32" MaxWidth="1280" HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" />
+        </ScrollViewer>
+      </Border>
+    </Grid>
+    <!-- one line about the game, or what just happened -->
+    <Border Grid.Row="1" Height="26" BorderBrush="{DynamicResource StrokeBrush}" BorderThickness="0,1,0,0" Padding="14,0">
+      <DockPanel>
+        <TextBlock x:Name="StatusRight" DockPanel.Dock="Right" Classes="cap" VerticalAlignment="Center" />
+        <TextBlock x:Name="StatusLeft" Classes="cap" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+      </DockPanel>
+    </Border>
+  </Grid>
 </Window>

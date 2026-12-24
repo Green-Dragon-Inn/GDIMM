@@ -25,6 +25,9 @@ public sealed class Package
     public string ContentId { get; }
 
     public string Label => $"{Manifest.Name} {Manifest.Version}";
+    /// <summary>How much the mod puts into the game, and in how many files.</summary>
+    public long InstalledSize { get; }
+    public int InstalledFiles { get; }
 
     Package(string location, bool isFolder, Manifest manifest, Dictionary<string, PayloadFile> files)
     {
@@ -32,8 +35,18 @@ public sealed class Package
         IsFolder = isFolder;
         Manifest = manifest;
         Files = files;
-        ContentId = ComputeContentId(manifest, files.Values);
         CheckReferences();
+        // what the mod does to the game: the files its steps name. Its documents can be reworded without becoming another build
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var op in manifest.Install)
+        {
+            if (op is CopyOp copy) used.UnionWith(Expand(copy.From).Select(f => f.File.Path));
+            else if (op is DeltaOp delta) used.Add(delta.Patch);
+        }
+        var docs = manifest.Docs.Select(d => d.File).ToHashSet(StringComparer.Ordinal);
+        ContentId = ComputeContentId(manifest, files.Values.Where(f => used.Contains(f.Path) || !docs.Contains(f.Path)));
+        InstalledSize = files.Values.Where(f => used.Contains(f.Path)).Sum(f => f.Size);
+        InstalledFiles = files.Values.Count(f => used.Contains(f.Path));
     }
 
     static readonly DateTimeOffset ZipTime = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
@@ -149,6 +162,8 @@ public sealed class Package
                     break;
             }
         }
+        foreach (var doc in Manifest.Docs)
+            if (!Files.ContainsKey(doc.File)) problems.Add($"the document '{doc.File}' is not in the package");
         if (problems.Count > 0) throw new GdimmException($"{Label}: " + string.Join("; ", problems));
     }
 
@@ -158,6 +173,13 @@ public sealed class Package
         if (IsFolder) return File.OpenRead(Path.Combine(Location, path.Replace('/', Path.DirectorySeparatorChar)));
         var zip = ZipFile.OpenRead(Location);
         return new OwningStream(zip.GetEntry(path)!.Open(), zip);
+    }
+
+    public string ReadText(string path)
+    {
+        var data = ReadFile(path);
+        var skip = data.Length >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF ? 3 : 0;
+        return Encoding.UTF8.GetString(data, skip, data.Length - skip);
     }
 
     public byte[] ReadFile(string path)

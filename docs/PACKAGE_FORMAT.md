@@ -40,7 +40,10 @@ A package can't run anything. The manager carries out the steps, records what it
   "min_manager": "0.1",
 
   "settings": [ … ],
-  "install": [ … ]
+  "install": [ … ],
+
+  "docs": [ { "title": "README", "file": "docs/README.md" }, "docs/CHANGES.md" ],
+  "updates": "https://example.org/mods/feed.json"
 }
 ```
 
@@ -192,10 +195,54 @@ The step is only done when all of it holds. `platform` is any of `windows`, `pro
 The manager shows them in the window. They reach the game through `ini` steps and `when`. A boolean
 is written as `1`/`0` unless `true`/`false` say otherwise.
 
+`"section": "Hotkeys"` on a setting puts it under that heading on the mod's settings page; settings
+with the same section stand together.
+
 A `key` is a keyboard key. The player picks it by pressing it and only ever sees its name. It is
 written as the Windows key code (`119` for F8), which is what most mods for Windows games read;
 `"write": "name"` writes `F8` instead. The default can be given either way. For a mod with `"multiplayer":
 "everyone"`, values that differ from the defaults count in the fingerprint.
+
+## Documents
+
+```json
+"docs": [ { "title": "Cheat menu reference", "file": "docs/cheats.md" }, "docs/README.md" ]
+```
+
+Markdown files in the package that the player reads in the manager: a readme, a list of what each
+entry of a cheat menu does, a changelog. They aren't put into the game. Headings, paragraphs, lists,
+tables and code are drawn; the reader can filter a long document down to the rows that have a word.
+Rewording a document doesn't make the mod another build.
+
+## Updates
+
+```json
+"updates": "https://github.com/OWNER/REPO/releases/latest/download/feed.json"
+```
+
+The address of a feed file. The manager reads it (on start, when that is switched on, and on "Check
+for updates") and offers what is newer than what the player has, under Downloads. Nothing about the
+player is sent: the manager fetches a file.
+
+The feed is made by `gdimm feed FOLDER` from a folder of released `.gdimod` and `.gdiplugin` files.
+It lists the newest release of each (test builds are left out), with its hash:
+
+```json
+{ "format": "gdimm-feed-1",
+  "packages": [ { "kind": "mod", "id": "gome.randomai", "name": "RandomAI", "version": "1.5.1",
+                  "url": "RandomAI 1.5.1.gdimod", "sha256": "…", "size": 82514 } ] }
+```
+
+Put `feed.json` and the files anywhere that serves plain files: a GitHub release, a web folder, a
+folder on a network share (then the address is the path to `feed.json`). A `url` without an address
+of its own is looked for next to the feed; `gdimm feed FOLDER --base-url URL` writes full addresses
+for files that are kept somewhere else. One feed can serve all of someone's mods.
+
+A download is checked against the feed's hash, and again against the mod's own index when it is
+installed. Installing puts the new version in the list; Apply puts it in the game.
+
+On GitHub, check the names it gives the uploaded files (it changes some characters, spaces among
+them): the feed must name them as they end up. This hasn't been tried yet.
 
 ## Versions
 
@@ -225,7 +272,7 @@ written as the Windows key code (`119` for F8), which is what most mods for Wind
 | `<game>/.gdimm/state.json` | every file it changed: what was there before, what it put there, which mods own it |
 | `<game>/.gdimm/originals/` | the game's own files that were replaced, named by their SHA-256 |
 | `<game>/.gdimm/journal.jsonl` | only during an Apply: what each file is about to become |
-| the user's data folder (`%APPDATA%\GDIMM`, `~/.local/share/gdimm`) | the added `.gdimod` files, and `config.json`: which mods are ticked, their settings, a game folder chosen by hand |
+| the user's data folder (`%APPDATA%\GDIMM`, `~/.local/share/gdimm`) | `mods/`: the added `.gdimod` files. `plugins/`: the added plugins, unpacked. `downloads/`: newer versions not yet installed. `config.json`: which mods are on, their settings, a game folder chosen by hand, the manager's own settings |
 
 The record is in the game folder so it stays with the game when the manager is moved or replaced.
 When every mod is off, `.gdimm` is deleted. A folder named `gdimm-data` next to the program is used

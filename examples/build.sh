@@ -41,6 +41,8 @@ pull "$A" dinput.dll "$STAGE/amrts-steamnet/windows/dinput.dll"
 
 stage overlord2-cheatmenu
 cp "$ROOT/../Overlord 2 Cheats/dist/cheatmenu.asi" "$STAGE/overlord2-cheatmenu/files/"
+mkdir -p "$STAGE/overlord2-cheatmenu/docs"
+cp "$ROOT/examples/overlord2-cheatmenu/README.md" "$ROOT/../Overlord 2 Cheats/docs/cheats.md" "$STAGE/overlord2-cheatmenu/docs/"
 
 # no files of its own: one Wine setting
 mkdir -p "$STAGE/bfme2-linux-sync-fix"; cp "$ROOT/examples/bfme2-linux-sync-fix/mod.json" "$STAGE/bfme2-linux-sync-fix/"

@@ -99,13 +99,16 @@ public sealed record ModInfo(Package Package, bool Enabled, AppliedMod? Applied,
 
 public sealed record GameInfo(GameRef Game, GameContext? Context, string WhyNot, int ModCount);
 
-public sealed record AddResult(Package Package, string Message);
+/// <summary>What adding a file did. ModId is null for a plugin.</summary>
+public sealed record AddResult(string Message, string GameKey, string? ModId, PluginInfo? Plugin = null);
 
 /// <summary>Everything the window and the command line do goes through here.</summary>
 public sealed class Manager
 {
     public string Home { get; }
     public string ModsDir => Path.Combine(Home, "mods");
+    public string PluginsDir => Path.Combine(Home, "plugins");
+    public string DownloadsDir => Path.Combine(Home, "downloads");
     public HashCache Hashes { get; } = new();
     readonly string _configFile;
     JsonObject _config;
@@ -160,7 +163,85 @@ public sealed class Manager
         return _library = [.. newest.Values.OrderBy(p => p.Manifest.Name, StringComparer.OrdinalIgnoreCase)];
     }
 
-    public void Refresh() => _library = null;
+    public void Refresh()
+    {
+        _library = null;
+        _plugins = null;
+    }
+
+    // ---- plugins: pages of tools for one game, added like mods but made of code
+
+    List<PluginInfo>? _plugins;
+
+    public IReadOnlyList<PluginInfo> Plugins()
+    {
+        if (_plugins is not null) return _plugins;
+        var found = new List<PluginInfo>();
+        if (Directory.Exists(PluginsDir))
+        {
+            foreach (var dir in Directory.EnumerateDirectories(PluginsDir).OrderBy(d => d, StringComparer.Ordinal))
+            {
+                if (dir.EndsWith(".gdimm-new", StringComparison.Ordinal)) continue;
+                try
+                {
+                    found.Add(PluginInfo.Open(dir));
+                }
+                catch (GdimmException e)
+                {
+                    LibraryProblems.Add(e.Message);
+                }
+            }
+        }
+        return _plugins = found;
+    }
+
+    public IReadOnlyList<PluginInfo> PluginsFor(string gameKey) => [.. Plugins().Where(p => p.Game.Key == gameKey)];
+
+    AddResult AddPlugin(string path, bool allowOlder)
+    {
+        var plugin = PluginInfo.Open(path);
+        if (plugin.MinManager is { } min && min > ModVersion.Parse(ManagerInfo.Version))
+            throw new GdimmException($"{plugin.Name} needs GDIMM {min} or newer; this is {ManagerInfo.Version}.");
+        var existing = Plugins().FirstOrDefault(p => p.Id == plugin.Id);
+        string message;
+        if (existing is null) message = $"Added the plugin {plugin.Label} for {plugin.Game.Name}.";
+        else if (existing.ContentId == plugin.ContentId && existing.Version.Equals(plugin.Version)) return new AddResult($"{plugin.Label} is already there.", plugin.Game.Key, null, existing);
+        else if (plugin.Version > existing.Version) message = $"Updated the plugin {plugin.Name}: {existing.Version} → {plugin.Version}. The new one is used from the next start of the manager.";
+        else if (plugin.Version.Equals(existing.Version)) message = $"Replaced the plugin {plugin.Label} with another build of the same version number ({existing.ContentId} → {plugin.ContentId}). It is used from the next start of the manager.";
+        else if (allowOlder) message = $"Went back from {plugin.Name} {existing.Version} to {plugin.Version}. It is used from the next start of the manager.";
+        else throw new GdimmException($"The plugin {plugin.Name} {existing.Version} is already there, and this file is the older {plugin.Version}.");
+        Directory.CreateDirectory(PluginsDir);
+        var installed = plugin.InstallInto(PluginsDir);
+        Refresh();
+        return new AddResult(message, plugin.Game.Key, null, installed);
+    }
+
+    public void RemovePlugin(string id)
+    {
+        var plugin = Plugins().FirstOrDefault(p => p.Id == id) ?? throw new GdimmException($"There is no plugin '{id}'.");
+        try
+        {
+            Directory.Delete(plugin.Location, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // on Windows a loaded library can't be deleted: it goes when the manager is closed
+            File.WriteAllText(Path.Combine(plugin.Location, "plugin.json"), "");
+            throw new GdimmException($"{plugin.Name} is in use. Close the manager and start it again: it will be gone then.");
+        }
+        Refresh();
+    }
+
+    // ---- what the player chose for the manager itself
+
+    public string Option(string key, string fallback) => (_config["options"] as JsonObject)?[key]?.GetValue<string>() ?? fallback;
+
+    public void SetOption(string key, string value)
+    {
+        if (_config["options"] is not JsonObject options) _config["options"] = options = new JsonObject();
+        options[key] = value;
+        SaveConfig();
+    }
 
     public IReadOnlyList<Package> ModsFor(string gameKey) => [.. Library().Where(p => p.Manifest.Game.Key == gameKey)];
 
@@ -170,6 +251,11 @@ public sealed class Manager
     public IReadOnlyList<AddResult> Add(string path, bool allowOlder = false)
     {
         var results = new List<AddResult>();
+        if (PluginInfo.IsPluginFile(path))
+        {
+            results.Add(AddPlugin(path, allowOlder));
+            return results;
+        }
         if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && File.Exists(path))
         {
             var tmp = Path.Combine(Path.GetTempPath(), "gdimm-" + Guid.NewGuid().ToString("N"));
@@ -177,11 +263,12 @@ public sealed class Manager
             try
             {
                 using var zip = ZipFile.OpenRead(path);
-                var inside = zip.Entries.Where(e => e.Name.EndsWith(ManagerInfo.PackageExtension, StringComparison.OrdinalIgnoreCase)).ToList();
+                var inside = zip.Entries.Where(e => e.Name.EndsWith(ManagerInfo.PackageExtension, StringComparison.OrdinalIgnoreCase) ||
+                                                    e.Name.EndsWith(ManagerInfo.PluginExtension, StringComparison.OrdinalIgnoreCase)).ToList();
                 if (inside.Count == 0) throw new GdimmException($"{Path.GetFileName(path)} has no {ManagerInfo.PackageExtension} file in it. If it is a mod made for something else, it can't be added as it is.");
                 foreach (var entry in inside)
                 {
-                    var extracted = Path.Combine(tmp, Guid.NewGuid().ToString("N") + ManagerInfo.PackageExtension);
+                    var extracted = Path.Combine(tmp, Guid.NewGuid().ToString("N") + Path.GetExtension(entry.Name).ToLowerInvariant());
                     entry.ExtractToFile(extracted);
                     results.AddRange(Add(extracted, allowOlder));
                 }
@@ -206,7 +293,7 @@ public sealed class Manager
         if (existing is null) message = $"Added {package.Label} for {m.Game.Name}.";
         else if (existing.ContentId == package.ContentId && existing.Manifest.Version.Equals(m.Version))
         {
-            results.Add(new AddResult(existing, $"{package.Label} is already in the list."));
+            results.Add(new AddResult($"{package.Label} is already in the list.", m.Game.Key, m.Id));
             return results;
         }
         else if (m.Version > existing.Manifest.Version) message = $"Updated {m.Name}: {existing.Manifest.Version} → {m.Version}.";
@@ -222,8 +309,7 @@ public sealed class Manager
         if (existing is not null && File.Exists(existing.Location)) File.Delete(existing.Location);
         File.Move(destination + ".gdimm-new", destination, overwrite: true);
         Refresh();
-        var added = ModsFor(m.Game.Key).First(p => p.Manifest.Id == m.Id);
-        results.Add(new AddResult(added, message));
+        results.Add(new AddResult(message, m.Game.Key, m.Id));
         return results;
     }
 
@@ -340,14 +426,6 @@ public sealed class Manager
 
     public GameContext? Locate(GameRef game, out string whyNot) => GameContext.Locate(game, ChosenDir(game.Key), ChosenPrefix(game.Key), out whyNot);
 
-    readonly List<GameRef> _extraGames = [];
-
-    /// <summary>A game that is listed even without a mod for it, because a module of the manager is for it.</summary>
-    public void RegisterGame(GameRef game)
-    {
-        if (_extraGames.All(g => g.Key != game.Key)) _extraGames.Add(game);
-    }
-
     /// <summary>The games there are mods for in the library.</summary>
     public IReadOnlyList<GameInfo> Games()
     {
@@ -359,16 +437,19 @@ public sealed class Manager
             var ctx = Locate(game, out var whyNot);
             games.Add(new GameInfo(game, ctx, whyNot, group.Count()));
         }
-        foreach (var game in _extraGames.Where(e => games.All(g => g.Game.Key != e.Key)))
+        // a game that only has a plugin so far
+        foreach (var plugin in Plugins().Where(p => games.All(g => g.Game.Key != p.Game.Key)).ToList())
         {
-            // only when it is on this PC: a module for a game the player doesn't have is not worth a line
-            var ctx = Locate(game, out var whyNot);
-            if (ctx is not null) games.Add(new GameInfo(game, ctx, whyNot, 0));
+            var ctx = Locate(plugin.Game, out var whyNot);
+            games.Add(new GameInfo(plugin.Game, ctx, whyNot, 0));
         }
         return [.. games.OrderBy(g => g.Game.Name, StringComparer.OrdinalIgnoreCase)];
     }
 
     public GameInfo Game(string gameKey) => Games().FirstOrDefault(g => g.Game.Key == gameKey) ?? throw new GdimmException($"There are no mods for '{gameKey}' in the list.");
+
+    /// <summary>What starts the game, for the system to open: Steam's own address for it. null for a game Steam doesn't run.</summary>
+    public static string? PlayAddress(GameInfo game) => game.Game.SteamAppId is { } id && game.Context is { BuildId: not null } ? "steam://rungameid/" + id : null;
 
     /// <summary>A game by its key, its Steam number, or a part of its name.</summary>
     public GameInfo FindGame(string text)
@@ -379,6 +460,7 @@ public sealed class Manager
         // "gome": the first part of its mods' ids, or the name's initials
         if (hits.Count == 0)
             hits = [.. games.Where(g => ModsFor(g.Game.Key).Any(p => p.Manifest.Id.StartsWith(text + ".", StringComparison.OrdinalIgnoreCase)) ||
+                PluginsFor(g.Game.Key).Any(p => p.Id.StartsWith(text + ".", StringComparison.OrdinalIgnoreCase)) ||
                 string.Concat(g.Game.Name.Split([' ', '-', ':'], StringSplitOptions.RemoveEmptyEntries).Select(w => w[0])).Equals(text, StringComparison.OrdinalIgnoreCase))];
         return hits.Count switch
         {
