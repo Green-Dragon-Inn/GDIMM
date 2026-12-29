@@ -104,6 +104,8 @@ public partial class MainWindow : Window
             if (paths is { Count: > 0 }) await AddFiles(paths);
         });
 
+        SizeChanged += (_, _) => Fit();
+        MainScroll.SizeChanged += (_, _) => Fit();
         ScanDownloads();
         var games = _manager.Games();
         _gameKey = games.FirstOrDefault(g => g.Game.Name == Environment.GetEnvironmentVariable("GDIMM_SHOW_GAME"))?.Game.Key ?? games.FirstOrDefault()?.Game.Key;
@@ -201,7 +203,9 @@ public partial class MainWindow : Window
         CheckProgramFile();
         RenderNav();
         var offset = MainScroll.Offset;
-        MainHost.MaxWidth = _page is "config" or "options" ? 1000 : 1280;
+        // the Library's tiles and the mod list use all the width there is; lines of text and settings get no longer than is easy to read
+        MainHost.MaxWidth = _page is "library" or "mods" ? double.PositiveInfinity : ReadingWidth;
+        _fit = null;
         MainHost.Content = _page switch
         {
             "mods" => PageMods(),
@@ -212,8 +216,32 @@ public partial class MainWindow : Window
             "plugin" => PagePlugin(),
             _ => PageLibrary(),
         };
+        Fit();
         Dispatcher.UIThread.Post(() => MainScroll.Offset = offset, DispatcherPriority.Loaded);
         RenderStatus();
+    }
+
+    // ---- the window's size
+
+    const double ReadingWidth = 1200;
+    const double NavWide = 240, NavNarrow = 52;
+    bool _navNarrow;
+    /// <summary>How the page that shows arranges itself in a given width; null for a page that needs nothing done.</summary>
+    Action<double>? _fit;
+
+    /// <summary>The window has another size: the list on the left folds to its icons when it gets narrow, and the page rearranges itself.</summary>
+    void Fit()
+    {
+        var narrow = Bounds.Width is > 0 and < 1008;
+        if (narrow != _navNarrow)
+        {
+            _navNarrow = narrow;
+            Shell.ColumnDefinitions[0].Width = new GridLength(narrow ? NavNarrow : NavWide);
+            RenderNav();
+        }
+        // before the window is on screen nothing has a size yet: go by the one it is going to have
+        var room = MainScroll.Bounds.Width > 0 ? MainScroll.Bounds.Width : Width - NavWide;
+        _fit?.Invoke(Math.Max(0, room - MainHost.Margin.Left - MainHost.Margin.Right));
     }
 
     void RenderNav()
@@ -222,18 +250,21 @@ public partial class MainWindow : Window
         NavBottom.Children.Clear();
         Button Item(string label, Control icon, bool current, Action click, Control? extra = null, double indent = 0)
         {
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto") };
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("3,Auto,*,Auto") };      // the mark has its place always: nothing moves when it shows
             var mark = new Border { IsVisible = current };
             mark.Classes.Add("mark");
             grid.Children.Add(mark);
-            icon.Margin = new Thickness(9 + indent, 0, 14, 0);
-            Grid.SetColumn(icon, 1);
-            grid.Children.Add(icon);
+            // line icons are 16 wide and the games' icons 20: both stand in the middle of the same place
+            icon.HorizontalAlignment = HorizontalAlignment.Center;
+            var place = new Panel { Width = 20, Children = { icon }, Margin = new Thickness(_navNarrow ? 8 : 4 + indent, 0, 12, 0) };
+            Grid.SetColumn(place, 1);
+            grid.Children.Add(place);
             var text = Ui.Text(label, wrap: false);
             text.VerticalAlignment = VerticalAlignment.Center;
+            text.IsVisible = !_navNarrow;
             Grid.SetColumn(text, 2);
             grid.Children.Add(text);
-            if (extra is not null)
+            if (extra is not null && !_navNarrow)
             {
                 extra.Margin = new Thickness(6, 0, 10, 0);
                 extra.VerticalAlignment = VerticalAlignment.Center;
@@ -263,13 +294,12 @@ public partial class MainWindow : Window
         if (games.Count > 0)
         {
             NavTop.Children.Add(new Border { Height = 1, Margin = new Thickness(0, 4) }.With(b => b.Classes.Add("line")));
-            NavTop.Children.Add(Ui.Text("Games", "cap").Margin(12, 10, 12, 4));
+            if (!_navNarrow) NavTop.Children.Add(Ui.Text("Games", "cap").Margin(12, 10, 12, 4));
         }
         foreach (var game in games)
         {
             var key = game.Game.Key;
-            var dot = new Border { Width = 16, Height = 16, CornerRadius = new CornerRadius(4), Background = Ui.Cover(game.Game.Name) };
-            NavTop.Children.Add(Item(game.Game.Name, dot, false, () => PickGame(key)));
+            NavTop.Children.Add(Item(game.Game.Name, IconOf(game.Game.Name, _manager.ArtInUse(key, ArtKind.Icon), 20), false, () => PickGame(key)));
             if (key != _gameKey) continue;
             // the pages its plugins bring, under the game they are for
             foreach (var (plugin, index, page) in _plugins.PagesFor(game))
@@ -294,7 +324,7 @@ public partial class MainWindow : Window
         {
             var on = _mods.Count(m => m.Enabled);
             var state = _game.Context is null ? "Game not found" : _applying ? "Applying…" : _plan is { CanApply: false } ? "Can't apply as it is" : Pending ? "Changes not applied" : "Applied";
-            StatusLeft.Text = $"{_game.Game.Name}: {on} of {_mods.Count} mods on · {state} · Fingerprint {Fingerprint.Of(AppliedNow)}";
+            StatusLeft.Text = $"{_game.Game.Name}: {on} of {_mods.Count} mods on · {state} · {Fingerprint.MultiplayerLabel} {Fingerprint.Of(AppliedNow)}";
         }
     }
 
@@ -561,15 +591,18 @@ public partial class MainWindow : Window
         Render();
     }
 
-    /// <summary>Where a game is, as buttons: for the page of a game that wasn't found, and the advanced details.</summary>
-    IEnumerable<Control> WhereButtons(GameInfo game)
+    /// <summary>What can be done about where a game is.</summary>
+    IEnumerable<(string Label, string? Icon, Action Do)> WhereActions(GameInfo game)
     {
-        yield return Ui.Btn(game.Context is null ? "Select folder" : "Change game folder", "folder", click: async () => await ChooseGameFolder(game));
+        yield return (game.Context is null ? "Select folder" : "Change game folder", "folder", async () => await ChooseGameFolder(game));
         if (_manager.ChosenDir(game.Game.Key) is not null && game.Game.SteamAppId is not null)
-            yield return Ui.Btn("Find it through Steam again", click: () => Change(() => _manager.SetChosenDir(game.Game, null), game));
+            yield return ("Find it through Steam again", null, () => Change(() => _manager.SetChosenDir(game.Game, null), game));
         if (!OperatingSystem.IsWindows() && game.Context is { Platform: "proton" })
-            yield return Ui.Btn(game.Context.PrefixDir is null ? "Select Wine prefix" : "Change Wine prefix", click: async () => await ChoosePrefix(game));
+            yield return (game.Context.PrefixDir is null ? "Select Wine prefix" : "Change Wine prefix", null, async () => await ChoosePrefix(game));
     }
+
+    /// <summary>The same as buttons: for the page of a game that wasn't found, and the advanced details.</summary>
+    IEnumerable<Control> WhereButtons(GameInfo game) => WhereActions(game).Select(a => Ui.Btn(a.Label, a.Icon, click: a.Do));
 
     // ---- updates
 

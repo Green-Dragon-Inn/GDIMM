@@ -2,10 +2,11 @@
   "format": "gdimm-plugin-1",
   "id": "ats.convoy",
   "name": "ATS Convoy",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "authors": ["NorthernCalamari"],
   "description": "Convoy saves with perks you set, perk codes and crew codes, and starting the game with only the states and cargo packs the whole crew has.",
-  "game": { "steam_appid": 270880, "name": "American Truck Simulator", "probe": ["bin/linux_x64/amtrucks", "bin/win_x64/amtrucks.exe"] },
+  "game": { "steam_appid": 270880, "name": "American Truck Simulator", "probe": ["bin/linux_x64/amtrucks", "bin/win_x64/amtrucks.exe"],
+            "icon": "art/icon.png", "banner": "art/banner.jpg" },
   "assembly": "AtsConvoyPlugin.dll",
   "type": "AtsConvoyPlugin.Plugin",
   "min_manager": "0.2"

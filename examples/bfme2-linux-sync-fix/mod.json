@@ -2,13 +2,14 @@
   "format": "gdimm-1",
   "id": "bfme2.linux-sync-fix",
   "name": "Linux sync fix",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "authors": ["NorthernCalamari"],
   "description": "On Linux, multiplayer games went \"Out of Synch\" after a few minutes. Wine used its own C runtime instead of the msvcr71.dll that comes with the game, and the two don't calculate exactly alike. This tells Wine to use the game's.",
   "changes": ["Wine loads the game's own msvcr71.dll"],
 
   // not a Steam game: it has an id of our own, and the player chooses its folder once
-  "game": { "id": "bfme2", "name": "The Battle for Middle-earth II", "probe": "lotrbfme2.exe" },
+  "game": { "id": "bfme2", "name": "The Battle for Middle-earth II", "probe": "lotrbfme2.exe",
+            "icon": "art/icon.png", "banner": "art/banner.jpg" },
 
   // only the Linux players need it, and it changes nothing about the game's data
   "multiplayer": "local",

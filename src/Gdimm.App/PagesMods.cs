@@ -103,7 +103,16 @@ public partial class MainWindow
             left.Children.Add(new SelectableTextBlock { Text = string.Join("\n", facts), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 8, 0, 0), Opacity = 0.75 }.With(t => t.Classes.Add("mono")));
             var where = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
             foreach (var button in WhereButtons(game)) where.Children.Add(button.Margin(0, 0, 8, 4));
-            if (game.Context is { } found) where.Children.Add(Ui.Btn("Open game folder", "folder", click: () => OpenFolder(found.GameDir)));
+            if (game.Context is { } found)
+            {
+                where.Children.Add(Ui.Btn("Open game folder", "folder", click: () => OpenFolder(found.GameDir)).Margin(0, 0, 8, 4));
+                where.Children.Add(Ui.Btn("Copy mod list", "copy", click: async () =>
+                {
+                    if (Clipboard is null) return;
+                    await Clipboard.SetTextAsync(_manager.Report(game));
+                    Say("Copied the list of mods in the game. A friend can paste it next to their fingerprint and sees what differs.");
+                }, tip: "The mods in the game with their versions, builds and settings, to paste into a chat").Margin(0, 0, 8, 4));
+            }
             left.Children.Add(where);
             // other ids whose mods are shown here, because they turned out to be this game
             foreach (var joined in _manager.JoinedTo(game.Game.Key))
@@ -123,38 +132,83 @@ public partial class MainWindow
         _paneHost.Content = ModPane();
         var pane = Ui.Card(_paneHost, round: true, padding: new Thickness(16));
         pane.VerticalAlignment = VerticalAlignment.Top;
-        var split = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,340") };
+        var split = new Grid { ColumnDefinitions = new ColumnDefinitions("*"), RowDefinitions = new RowDefinitions("Auto,Auto") };
         split.Children.Add(left);
-        Grid.SetColumn(pane, 2);
         split.Children.Add(pane);
+        // the details stand beside the list and get wider with the window; when there is no room for both, they go below it
+        _fit = width =>
+        {
+            var beside = width >= (_adv ? 1000 : 920);
+            split.ColumnDefinitions = beside ? [new ColumnDefinition(1, GridUnitType.Star), new ColumnDefinition(Math.Clamp(width * 0.32, 330, 560), GridUnitType.Pixel)] : [new ColumnDefinition(1, GridUnitType.Star)];
+            Grid.SetColumn(pane, beside ? 1 : 0);
+            Grid.SetRow(pane, beside ? 0 : 1);
+            pane.Margin = beside ? new Thickness(12, 0, 0, 0) : new Thickness(0, 12, 0, 0);
+        };
         page.Children.Add(split);
         return page;
     }
 
     // ---- the fingerprint
 
+    /// <summary>
+    /// A fingerprint as a label with a small copy button in it. The text itself can be selected and copied like any other;
+    /// a double click takes all of it (the hyphen would end a word).
+    /// </summary>
+    Border FingerprintLabel(string name, string code, bool usable = true)
+    {
+        var text = new SelectableTextBlock { Text = code, VerticalAlignment = VerticalAlignment.Center };
+        text.Classes.Add("fpc");
+        text.DoubleTapped += (_, _) => text.SelectAll();
+        var copy = Ui.Btn(null, "copy", "ghost mini", tip: "Copy");
+        copy.Click += async (_, _) =>
+        {
+            if (Clipboard is null) return;
+            await Clipboard.SetTextAsync(code);
+            Say($"Copied {code}, the {name}.");
+            copy.Content = Ui.Icon("check", 14, "okc");
+            await Task.Delay(1500);
+            copy.Content = Ui.Icon("copy", 14);
+        };
+        copy.Content = Ui.Icon("copy", 14);
+        copy.IsEnabled = usable;
+        var label = new Border { Child = Ui.Row(4, text, copy), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
+        label.Classes.Add("chip");
+        label.Classes.Add("copyable");
+        return label;
+    }
+
+    /// <summary>The two fingerprints, one above the other.</summary>
+    Grid Fingerprints(IReadOnlyList<AppliedMod> applied, string? classes = null, bool usable = true)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), RowDefinitions = new RowDefinitions("Auto,Auto"), RowSpacing = 4, ColumnSpacing = 10 };
+        void Line(int row, string name, string code, string tip)
+        {
+            var label = Ui.Text(name, classes, wrap: false);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            ToolTip.SetTip(label, tip);
+            var value = FingerprintLabel(name, code, usable);
+            Grid.SetRow(label, row);
+            Grid.SetRow(value, row);
+            Grid.SetColumn(value, 1);
+            grid.Children.Add(label);
+            grid.Children.Add(value);
+        }
+        Line(0, Fingerprint.AllLabel, Fingerprint.OfAll(applied), "Every mod in the game. The same code: exactly the same mods and settings.");
+        Line(1, Fingerprint.MultiplayerLabel, Fingerprint.Of(applied), "Only the mods that everyone needs. The same code: you can play together.");
+        return grid;
+    }
+
     Control FingerprintBox()
     {
         var applied = AppliedNow;
         var counted = applied.Count(a => a.Multiplayer == Multiplayer.Everyone);
-        var code = new Border { Child = new SelectableTextBlock { Text = Fingerprint.Of(applied) }.With(t => t.Classes.Add("fpc")), VerticalAlignment = VerticalAlignment.Center };
-        code.Classes.Add("chip");
-        var title = Ui.Row(8, Ui.Text("Fingerprint").With(t => t.VerticalAlignment = VerticalAlignment.Center), code);
-        var text = Ui.Column(2, title,
-            Ui.Text("Players who see the same code have the same mods in the game, in the same versions and with the same settings.", "cap"));
+        var text = Ui.Column(6, Fingerprints(applied, usable: _game?.Context is not null));
         if (_adv)
-            text.Children.Add(Ui.Text($"SHA-256 over the id, build and changed settings of {counted} mod{(counted == 1 ? "" : "s")} · mods that only change your own game are not counted", "cap mono"));
+            text.Children.Add(Ui.Text($"SHA-256 over each mod's id, build and changed settings · all: {applied.Count} mod{(applied.Count == 1 ? "" : "s")} · multiplayer: the {counted} that everyone needs", "cap mono"));
 
-        var copy = Ui.Btn("Copy", click: async () =>
-        {
-            if (_game?.Context is null || Clipboard is null) return;
-            await Clipboard.SetTextAsync(_manager.Report(_game));
-            Say($"Copied the fingerprint {Fingerprint.Of(AppliedNow)} and the list of mods. Paste it into your chat.");
-        }, tip: "Copies the code and the list of mods behind it");
-        copy.IsEnabled = _game?.Context is not null;
         var paste = new TextBox { Watermark = "Paste a friend's code", Text = _fpCompare, Width = 190, MaxHeight = 32, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap };
         paste.Classes.Add("mono");
-        ToolTip.SetTip(paste, "Their 8 characters, or everything their Copy button gave them: then you also see what differs");
+        ToolTip.SetTip(paste, "Either of their two fingerprints. Or the text from their “Copy mod list” (in the advanced details): then you also see what differs");
         paste.TextChanged += (_, _) =>
         {
             _fpCompare = paste.Text ?? "";
@@ -166,17 +220,18 @@ public partial class MainWindow
         _fpResult.VerticalAlignment = VerticalAlignment.Center;
 
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-        grid.Children.Add(Ui.Icon("hash").Margin(0, 0, 12, 0));
+        grid.Children.Add(Ui.Icon("hash").Margin(0, 0, 14, 0));
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
-        var controls = Ui.Row(8, copy, paste, _fpResult).Margin(12, 0, 0, 0);
+        var controls = Ui.Row(8, _fpResult, paste)      // the result comes and goes on the left: the box stays where it is
+            .Margin(12, 0, 0, 0);
         controls.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(controls, 2);
         grid.Children.Add(controls);
         return Ui.Column(0, Ui.Card(grid, padding: new Thickness(12, 10)), _fpDetails).Margin(0, 0, 0, 8);
     }
 
-    /// <summary>What a pasted code or a pasted Copy text says about the two games.</summary>
+    /// <summary>What a pasted fingerprint, or a pasted list of mods, says about the two games.</summary>
     Control? CompareResult(out Control? details)
     {
         details = null;
@@ -186,15 +241,18 @@ public partial class MainWindow
         if (Fingerprint.ParseReport(text) is { } theirs)
         {
             var differences = Fingerprint.Compare(mine, theirs);
-            if (differences.Count == 0) return Ui.Pill("Same mods", "ok", "check");
+            if (differences.Count == 0) return theirs.All == Fingerprint.OfAll(mine) ? Ui.Pill("All mods the same", "ok", "check") : Ui.Pill("Same multiplayer mods", "ok", "check");
             details = Ui.Note("warn", [Ui.Rich(true, $"Theirs is {theirs.Fingerprint}.", " What differs:"), .. differences.Select(d => Ui.Text("•  " + d))]).Margin(0, 0, 0, 0);
             return Ui.Pill("Different mods", "warn", "warn");
         }
         var code = Regex.Match(text.ToUpperInvariant(), @"^([0-9A-F]{4})-?([0-9A-F]{4})$|^VANILLA$|^NORMAL$");
         if (!code.Success) return Ui.Text("A code looks like 4F62-58BE.", "cap");
         var their = code.Groups[1].Success ? code.Groups[1].Value + "-" + code.Groups[2].Value : Fingerprint.Vanilla;
-        if (their == Fingerprint.Of(mine)) return Ui.Pill("Same mods", "ok", "check");
-        details = Ui.Note(null, Ui.Text("To see which mod differs, ask them to press Copy and paste everything it gives them here.", "cap"));
+        // a code of theirs that is my multiplayer one means the same mods that everyone needs, whichever of the two they sent
+        if (their == Fingerprint.Of(mine)) return Ui.Pill("Same multiplayer mods", "ok", "check");
+        if (their == Fingerprint.OfAll(mine)) return Ui.Pill("All mods the same", "ok", "check");
+        details = Ui.Note(null, Ui.Text($"To play together, compare the {Fingerprint.MultiplayerLabel}: mods that only change someone's own game don't count in it. " +
+                                        "To see which mod differs, ask them for “Copy mod list” (on their Mods page, with “Advanced details” on) and paste that here.", "cap"));
         return Ui.Pill("Different mods", "warn", "warn");
     }
 

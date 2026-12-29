@@ -34,6 +34,7 @@ Don't build any of this into a mod or its installer. Declare it in `mod.json` an
 | Refuses to change a running game; notices Steam's Verify, a game update, an antivirus deletion, and repairs with Apply | nothing |
 | Checks requirements and conflicts between mods; switches on what a mod needs | `requires`, `conflicts` |
 | Gives players a fingerprint to compare, so they know they have the same mods before they play together | `multiplayer` |
+| Shows the game with its own icon and banner | `game.icon`, `game.banner` |
 | Keeps every version a player was given; going back to an older one is a choice in the window | a proper `version` |
 | Shows the mod's readme and reference texts in its window | `docs` |
 | Offers newer versions from where you publish them | `updates` |
@@ -115,6 +116,11 @@ same way, or players see two games.
   Windows and a Linux version lists both: `["bin/linux_x64/amtrucks", "bin/win_x64/amtrucks.exe"]`.
 - `"tested_builds": ["26010708"]` (Steam build ids, from `gdimm-cli steam`) makes the manager warn on
   another build. It doesn't refuse.
+
+**The game's pictures.** Add `"icon": "art/icon.png", "banner": "art/banner.jpg"` to `"game"`. Ours are
+in [`../art/`](../art), a folder per game, 128×128 and 924×348: use those, so that every mod for a game
+brings the same ones. For a game that isn't there, add it to `art/make.sh` with the address of the
+publisher's store art. Sizes and limits: [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md).
 
 ## The steps, by what you are trying to do
 
@@ -232,11 +238,13 @@ version).
 
 ## Who needs it: `multiplayer`
 
-| | Means | Fingerprint |
+| | Means | Fingerprint (Multiplayer) |
 |---|---|---|
 | `"everyone"` | every player in a game needs the same build with the same settings, or it goes out of sync or refuses to connect | counted |
 | `"host"` | only the host needs it | not counted |
 | `"local"` (default) | changes only one's own game or screen | not counted |
+
+Fingerprint (All Mods) counts all three kinds.
 
 Get this right. `everyone` on a cosmetic mod makes friends' fingerprints differ for no reason;
 `local` on a mod that changes the simulation lets them start a game that will break.
@@ -253,6 +261,8 @@ Get this right. `everyone` on a cosmetic mod makes friends' fingerprints differ 
   `.gdimm-releases.json` in the mod's folder. **Commit that file.** Releasing a version number again
   with other contents is refused. `--bump patch|minor|major` raises the version in `mod.json` first.
 - When the mod's folder is in a git repository, the commit is stamped into the package.
+- Packing the same mod again with other pictures or texts needs a new number, too. Somebody else's mod, or one whose
+  own program shows its version, gets a fourth number: `1.5.0.1`.
 
 On the player's side, **every version they were given is kept**. Dropping a file on the window makes
 that the version in use, whether it is newer or older than what was there, and Apply puts it in the
@@ -319,20 +329,22 @@ project tests its mod.
 - [ ] Settings have labels a player understands, and hotkeys are of type `key`.
 - [ ] One package covers Windows and Linux (`when`), and a proxy DLL has its `dll-override`.
 - [ ] No modified copy of the game's exe is in the package; a `delta` is.
+- [ ] The game has its icon and banner.
 - [ ] `gdimm-cli pack --release`, and `.gdimm-releases.json` is committed.
 
 ## In a project's build script
 
 ```bash
 # at the end of scripts/build.sh: stage the mod's files next to its mod.json, then pack
-GDIMM=~/Modding/GDIMM/dist/GDIMM-0.2.0-linux/gdimm-cli
-rm -rf package/files package/docs && mkdir -p package/files/BepInEx/plugins package/docs
+GDIMM=~/Modding/GDIMM/dist/GDIMM-0.4.0-linux/gdimm-cli
+rm -rf package/files package/docs && mkdir -p package/files/BepInEx/plugins package/docs package/art
+cp ~/Modding/GDIMM/art/crime-scene-cleaner/{icon.png,banner.jpg} package/art/
 cp build/CSCoop.dll package/files/BepInEx/plugins/
 cp docs/PLAYING.md package/docs/README.md
 "$GDIMM" try package && "$GDIMM" pack package -o dist/ "$@"       # pass --release (and --bump) through
 ```
 
-Keep `mod.json` (and `.gdimm-releases.json`) in git; the staged `files/` are build output.
+Keep `mod.json` (and `.gdimm-releases.json`) in git; the staged `files/`, `docs/` and `art/` are build output.
 
 ## What goes wrong
 

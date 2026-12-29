@@ -289,11 +289,15 @@ static class Program
         var before = manager.State(plan.Context).Applied.Select(a => a.Id).ToHashSet();
         manager.Apply(plan);
         var applied = manager.State(plan.Context).Applied;
-        Console.WriteLine(applied.Count == 0 ? $"Done. {game.Game.Name} is the normal game again." : $"Done. Fingerprint: {Fingerprint.Of(applied)}");
+        Console.WriteLine(applied.Count == 0 ? $"Done. {game.Game.Name} is the normal game again." : "Done.");
+        foreach (var line in Fingerprints(applied)) Console.WriteLine(line);
         foreach (var mod in manager.Mods(manager.Game(game.Game.Key)).Where(m => m.Applied is not null && !before.Contains(m.Id) && m.Manifest.AfterInstall is not null))
             Console.WriteLine($"{mod.Manifest.Name}: {mod.Manifest.AfterInstall}");
         return 0;
     }
+
+    static string[] Fingerprints(IReadOnlyList<AppliedMod> applied) =>
+        [$"{Fingerprint.AllLabel}:    {Fingerprint.OfAll(applied)}", $"{Fingerprint.MultiplayerLabel}: {Fingerprint.Of(applied)}"];
 
     static int CheckUpdates(Manager manager, bool install)
     {
@@ -336,11 +340,12 @@ static class Program
         var game = manager.FindGame(args[0]);
         var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
         var text = args.Count > 1 ? File.ReadAllText(args[1]) : Console.In.ReadToEnd();
-        var theirs = Fingerprint.ParseReport(text) ?? throw new GdimmException("That isn't a GDIMM status. Ask your friend for what 'Copy' (or gdimm-cli status) gives.");
+        var theirs = Fingerprint.ParseReport(text) ?? throw new GdimmException("That isn't a GDIMM status. Ask your friend for what gdimm-cli status gives (in the window: \"Copy mod list\", with the advanced details on).");
         var mine = manager.State(ctx).Applied;
         var differences = Fingerprint.Compare(mine, theirs);
         Console.WriteLine($"You: {Fingerprint.Of(mine)}   They: {theirs.Fingerprint}");
-        if (differences.Count == 0) Console.WriteLine("The same. You can play together.");
+        if (differences.Count == 0) Console.WriteLine("The same mods that everyone needs. You can play together.");
+        if (differences.Count == 0 && theirs.All is { } all) Console.WriteLine(all == Fingerprint.OfAll(mine) ? "All the other mods are the same, too." : "The mods that not everyone needs differ, which doesn't matter for playing together.");
         foreach (var difference in differences) Console.WriteLine("  " + difference);
         return differences.Count == 0 ? 0 : 3;
     }
@@ -520,8 +525,24 @@ static class Program
             Console.WriteLine($"  A test build. For the file you hand to friends: gdimm-cli pack \"{args[0]}\" --release" +
                               (releasedAs is not null ? " --bump patch   (" + manifest.Version + " is already out)" : ""));
         else if (release) Console.WriteLine($"  Released. {Path.GetFileName(LedgerFile(dir))} records it: commit that file with the mod.");
+        ArtNotes(package.Manifest.Game, package.ReadFile);
         if (hint is not null) Console.WriteLine("\nnote: " + hint);
         return 0;
+    }
+
+    /// <summary>What a packed mod or plugin brings as pictures of its game, and what could be better about them.</summary>
+    static void ArtNotes(GameRef game, Func<string, byte[]> read)
+    {
+        if (game.Icon is null || game.Banner is null)
+            Console.WriteLine($"  Without {(game.Icon is null && game.Banner is null ? "an icon or a banner" : game.Icon is null ? "an icon" : "a banner")} for the game (optional): \"game\": {{ \"icon\": \"art/icon.png\", \"banner\": \"art/banner.jpg\" }}");
+        foreach (var kind in ArtRules.Kinds)
+            if (game.Picture(kind) is { } path && ArtRules.Advice(kind, read(path)) is { } advice) Console.WriteLine("  note: " + advice);
+    }
+
+    static string ArtLine(ArtKind kind, string path, byte[] data)
+    {
+        var size = ArtRules.Measure(data);
+        return $"{ArtRules.Word(kind)}: {path}  ({size?.Width}×{size?.Height}, {data.Length / 1024.0:0.#} KB)";
     }
 
     /// <summary>The same rules as for a mod: a test build is labelled, a released version number is never reused for other contents.</summary>
@@ -567,6 +588,7 @@ static class Program
         Console.WriteLine(outFile);
         Console.WriteLine($"  plugin {packed.Name} {packed.Version}  build {packed.ContentId}  ({packed.Files.Count} files, {new FileInfo(outFile).Length / 1024.0:0.#} KB)");
         if (label is not null) Console.WriteLine($"  A test build. For the file you hand to friends: gdimm-cli pack \"{shown}\" --release");
+        ArtNotes(packed.Game, packed.ReadFile);
         if (hint is not null) Console.WriteLine("\nnote: " + hint);
         return 0;
     }
@@ -583,6 +605,8 @@ static class Program
             if (plugin.Description.Length > 0) Console.WriteLine("\n" + plugin.Description);
             Console.WriteLine($"\nA plugin is a program: {plugin.AssemblyFile}, class {plugin.TypeName}. It can do whatever you can.");
             foreach (var file in plugin.Files.Values) Console.WriteLine($"  {file.Path}  ({file.Size} bytes)");
+            foreach (var kind in ArtRules.Kinds)
+                if (plugin.Art(kind) is { } picture) Console.WriteLine(ArtLine(kind, picture.Path, plugin.ReadFile(picture.Path)));
             return 0;
         }
         var package = Package.Open(args[0]);
@@ -602,6 +626,7 @@ static class Program
         if (m.Requires.Count > 0) Console.WriteLine("needs: " + string.Join(", ", m.Requires.Select(r => r.Id + (r.Range is null ? "" : " " + r.Range))));
         if (m.Conflicts.Count > 0) Console.WriteLine("not together with: " + string.Join(", ", m.Conflicts));
         if (m.Settings.Count > 0) Console.WriteLine("settings: " + string.Join(", ", m.Settings.Select(s => $"{s.Id} ({s.Type.ToString().ToLowerInvariant()}, default {s.Default})")));
+        foreach (var (kind, picture) in package.Art) Console.WriteLine(ArtLine(kind, picture.Path, package.ReadFile(picture.Path)));
         Console.WriteLine("\nsteps:");
         foreach (var op in m.Install)
         {
@@ -725,7 +750,7 @@ static class Program
             foreach (var change in plan.Changes) Console.WriteLine("  " + change);
             manager.Apply(plan);
             var applied = manager.State(ctx).Applied;
-            Console.WriteLine($"Fingerprint: {Fingerprint.Of(applied)}");
+            foreach (var line in Fingerprints(applied)) Console.WriteLine(line);
             foreach (var mod in mods.Where(m => m.Manifest.Settings.Count > 0))
                 Console.WriteLine($"{mod.Manifest.Name} has settings ({string.Join(", ", mod.Manifest.Settings.Select(s => s.Id))}): they were tried at their defaults.");
             var skipped = mods.SelectMany(m => m.Manifest.Install).Count(op => op.When?.Platforms is { Count: > 0 } only && !only.Contains(ctx.Platform));

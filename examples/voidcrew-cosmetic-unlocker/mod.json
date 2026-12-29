@@ -2,10 +2,11 @@
   "format": "gdimm-1",
   "id": "voidcrew.cosmetic-unlocker",
   "name": "Cosmetic Unlocker",
-  "version": "1.0.0",
+  "version": "1.0.0.1",
   "authors": ["SpookyJello"],
   "description": "Unlocks every earnable cosmetic in the locker: suits, helmets, armor patterns, colour schemes, projections, jetpacks, trails and emotes. Your real unlock list and cloud save are not changed.",
-  "game": { "steam_appid": 1063420, "name": "Void Crew", "probe": "Void Crew.exe" },
+  "game": { "steam_appid": 1063420, "name": "Void Crew", "probe": "Void Crew.exe",
+            "icon": "art/icon.png", "banner": "art/banner.jpg" },
   "multiplayer": "local",
   "after_install": "A message at the top of the screen says \"Cosmetic Unlocker loaded: ON\". F8 switches it on and off.",
   "install": [

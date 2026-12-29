@@ -29,7 +29,26 @@ public sealed class PluginInfo
     /// <summary>The folder (an installed or unpacked plugin) or the .gdiplugin file.</summary>
     public required string Location { get; init; }
     public required IReadOnlyDictionary<string, PayloadFile> Files { get; init; }
+    /// <summary>Made from every file but the game's pictures: new pictures alone don't make another build.</summary>
     public required string ContentId { get; init; }
+
+    /// <summary>The game's icon or banner, when the plugin brings one.</summary>
+    public PayloadFile? Art(ArtKind kind) => Game.Picture(kind) is { } path ? Files.GetValueOrDefault(path) : null;
+
+    public byte[] ReadFile(string path)
+    {
+        byte[] data;
+        if (IsFolder) data = File.ReadAllBytes(Path.Combine(Location, path.Replace('/', Path.DirectorySeparatorChar)));
+        else
+        {
+            using var zip = ZipFile.OpenRead(Location);
+            using var stream = zip.GetEntry(path)!.Open();
+            using var memory = new MemoryStream();
+            stream.CopyTo(memory);
+            data = memory.ToArray();
+        }
+        return Hashing.Sha256(data) == Files[path].Sha256 ? data : throw new GdimmException($"{Label} was changed ('{path}').");
+    }
 
     public string Label => $"{Name} {Version}";
     public bool IsFolder => Directory.Exists(Location);
@@ -69,8 +88,9 @@ public sealed class PluginInfo
         if (reader.Errors.Count > 0)
             throw new GdimmException($"{shown} has {(reader.Errors.Count == 1 ? "a problem" : reader.Errors.Count + " problems")}:\n  " + string.Join("\n  ", reader.Errors));
 
+        var pictures = ArtRules.Kinds.Select(k => game!.Picture(k)).Where(p => p is not null && p != cleanAssembly).ToHashSet();
         var hash = new StringBuilder("gdimm-plugin-content-1\n").Append(id).Append('\n');
-        foreach (var file in files.Values.OrderBy(f => f.Path, StringComparer.Ordinal)) hash.Append(file.Path).Append('|').Append(file.Size).Append('|').Append(file.Sha256).Append('\n');
+        foreach (var file in files.Values.Where(f => !pictures.Contains(f.Path)).OrderBy(f => f.Path, StringComparer.Ordinal)) hash.Append(file.Path).Append('|').Append(file.Size).Append('|').Append(file.Sha256).Append('\n');
         return new PluginInfo
         {
             Id = id, Name = name.Trim(), Version = version!, Authors = reader.StrList(root, "authors", ""), Description = reader.Str(root, "description", "") ?? "",
@@ -120,6 +140,7 @@ public sealed class PluginInfo
     public static PluginInfo Pack(string folder, string outputFile, Func<JsonObject, bool>? stamp = null)
     {
         var source = Open(folder);
+        ArtRules.CheckForPacking(source.Label, source.Game, path => source.Files.ContainsKey(path) ? source.ReadFile(path) : null);
         var manifestBytes = File.ReadAllBytes(Path.Combine(folder, "plugin.json"));
         if (stamp is not null)
         {

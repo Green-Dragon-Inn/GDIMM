@@ -2,10 +2,11 @@
   "format": "gdimm-1",
   "id": "amrts.steamnet",
   "name": "Army Men RTS SteamNet",
-  "version": "1.2.1",
+  "version": "1.2.1.1",
   "authors": ["SpookyJello"],
   "description": "Play Army Men RTS online through Steam: friends, invites and Join Game, with no port forwarding.",
-  "game": { "steam_appid": 694500, "name": "Army Men RTS", "probe": "amrts.exe" },
+  "game": { "steam_appid": 694500, "name": "Army Men RTS", "probe": "amrts.exe",
+            "icon": "art/icon.png", "banner": "art/banner.jpg" },
   "multiplayer": "everyone",
   "after_install": "amrts_steamnet.log in the game folder should say \"ready: you are <your name>\".",
   "settings": [

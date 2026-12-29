@@ -16,10 +16,12 @@ public sealed class Package
     public bool IsFolder { get; }
     public Manifest Manifest { get; }
     public IReadOnlyDictionary<string, PayloadFile> Files { get; }
+    /// <summary>The game's icon and banner, when the mod brings them. They are for the manager's window and are not among <see cref="Files"/>.</summary>
+    public IReadOnlyDictionary<ArtKind, PayloadFile> Art { get; }
 
     /// <summary>
     /// Eight hex digits that name what this build does to the game: the steps, the settings and every file's contents.
-    /// The name, description and version number are not part of it, so two builds that say "1.5.0" but differ are told apart,
+    /// The name, description, pictures and version number are not part of it, so two builds that say "1.5.0" but differ are told apart,
     /// and a re-release with only a new description is the same build.
     /// </summary>
     public string ContentId { get; }
@@ -29,12 +31,20 @@ public sealed class Package
     public long InstalledSize { get; }
     public int InstalledFiles { get; }
 
-    Package(string location, bool isFolder, Manifest manifest, Dictionary<string, PayloadFile> files)
+    /// <param name="pictures">files the index lists as pictures; in a folder they are still among the others</param>
+    Package(string location, bool isFolder, Manifest manifest, Dictionary<string, PayloadFile> files, Dictionary<string, PayloadFile>? pictures = null)
     {
         Location = location;
         IsFolder = isFolder;
         Manifest = manifest;
         Files = files;
+        var art = new Dictionary<ArtKind, PayloadFile>();
+        foreach (var kind in ArtRules.Kinds)
+            if (manifest.Game.Picture(kind) is { } path && ((pictures?.GetValueOrDefault(path) ?? files.GetValueOrDefault(path)) is { } picture)) art[kind] = picture;
+        // a picture is not one of the mod's files, unless a step happens to put that same file into the game
+        foreach (var picture in art.Values)
+            if (!NamedByStep(manifest, picture.Path)) files.Remove(picture.Path);
+        Art = art;
         CheckReferences();
         // what the mod does to the game: the files its steps name. Its documents can be reworded without becoming another build
         var used = new HashSet<string>(StringComparer.Ordinal);
@@ -49,6 +59,14 @@ public sealed class Package
         InstalledSize = files.Values.Where(f => used.Contains(f.Path)).Sum(f => f.Size);
         InstalledFiles = files.Values.Count(f => used.Contains(f.Path));
     }
+
+    static bool NamedByStep(Manifest manifest, string path) => manifest.Install.Any(op => op switch
+    {
+        CopyOp copy => path == copy.From || path.StartsWith(copy.From + "/", StringComparison.Ordinal),
+        DeltaOp delta => path == delta.Patch,
+        ArchiveOp archive => archive.Replace.Concat(archive.Add).Any(e => e.From == path),
+        _ => false,
+    });
 
     static readonly DateTimeOffset ZipTime = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
@@ -78,21 +96,25 @@ public sealed class Package
             var manifestEntry = zip.GetEntry("mod.json") ?? throw new GdimmException($"{shown} is not a GDIMM mod: there is no mod.json in it");
             var indexEntry = zip.GetEntry("index.json") ?? throw new GdimmException($"{shown} is not a GDIMM mod: there is no index.json in it (build it with 'gdimm-cli pack')");
             var manifest = Manifest.Parse(ReadText(manifestEntry), shown);
-            var files = new Dictionary<string, PayloadFile>(StringComparer.Ordinal);
             if (JsonNode.Parse(ReadText(indexEntry)) is not JsonObject index || index["files"] is not JsonObject list)
                 throw new GdimmException($"{shown} is damaged: its index.json can't be read");
-            foreach (var pair in list)
+            Dictionary<string, PayloadFile> Listed(JsonObject entries)
             {
-                var clean = PathRules.Normalize(pair.Key, pair.Key);
-                if (clean != pair.Key || pair.Value is not JsonObject info) throw new GdimmException($"{shown} is damaged: bad index entry '{pair.Key}'");
-                var size = info["size"]?.GetValue<long>() ?? -1;
-                var sha = info["sha256"]?.GetValue<string>() ?? "";
-                var entry = zip.GetEntry(pair.Key);
-                if (entry is null || entry.Length != size || sha.Length != 64)
-                    throw new GdimmException($"{shown} is damaged: '{pair.Key}' is missing or has the wrong size. Download it again");
-                files[pair.Key] = new PayloadFile(pair.Key, size, sha);
+                var files = new Dictionary<string, PayloadFile>(StringComparer.Ordinal);
+                foreach (var pair in entries)
+                {
+                    var clean = PathRules.Normalize(pair.Key, pair.Key);
+                    if (clean != pair.Key || pair.Value is not JsonObject info) throw new GdimmException($"{shown} is damaged: bad index entry '{pair.Key}'");
+                    var size = info["size"]?.GetValue<long>() ?? -1;
+                    var sha = info["sha256"]?.GetValue<string>() ?? "";
+                    var entry = zip.GetEntry(pair.Key);
+                    if (entry is null || entry.Length != size || sha.Length != 64)
+                        throw new GdimmException($"{shown} is damaged: '{pair.Key}' is missing or has the wrong size. Download it again");
+                    files[pair.Key] = new PayloadFile(pair.Key, size, sha);
+                }
+                return files;
             }
-            return new Package(Path.GetFullPath(path), false, manifest, files);
+            return new Package(Path.GetFullPath(path), false, manifest, Listed(list), Listed(index["art"] as JsonObject ?? []));
         }
         catch (InvalidDataException)
         {
@@ -172,9 +194,11 @@ public sealed class Package
         if (problems.Count > 0) throw new GdimmException($"{Label}: " + string.Join("; ", problems));
     }
 
+    PayloadFile? Find(string path) => Files.GetValueOrDefault(path) ?? Art.Values.FirstOrDefault(p => p.Path == path);
+
     public Stream OpenFile(string path)
     {
-        if (!Files.ContainsKey(path)) throw new GdimmException($"{Label}: '{path}' is not in the package");
+        if (Find(path) is null) throw new GdimmException($"{Label}: '{path}' is not in the package");
         if (IsFolder) return File.OpenRead(Path.Combine(Location, path.Replace('/', Path.DirectorySeparatorChar)));
         var zip = ZipFile.OpenRead(Location);
         return new OwningStream(zip.GetEntry(path)!.Open(), zip);
@@ -193,14 +217,14 @@ public sealed class Package
         using var memory = new MemoryStream();
         stream.CopyTo(memory);
         var data = memory.ToArray();
-        if (Hashing.Sha256(data) != Files[path].Sha256) throw new GdimmException($"{Label} is damaged ('{path}' is not what its index says). Download it again");
+        if (Hashing.Sha256(data) != Find(path)!.Sha256) throw new GdimmException($"{Label} is damaged ('{path}' is not what its index says). Download it again");
         return data;
     }
 
     /// <summary>Reads every file and compares it with the index. Done once, when a mod is added.</summary>
     public void VerifyAll()
     {
-        foreach (var file in Files.Values)
+        foreach (var file in Files.Values.Concat(Art.Values).DistinctBy(f => f.Path))
         {
             using var stream = OpenFile(file.Path);
             if (Hashing.Sha256(stream) != file.Sha256) throw new GdimmException($"{Label} is damaged ('{file.Path}' is not what its index says). Download it again");
@@ -233,6 +257,7 @@ public sealed class Package
     public static Package Pack(string folder, string outputFile, Func<JsonObject, bool>? stamp = null)
     {
         var source = Open(folder);
+        ArtRules.CheckForPacking(source.Label, source.Manifest.Game, path => source.Find(path) is null ? null : source.ReadFile(path));
         // Windows has one name for Data/Readme.txt and data/readme.txt. A mod that installs both would lose one there,
         // and the manager on Linux follows the same rule, so nobody would see it happen.
         var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -265,12 +290,14 @@ public sealed class Package
                 s.Write(data);
             }
             Add("mod.json", manifestBytes);
-            var index = new JsonObject();
-            foreach (var file in source.Files.Values.OrderBy(f => f.Path, StringComparer.Ordinal))
-                index[file.Path] = new JsonObject { ["size"] = file.Size, ["sha256"] = file.Sha256 };
-            var indexJson = new JsonObject { ["packed_by"] = "gdimm " + ManagerInfo.Version, ["content_id"] = source.ContentId, ["files"] = index };
+            // pictures have a list of their own. Managers from before 0.4 don't read it, so they see the same build with the same fingerprint
+            var pictures = source.Art.Values.Where(p => !source.Files.ContainsKey(p.Path)).DistinctBy(p => p.Path).ToList();
+            static JsonObject Index(IEnumerable<PayloadFile> files) => new(files.OrderBy(f => f.Path, StringComparer.Ordinal)
+                .Select(f => new KeyValuePair<string, JsonNode?>(f.Path, new JsonObject { ["size"] = f.Size, ["sha256"] = f.Sha256 })));
+            var indexJson = new JsonObject { ["packed_by"] = "gdimm " + ManagerInfo.Version, ["content_id"] = source.ContentId, ["files"] = Index(source.Files.Values) };
+            if (pictures.Count > 0) indexJson["art"] = Index(pictures);
             Add("index.json", Encoding.UTF8.GetBytes(indexJson.ToJsonString(new JsonSerializerOptions { WriteIndented = true })));
-            foreach (var file in source.Files.Values.OrderBy(f => f.Path, StringComparer.Ordinal))
+            foreach (var file in source.Files.Values.Concat(pictures).OrderBy(f => f.Path, StringComparer.Ordinal))
             {
                 var entry = zip.CreateEntry(file.Path, CompressionLevel.SmallestSize);
                 entry.LastWriteTime = ZipTime;

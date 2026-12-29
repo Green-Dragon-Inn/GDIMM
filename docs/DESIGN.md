@@ -105,9 +105,24 @@ see open questions.
 **The fingerprint is made from contents.** It hashes the build ids and non-default settings of the
 mods marked `"multiplayer": "everyone"`. Version numbers, names and local-only mods are not in it.
 So it can't be fooled by two different files that both say 1.5.0, and a UI mod doesn't make it
-differ. The Windows and Linux builds give the same fingerprint for the same mods (checked). In the
-window it is just "Fingerprint", in a box of its own: it is a check of the mod list, whatever the
-reason for comparing.
+differ. The Windows and Linux builds give the same fingerprint for the same mods (checked).
+
+**There are two fingerprints** (2026-12-29, the answer to an open question here). *Fingerprint
+(Multiplayer)* is the one above: a mismatch means "you can't play together". *Fingerprint (All Mods)*
+is the same calculation over every mod in the game: a match means "exactly the same list". They are
+the same code when everyone needs every mod, so a friend can send either, and a code that fits says
+what fits. The multiplayer one gives the same code as the single fingerprint of 0.3 did.
+
+**A mod brings pictures of its game, and they are not part of the mod.** An icon and a banner in
+`"game"`. They are left out of the build id, so repacking a mod with pictures doesn't split friends
+into two fingerprints, and in `index.json` they have a list of their own: 0.3 reads only the list of
+files, finds what it always found, and computes the same id. (Checked: every mod we have, repacked,
+kept its build id, and 0.3.1 computes the same ids and fingerprint from the new packages. A plugin has no such
+list: 0.3.1 shows another build id for one with pictures, which counts nowhere.) Mods can disagree
+about the pictures. That isn't a conflict: the one most mods bring is used until the player picks. The
+choice is kept as the picture's hash and the mod it came from, so it survives that mod's next version
+bringing a new picture. The banner has the shape of Steam's small capsule (231×87), because every
+Steam game has art made for it.
 
 **Games that aren't on Steam are the same thing with a folder chosen by hand.** A mod names the game
 by an id of our own instead of a Steam number, and the player points at the folder once. Nothing else
@@ -276,9 +291,9 @@ What was changed to fit what the manager really does:
 |---|---|---|
 | Deploy | **Apply** | the word the rest of the manager uses |
 | Enabled / Disabled | **On / Off** | |
-| Mod fingerprint | **Fingerprint** | |
+| Mod fingerprint | **Fingerprint (All Mods)**, **Fingerprint (Multiplayer)** | two questions, two codes |
 | Load order: a number column, move up/down, "the lower one wins" | gone | two mods that change the same file differently are refused, not ordered. See the first open question |
-| Category column | **Who needs it** (everyone, the host, just you) | a mod has no category; it does have this, and it is what the fingerprint goes by |
+| Category column | **Who needs it** (everyone, the host, just you) | a mod has no category; it does have this, and it is what the multiplayer fingerprint goes by |
 | Status: up to date / update / conflict | On, Off, **On after Apply**, Off after Apply, Settings changed, Missing requirement, Conflict, Update | what the engine knows |
 | Profile selector | gone | not built |
 | Add a game, Scan for games | **Add a mod**, Look again | a game appears with its first mod |
@@ -292,9 +307,14 @@ What was changed to fit what the manager really does:
 
 What was added: **All off**; "What it changes" for the selected mod; the notes about what happened
 behind the manager's back (Steam's Verify, a game update, a deleted file); the pasted fingerprint
-also taking a friend's whole Copy text and then saying which mod differs; plugins and their pages.
+also taking a friend's whole mod list and then saying which mod differs ("Copy mod list", in the
+advanced details); plugins and their pages; the games' own icons and banners.
 
-Not built from the mockup: the list at the left folding to icons in a narrow window.
+**The window's size** (2026-12-29). The page used to stop at 1280 and stay at the left. Now the Library
+and the mod list use all the width: tiles share a row evenly, from 324 to 460 wide, all of one height,
+and the mod's details get wider with the window. Below 920 of room the details stand under the list, and
+below 1008 the list at the left folds to its icons. Pages of text and settings stop at 1200, where lines
+get too long to read, and stand in the middle.
 
 Three things that came out of using it (2026-12-23):
 
@@ -487,10 +507,7 @@ says which files it won". The fingerprint would then have to include the order.
    differs becomes "the original" and is restored on All off. Putting the game back to stock first
    (Steam's Verify) is the clean start. Should the manager offer that check?
 6. **Is `.gdimod` the name?**
-7. **Should the fingerprint count every mod, or only the ones everyone needs?** Today a mod marked
-   as changing only your own game is left out, so a personal UI mod doesn't make two friends' codes
-   differ. If the fingerprint is to be a plain "do we have the same list", it should count them all.
-   Both are one line of code; the choice is what a mismatch should mean.
+7. *(Answered: there are two fingerprints, one for each. See Decisions.)*
 8. **Should the ATS plugin's source move to the launcher's project?** See Plugins.
 9. **Where do our releases go?** The feed works from anything that serves files. Choosing one place
    (one GitHub repository with a release per mod, say) decides the address every mod names.

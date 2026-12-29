@@ -35,7 +35,7 @@ public partial class MainWindow
         foreach (var problem in _manager.LibraryProblems) page.Children.Add(Ui.Info("crit", "warn", Ui.Text(problem)));
         foreach (var banner in SameGameBanners()) page.Children.Add(banner);
 
-        var tiles = new WrapPanel();
+        var tiles = new TileGrid();
         foreach (var game in _manager.Games()) tiles.Children.Add(GameTile(game));
         tiles.Children.Add(AddTile());
         page.Children.Add(tiles);
@@ -80,8 +80,6 @@ public partial class MainWindow
         }
     }
 
-    double TileHeight => _adv ? 322 : 262;
-
     Control GameTile(GameInfo game)
     {
         var key = game.Game.Key;
@@ -99,22 +97,18 @@ public partial class MainWindow
             catch (GdimmException) { }
         }
 
-        var cover = new Border { Height = 92, Background = Ui.Cover(game.Game.Name), Padding = new Thickness(12, 10) };
-        var coverGrid = new Grid();
-        coverGrid.Children.Add(new TextBlock { Text = Ui.Initials(game.Game.Name), FontSize = 22, FontWeight = SystemText.Bold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Bottom });
-        coverGrid.Children.Add(new Border
+        var cover = BannerOf(game.Game.Name, Picture(_manager.ArtInUse(key, ArtKind.Banner)), new CornerRadius(7, 7, 0, 0), new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(90, 0, 0, 0)), CornerRadius = new CornerRadius(9), Padding = new Thickness(7, 2),
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
             Child = new TextBlock { Text = game.Game.SteamAppId is null ? "Not on Steam" : "Steam", FontSize = 11, Foreground = Brushes.White },
         });
-        cover.Child = coverGrid;
 
         var body = new StackPanel { Spacing = 8 };
         var on = mods.Count(m => m.Enabled);
         var counts = mods.Count == 0 ? "No mods yet" : $"{on} of {mods.Count} mod{(mods.Count == 1 ? "" : "s")} on";
         if (plugins.Count > 0) counts += $" · {plugins.Count} plugin{(plugins.Count == 1 ? "" : "s")}";
-        body.Children.Add(Ui.Column(0, Ui.Text(game.Game.Name, "b"), Ui.Text(counts, "cap")));
+        body.Children.Add(Ui.Column(0, Ui.Text(game.Game.Name, "b", wrap: false), Ui.Text(counts, "cap")));
 
         var pills = new WrapPanel();
         void Pill(Border pill) => pills.Children.Add(pill.Margin(0, 0, 6, 4));
@@ -126,12 +120,7 @@ public partial class MainWindow
         if (pills.Children.Count == 0) Pill(Ui.Pill("All good", "ok", "check"));
         body.Children.Add(pills);
 
-        if (game.Context is not null)
-        {
-            var code = new Border { Child = new SelectableTextBlock { Text = Fingerprint.Of(applied) }.With(t => t.Classes.Add("fpc")), VerticalAlignment = VerticalAlignment.Center };
-            code.Classes.Add("chip");
-            body.Children.Add(Ui.Row(8, Ui.Text("Fingerprint", "cap").With(t => t.VerticalAlignment = VerticalAlignment.Center), code));
-        }
+        if (game.Context is not null) body.Children.Add(Fingerprints(applied, "cap"));
         if (_adv)
         {
             var where = game.Context is { } c
@@ -149,10 +138,15 @@ public partial class MainWindow
         if (game.Context is null) actions.Children.Add(Ui.Btn("Select folder", "folder", "accent", async () => await ChooseGameFolder(game), game.WhyNot));
         else if (Manager.PlayAddress(game) is not null) actions.Children.Add(Ui.Btn("Play", "play", "accent", () => Play(game), "Starts the game through Steam, as it is now"));
         actions.Children.Add(Ui.Btn("Manage mods", click: () => PickGame(key)));
+        var foot = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
+        var more = MoreButton(game);
+        DockPanel.SetDock(more, Dock.Right);
+        foot.Children.Add(more);
+        foot.Children.Add(actions);
         // every tile is the same height, with its buttons at the bottom, whatever it has to say in between
         var lower = new DockPanel { Margin = new Thickness(12) };
-        DockPanel.SetDock(actions, Dock.Bottom);
-        lower.Children.Add(actions);
+        DockPanel.SetDock(foot, Dock.Bottom);
+        lower.Children.Add(foot);
         lower.Children.Add(body);
         var whole = new DockPanel();
         DockPanel.SetDock(cover, Dock.Top);
@@ -161,11 +155,27 @@ public partial class MainWindow
 
         var tile = Ui.Card(whole, round: true);
         tile.ClipToBounds = true;
-        tile.Width = 290;
-        tile.Height = TileHeight;
-        tile.Margin = new Thickness(0, 0, 12, 12);
-        tile.VerticalAlignment = VerticalAlignment.Top;
         return tile;
+    }
+
+    /// <summary>The small button on a game's tile: what else can be done with the game.</summary>
+    Button MoreButton(GameInfo game)
+    {
+        var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
+        void Item(string label, string? icon, Action click)
+        {
+            var item = new MenuItem { Header = label, Icon = icon is null ? null : Ui.Icon(icon) };
+            item.Click += (_, _) => click();
+            menu.Items.Add(item);
+        }
+        Item("Icon and banner…", "image", () => ChoosePictures(game));
+        menu.Items.Add(new Separator());
+        if (game.Context is { } found) Item("Open game folder", "folder", () => OpenFolder(found.GameDir));
+        foreach (var (label, icon, act) in WhereActions(game)) Item(label + (label.StartsWith("Find", StringComparison.Ordinal) ? "" : "…"), game.Context is null ? icon : null, act);
+        var more = Ui.Btn(null, "more", tip: $"More for {game.Game.Name}");
+        more.Flyout = menu;
+        more.Margin = new Thickness(8, 4, 0, 0);
+        return more;
     }
 
     /// <summary>Games come with their mods, so the empty tile adds a mod rather than a game.</summary>
@@ -184,8 +194,8 @@ public partial class MainWindow
         outline.Classes.Add("dash");
         var button = new Button
         {
-            Content = new Panel { Children = { outline, content } }, Width = 290, Height = TileHeight, Padding = new Thickness(0), Margin = new Thickness(0, 0, 12, 12),
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top, CornerRadius = new CornerRadius(8),
+            Content = new Panel { Children = { outline, content } }, Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch, CornerRadius = new CornerRadius(8),
         };
         button.Classes.Add("ghost");
         button.Click += async (_, _) => await PickFiles();

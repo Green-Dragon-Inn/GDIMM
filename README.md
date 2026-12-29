@@ -9,6 +9,8 @@ Apply. "All off" puts the game back exactly as it was.
 
 ![The Mods page: one game's mods with their switches and states, the selected mod's details, the fingerprint, and changes waiting to be applied](docs/screenshot.png)
 
+![The Library: a tile for each game with its banner, whether all is well, both fingerprints, and buttons](docs/library.png)
+
 ## What it does
 
 - **Finds the game through Steam**, on Windows and on Linux (Proton or the game's own Linux version).
@@ -24,10 +26,12 @@ Apply. "All off" puts the game back exactly as it was.
   that deleted a mod's file. Apply puts things right.
 - **Mod settings** in the window (numbers, tick boxes, drop-downs, text, hotkeys), written into the
   mod's ini. A hotkey is chosen by pressing the key; nobody has to know that F8 is 119.
-- **Fingerprint**: eight characters that name the set of mods in a game. They are the same exactly
-  when two players have the same builds of the mods everyone needs, with the same settings. *Copy*
-  puts it and the mod list on the clipboard; *Compare…* takes a friend's pasted text and says what
-  differs.
+- **Two fingerprints**, eight characters each: *Fingerprint (Multiplayer)* is the same for two players
+  exactly when they have the same builds of the mods everyone needs, with the same settings;
+  *Fingerprint (All Mods)* counts every mod in the game. Either can be pasted into a friend's
+  manager, which says whether it fits; with the pasted mod list it also says what differs.
+- **The game's icon and banner** come with the mods. When mods bring different ones, the player picks
+  under "⋯" on the game's tile in the Library.
 - **Changes files inside the game's archives** when they are zips under another name (Supreme
   Commander 2's `.scd`): several mods share one archive, entry by entry, and a plugin can make the
   stamp file a game checks its archive against. All 13 Supreme Commander 2 mods run on this.
@@ -88,7 +92,7 @@ real ones. `gdimm-cli help` lists every command (the manager's own are there too
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 81 tests, about a second
+dotnet test tests/Gdimm.Tests     # 95 tests, about a second
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 examples/build.sh                 # the example mods as packages, in work/packages
 plugins/ats-convoy/build.sh       # the ATS plugin as a package (needs ../American Truck Sim)
@@ -114,6 +118,7 @@ dotnet run --project src/Gdimm.App
 | `plugins/supcom2-support` | Supreme Commander 2: the plugin that makes the game's `.enc` stamp, and the converter for mods made for the old SupCom 2 Mod Manager |
 | `tests/Gdimm.Tests` | each test builds a pretend game in a temporary folder |
 | `examples/` | manifests for mods we already have; their files come from `../Third-Party` |
+| `art/` | the games' icons and banners that go into our packages; `art/make.sh` makes them and says where each comes from |
 | `games.json` | the ids we use for games; `gdimm-cli pack` checks mods against it |
 
 ## Status
@@ -128,7 +133,9 @@ Tested, in the sandbox and by the tests, on Linux:
 - The Proton DLL override, against a prefix made by the real Wine: Wine reads the value, and after
   "All off" it is gone.
 - The window, driven with real clicks and key presses on a hidden screen: every page in light and
-  dark, switching mods, the key picker, Apply, the fingerprint box, the document reader's filter.
+  dark, switching mods, the key picker, Apply, the document reader's filter; both fingerprints copied by
+  button, by double click and by dragging with Ctrl+C, and pasted back; choosing an icon and a banner,
+  and finding them again after a restart; the pages from 820 to 1920 wide.
   Text rendering was measured there, on a hidden screen given this desktop's settings; how it looks
   on a real monitor is for eyes to judge.
 - A game that isn't on Steam: the BFME2 example against the real install, **as a dry run** (the game

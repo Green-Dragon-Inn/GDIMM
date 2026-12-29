@@ -2,10 +2,11 @@
   "format": "gdimm-1",
   "id": "gome.goldmenu",
   "name": "GoldMenu",
-  "version": "1.0.0",
+  "version": "1.0.0.1",
   "authors": ["SpookyJello"],
   "description": "A gold menu for Guardians of Middle-earth.",
-  "game": { "steam_appid": 111900, "name": "Guardians of Middle-earth", "probe": "x86/GOME.exe" },
+  "game": { "steam_appid": 111900, "name": "Guardians of Middle-earth", "probe": "x86/GOME.exe",
+            "icon": "art/icon.png", "banner": "art/banner.jpg" },
   "multiplayer": "everyone",
   "install": [
     // this one brings the loader itself instead of asking for gome.loader:

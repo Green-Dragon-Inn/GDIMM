@@ -5,7 +5,7 @@ A `.gdimod` is a zip with three kinds of things in it:
 | | |
 |---|---|
 | `mod.json` | what the mod is, and the steps that put it into the game |
-| `index.json` | the size and SHA-256 of every other file; `gdimm-cli pack` writes it |
+| `index.json` | the size and SHA-256 of every other file (`files`; the game's pictures under `art`); `gdimm-cli pack` writes it |
 | everything else | the mod's files, in any folders you like (`files/…`, `patches/…`) |
 
 While you work on a mod, it is a folder with `mod.json` and the files. `gdimm-cli pack FOLDER` makes the
@@ -30,10 +30,12 @@ A package can't run anything. The manager carries out the steps, records what it
     "steam_appid": 111900,      // the number in the game's Steam store address
     "name": "Guardians of Middle-earth",
     "probe": "x86/GOME.exe",    // a file that is always in the game folder; one, or a list (any of them)
-    "tested_builds": ["2345"]   // optional: Steam build ids it was tested with; another build only warns
+    "tested_builds": ["2345"],  // optional: Steam build ids it was tested with; another build only warns
+    "icon": "art/icon.png",     // optional: pictures of the game for the manager's window. See below
+    "banner": "art/banner.jpg"
   },                            // a game that isn't on Steam: "id": "my-game" instead of steam_appid
 
-  "multiplayer": "everyone",    // "everyone": all players need it (counts in the fingerprint)
+  "multiplayer": "everyone",    // "everyone": all players need it (counts in the multiplayer fingerprint)
                                 // "host": only the host    "local" (default): only your own game
   "requires": [ { "id": "gome.loader", "version": ">=1.0" } ],   // or just "gome.loader"
   "conflicts": ["some.other.mod"],
@@ -74,6 +76,29 @@ is the right one. A Steam game in an unusual place is pointed to the same way.
 On Linux, `{documents}`, `{appdata}` and `dll-override` need the game's Wine or Proton prefix. For a
 game installed inside its prefix (`…/pfx/drive_c/BFME2`) the manager finds it by itself. Otherwise
 the player chooses it the same way (`gdimm-cli prefix GAME DIR`): the folder with `drive_c` in it.
+
+### The game's icon and banner
+
+`"icon"` and `"banner"` in `"game"` name two pictures in the package. The manager shows the icon in
+the list on the left and the banner on the game's tile in the Library; they are never put into the
+game. Both are optional, and a plugin can bring them the same way.
+
+| | Shape | Good size | Limits |
+|---|---|---|---|
+| `icon` | square | 128×128 (32×32 at least) | PNG or JPEG, 512 KB |
+| `banner` | 231×87, Steam's small capsule | 924×348 | PNG or JPEG, 2 MB |
+
+Another shape works: the middle is shown and the rest cut off, and `gdimm-cli pack` says so. (Steam's
+460×215 header loses a fifth of its height.) Neither may be more than 4096 pixels wide or high.
+
+The manager uses the picture that most of the game's mods bring until the player picks one, under
+"⋯" and "Icon and banner…" on the game's tile. So mods for one game that agree on their pictures
+should carry the *same files*, and a mod that wants to offer another one just brings another one.
+
+The pictures are not part of the build id: a mod packed again with other pictures has the same
+fingerprint, in managers from before 0.4 too, which ignore them. It still needs a higher version number,
+or players who have the mod keep the old pictures. When nothing else changed, a fourth number does:
+`1.5.0.1` is newer than `1.5.0` and older than `1.5.1`.
 
 ## Paths
 
@@ -268,7 +293,8 @@ with the same section stand together.
 A `key` is a keyboard key. The player picks it by pressing it and only ever sees its name. It is
 written as the Windows key code (`119` for F8), which is what most mods for Windows games read;
 `"write": "name"` writes `F8` instead. The default can be given either way. For a mod with `"multiplayer":
-"everyone"`, values that differ from the defaults count in the fingerprint.
+"everyone"`, values that differ from the defaults count in the multiplayer fingerprint.
+In the one for all mods they count for every mod.
 
 ## Documents
 
@@ -317,9 +343,9 @@ them): the feed must name them as they end up. This hasn't been tried yet.
   compared number by number, so `1.10` is newer than `1.9`. A version with a label is older than the
   same one without. `v1.0`, `1.0 final` or `latest` are refused.
 - The **build id** (like `78ca75f1`) is made by the manager from what the mod does: its steps,
-  settings and every file's contents. The name, the description and the version number are not part
-  of it. Two files that both say 1.5.0 but differ have different build ids, and the manager says so.
-  The fingerprint is made from build ids, not version numbers.
+  settings and every file's contents. The name, the description, the game's pictures and the version
+  number are not part of it. Two files that both say 1.5.0 but differ have different build ids, and the manager says so.
+  Both fingerprints are made from build ids, not version numbers.
 - `gdimm-cli pack FOLDER` makes a **test build**. Its version gets a label with the build id,
   `1.5.0-dev.78ca75f1`, and the window says "a test build, not a release".
 - `gdimm-cli pack FOLDER --release` makes the file for friends, and writes the version and its build id

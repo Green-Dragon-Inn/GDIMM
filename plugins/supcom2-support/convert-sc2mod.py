@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Turns mods made for the SupCom 2 Mod Manager (.sc2mod, format sc2mm-1) into mod folders for GDIMM.
 
-    convert-sc2mod.py --originals DIR OUT_DIR FILE.sc2mod...
+    convert-sc2mod.py --originals DIR [--art DIR] [--revision N] OUT_DIR FILE.sc2mod...
 
 DIR holds the game's own, unmodded files the mods were made for: lua.scd, ui.scd, SupremeCommander2.exe, under any
 name (the old manager's SC2ModManager_backup folder will do, with its ".original" names). They are only read, to turn
 the MD5 an old package names into the SHA-256 GDIMM checks. Each mod becomes OUT_DIR/<id>/ with mod.json and its files;
 `gdimm-cli pack` makes the .gdimod from it.
+
+--art DIR has the game's icon.png and banner.jpg, and others that a few mods bring instead (see ART), so that players
+have some to choose from. --revision N adds a fourth number to the version, for the same mod packed again: 1.2.1 becomes
+1.2.1.N, which is newer than 1.2.1 and older than the author's next one.
 
 What maps onto what:
   scd.<archive>.replace      an "archive" step; each entry becomes its own file, still compressed as it was
@@ -28,6 +32,10 @@ import sys
 import zipfile
 
 GAME = {"steam_appid": 40100, "name": "Supreme Commander 2", "probe": ["bin/SupremeCommander2.exe"]}
+ART = {      # mods with other pictures than icon.png and banner.jpg
+    "supcom2.coop_campaign": {"icon": "icon-robot.png", "banner": "banner-robot.jpg"},
+    "supcom2.sixteen_players": {"banner": "banner-title.jpg"},
+}
 STAMPED = {"lua.scd", "bp.scd", "uncompiled_lua.scd"}      # the archives the game checks against their .enc
 PLUGIN = "supcom2.support"
 ID_PREFIX = "supcom2."
@@ -54,7 +62,7 @@ def safe_name(entry, used):
     return name
 
 
-def convert(package, out_dir, sha_of_md5):
+def convert(package, out_dir, sha_of_md5, art=None, revision=None):
     z = zipfile.ZipFile(package)
     manifest_name = next(n for n in z.namelist() if n.split("/")[-1] == "sc2mod.json")
     prefix = manifest_name[:-len("sc2mod.json")]
@@ -63,9 +71,16 @@ def convert(package, out_dir, sha_of_md5):
         raise SystemExit("%s: format %r is not sc2mm-1" % (package, m.get("format")))
     old_id = m["id"]
     folder = os.path.join(out_dir, old_id.lower())
+    ledger, known = os.path.join(folder, ".gdimm-releases.json"), None      # what was released as which version: kept
+    if os.path.isfile(ledger):
+        with open(ledger, "rb") as f:
+            known = f.read()
     if os.path.isdir(folder):
         shutil.rmtree(folder)
     os.makedirs(folder)
+    if known is not None:
+        with open(ledger, "wb") as f:
+            f.write(known)
 
     def expect(md5s, what):
         md5s = [x.lower() for x in ([md5s] if isinstance(md5s, str) else md5s or []) if x]
@@ -146,13 +161,19 @@ def convert(package, out_dir, sha_of_md5):
         "format": "gdimm-1",
         "id": new_id(old_id),
         "name": m["name"],
-        "version": m["version"],
+        "version": m["version"] if revision is None else ".".join((m["version"].split(".") + ["0", "0"])[:3] + [str(revision)]),
         "authors": [m["author"]] if m.get("author") else [],
         "description": m.get("description") or "",
-        "game": GAME,
+        "game": dict(GAME),
         "multiplayer": "everyone" if m.get("multiplayer") == "sim" else "local",
         "min_manager": "0.3",
     }
+    if art:
+        for kind, usual in (("icon", "icon.png"), ("banner", "banner.jpg")):
+            to = "art/" + usual
+            os.makedirs(os.path.join(folder, "art"), exist_ok=True)
+            shutil.copyfile(os.path.join(art, ART.get(mod["id"], {}).get(kind, usual)), os.path.join(folder, to))
+            mod["game"][kind] = to
     if m.get("changes"):
         mod["changes"] = m["changes"]
     if settings:
@@ -167,6 +188,8 @@ def convert(package, out_dir, sha_of_md5):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--originals", required=True, help="folder with the game's own lua.scd, ui.scd and SupremeCommander2.exe (only read)")
+    ap.add_argument("--art", help="folder with pictures of the game to pack along")
+    ap.add_argument("--revision", type=int, help="the fourth number of the version")
     ap.add_argument("out_dir")
     ap.add_argument("packages", nargs="+")
     args = ap.parse_args()
@@ -176,7 +199,7 @@ def main():
         if os.path.isfile(path) and os.path.getsize(path) > 1024:
             sha_of_md5[digest(path, "md5")] = digest(path, "sha256")
     for package in args.packages:
-        folder, mod = convert(package, args.out_dir, sha_of_md5)
+        folder, mod = convert(package, args.out_dir, sha_of_md5, args.art, args.revision)
         print("%-34s %-8s -> %s" % (mod["id"], mod["version"], folder))
 
 

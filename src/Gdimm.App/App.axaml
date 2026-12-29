@@ -188,6 +188,7 @@
       <Setter Property="CornerRadius" Value="4" />
       <Setter Property="Padding" Value="8,2" />
     </Style>
+    <Style Selector="Border.chip.copyable"><Setter Property="Padding" Value="8,1,1,1" /></Style>
     <Style Selector="Border.codeblock">
       <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
       <Setter Property="CornerRadius" Value="4" />
@@ -277,6 +278,29 @@
       <Setter Property="Width" Value="32" />
       <Setter Property="Padding" Value="0" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
+    </Style>
+    <!-- a small one inside a label, like the copy button in a fingerprint -->
+    <Style Selector="Button.mini">
+      <Setter Property="MinHeight" Value="22" />
+      <Setter Property="Height" Value="22" />
+      <Setter Property="Width" Value="24" />
+    </Style>
+    <!-- one of several pictures to choose from; the chosen one has a frame -->
+    <Style Selector="Button.pick">
+      <Setter Property="Padding" Value="6" />
+      <Setter Property="VerticalAlignment" Value="Top" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="2" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="CornerRadius" Value="8" />
+    </Style>
+    <Style Selector="Button.pick:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.pick.on /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
     </Style>
     <Style Selector="Button.left">
       <Setter Property="HorizontalAlignment" Value="Stretch" />

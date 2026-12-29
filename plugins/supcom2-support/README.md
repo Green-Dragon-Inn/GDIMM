@@ -18,13 +18,17 @@ plugins/supcom2-support/build.sh --release          # work/packages/SupCom 2 sup
 ## Converting the mods
 
 ```
-python3 plugins/supcom2-support/convert-sc2mod.py --originals ORIGINALS work/supcom2 path/to/*.sc2mod
-for d in work/supcom2/*/; do gdimm-cli pack "$d" -o dist/supcom2/ --release; done
+python3 plugins/supcom2-support/convert-sc2mod.py --originals ORIGINALS --art art/supreme-commander-2 --revision 1 \
+  work/supcom2 path/to/*.sc2mod
+for d in work/supcom2/*/; do gdimm-cli pack "$d" -o work/packages/ --release; done
 ```
 
 `ORIGINALS` is a folder with the game's own `lua.scd`, `ui.scd` and `SupremeCommander2.exe`, under any names: the old
 manager's `SC2ModManager_backup` folder in the game will do. They are only read, to turn the MD5 an old package names
 into the SHA-256 the manager checks. The conversion is the same every time, so a mod converted twice is the same build.
+
+`--art` packs the game's icon and banner along; two of the mods bring other ones, so there is a choice in the Library.
+`--revision 1` is for a mod that was already handed out and is packed again: 1.2.1 becomes 1.2.1.1.
 
 A converted mod is `supcom2.<old id>`, keeps its version number, and needs manager 0.3 and the plugin. What changes:
 

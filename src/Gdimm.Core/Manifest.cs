@@ -15,7 +15,14 @@ public enum Multiplayer
     Everyone,
 }
 
-public sealed record GameRef(string Key, int? SteamAppId, string Name, IReadOnlyList<string> Probe, IReadOnlyList<string> TestedBuilds);
+public sealed record GameRef(string Key, int? SteamAppId, string Name, IReadOnlyList<string> Probe, IReadOnlyList<string> TestedBuilds)
+{
+    /// <summary>Pictures of the game that come in this package, for the manager's window: paths in the package.</summary>
+    public string? Icon { get; init; }
+    public string? Banner { get; init; }
+
+    public string? Picture(ArtKind kind) => kind == ArtKind.Icon ? Icon : Banner;
+}
 
 public sealed record Requirement(string Id, VersionRange? Range);
 
@@ -381,7 +388,16 @@ public sealed class Manifest
             }
             if (probes.Count == 0) Error("game.probe", "name a file that is always in the game folder (usually its exe), so a wrong folder is noticed");
             var key = appId is { } a ? "steam:" + a : "game:" + customId;
-            return new GameRef(key, appId, gameName, probes, StrList(g, "tested_builds", "game."));
+            string? Picture(string name)
+            {
+                if (Str(g, name, "game.") is not { } path) return null;
+                var clean = Try("game." + name, () => PathRules.Normalize(path, path));
+                if (clean is null) return null;
+                if (Regex.IsMatch(clean, @"\.(png|jpe?g)$", RegexOptions.IgnoreCase)) return clean;
+                Error("game." + name, $"'{path}' must be a .png or .jpg file in the package");
+                return null;
+            }
+            return new GameRef(key, appId, gameName, probes, StrList(g, "tested_builds", "game.")) { Icon = Picture("icon"), Banner = Picture("banner") };
         }
 
         List<Requirement> ReadRequires(JsonObject root)

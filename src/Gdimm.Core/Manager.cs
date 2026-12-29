@@ -7,16 +7,25 @@ using System.Text.RegularExpressions;
 namespace Gdimm.Core;
 
 /// <summary>
-/// The fingerprint: eight characters that are the same for two players exactly when the mods that every
-/// player needs are the same builds with the same settings. Friends compare it before they start a game.
+/// A fingerprint: eight characters that stand for a set of mods. Two players see the same one exactly when the mods in it
+/// are the same builds with the same settings. There are two: one over the mods every player needs, which friends compare
+/// before they start a game, and one over every mod in the game.
 /// </summary>
 public static class Fingerprint
 {
     public const string Vanilla = "VANILLA";
+    public const string AllLabel = "Fingerprint (All Mods)";
+    public const string MultiplayerLabel = "Fingerprint (Multiplayer)";
 
-    public static string Of(IEnumerable<AppliedMod> applied)
+    /// <summary>The multiplayer one: only the mods that every player needs.</summary>
+    public static string Of(IEnumerable<AppliedMod> applied) => Code(applied.Where(a => a.Multiplayer == Multiplayer.Everyone));
+
+    /// <summary>Every mod in the game. The same as the multiplayer one when every mod is one that everyone needs.</summary>
+    public static string OfAll(IEnumerable<AppliedMod> applied) => Code(applied);
+
+    static string Code(IEnumerable<AppliedMod> mods)
     {
-        var lines = applied.Where(a => a.Multiplayer == Multiplayer.Everyone)
+        var lines = mods
             .OrderBy(a => a.Id, StringComparer.Ordinal)
             .Select(a => $"{a.Id}|{a.ContentId}|{a.SettingsText}").ToList();
         if (lines.Count == 0) return Vanilla;
@@ -28,18 +37,19 @@ public static class Fingerprint
     public static string Report(string gameName, IReadOnlyList<AppliedMod> applied)
     {
         var sb = new StringBuilder();
-        sb.Append($"GDIMM {ManagerInfo.Version} | {gameName} | fingerprint {Of(applied)}\n");
+        sb.Append($"GDIMM {ManagerInfo.Version} | {gameName} | fingerprint {Of(applied)} | all mods {OfAll(applied)}\n");
         foreach (var mod in applied.OrderBy(a => a.Id, StringComparer.Ordinal))
         {
             var mark = mod.Multiplayer == Multiplayer.Everyone ? "+" : "~";
             sb.Append($"{mark} {mod.Id} {mod.Version} [{mod.ContentId}]{(mod.SettingsText.Length > 0 ? " " + mod.SettingsText : "")}  ({mod.Name})\n");
         }
         if (applied.Count == 0) sb.Append("(no mods)\n");
-        if (applied.Any(a => a.Multiplayer != Multiplayer.Everyone)) sb.Append("~ = only on this PC; not part of the fingerprint\n");
+        if (applied.Any(a => a.Multiplayer != Multiplayer.Everyone)) sb.Append("~ = not needed by everyone; counted only in \"all mods\"\n");
         return sb.ToString();
     }
 
-    public sealed record Reported(string Fingerprint, IReadOnlyList<AppliedMod> Mods);
+    /// <param name="All">the code over all their mods; null in a text from a manager before 0.4, which had only the one</param>
+    public sealed record Reported(string Fingerprint, string? All, IReadOnlyList<AppliedMod> Mods);
 
     public static Reported? ParseReport(string text)
     {
@@ -59,7 +69,8 @@ public static class Fingerprint
             mods.Add(new AppliedMod(m.Groups[2].Value, m.Groups[6].Success ? m.Groups[6].Value : m.Groups[2].Value, m.Groups[3].Value, m.Groups[4].Value,
                 m.Groups[1].Value == "+" ? Multiplayer.Everyone : Multiplayer.Local, settings));
         }
-        return new Reported(head.Groups[1].Value == "NORMAL" ? Vanilla : head.Groups[1].Value, mods);
+        var all = Regex.Match(text, @"all\s+mods\s+([0-9A-F]{4}-[0-9A-F]{4}|VANILLA)");
+        return new Reported(head.Groups[1].Value == "NORMAL" ? Vanilla : head.Groups[1].Value, all.Success ? all.Groups[1].Value : null, mods);
     }
 
     /// <summary>What differs between my game and a friend's pasted report, in plain sentences. Empty when you can play together.</summary>
@@ -74,7 +85,7 @@ public static class Fingerprint
             their.TryGetValue(id, out var b);
             if (b is null) differences.Add($"You have {a!.Name} {a.Version}; they don't.");
             else if (a is null) differences.Add($"They have {b.Name} {b.Version}; you don't.");
-            else if (a.Version != b.Version) differences.Add($"{a.Name}: you have {a.Version}, they have {b.Version}.");
+            else if (a.Version != b.Version && a.ContentId != b.ContentId) differences.Add($"{a.Name}: you have {a.Version}, they have {b.Version}.");
             else if (a.ContentId != b.ContentId)
                 differences.Add($"{a.Name} {a.Version}: same version number, but different files (yours is build {a.ContentId}, theirs {b.ContentId}). One of you has an older download; get the same file.");
             else if (a.SettingsText != b.SettingsText)
@@ -517,6 +528,51 @@ public sealed class Manager
         SaveConfig();
     }
 
+    // ---- a game's icon and banner: mods and plugins bring them, the player chooses among them
+
+    /// <summary>
+    /// The pictures there are for a game: what its mods (in the version in use) and plugins bring, each picture once.
+    /// The one most of them bring comes first; it is used until the player chooses.
+    /// </summary>
+    public IReadOnlyList<GameArt> ArtFor(string gameKey, ArtKind kind)
+    {
+        var brought = ModsFor(gameKey).Where(p => p.Art.ContainsKey(kind))
+            .Select(p => (File: p.Art[kind], p.Manifest.Id, p.Manifest.Name, Read: (Func<string, byte[]>)p.ReadFile))
+            .Concat(PluginsFor(gameKey).Where(p => p.Art(kind) is not null).Select(p => (File: p.Art(kind)!, p.Id, p.Name, Read: (Func<string, byte[]>)p.ReadFile)));
+        return [.. brought.GroupBy(b => b.File.Sha256).Select(g => g.OrderBy(b => b.Id, StringComparer.Ordinal).ToList())
+            .OrderByDescending(g => g.Count).ThenBy(g => g[0].Id, StringComparer.Ordinal)
+            .Select(g => new GameArt(kind, g[0].File.Sha256, [.. g.Select(b => b.Name)], [.. g.Select(b => b.Id)], () => g[0].Read(g[0].File.Path)))];
+    }
+
+    /// <summary>Whether the player chose this game's picture themselves (one of them, or none), or leaves it to the manager.</summary>
+    public bool ArtIsChosen(string gameKey, ArtKind kind) => GameConfig(gameKey)[ArtRules.Word(kind)] is JsonObject;
+
+    /// <summary>The picture to show for a game; null when there is none, or the player wants none.</summary>
+    public GameArt? ArtInUse(string gameKey, ArtKind kind)
+    {
+        var all = ArtFor(gameKey, kind);
+        if (GameConfig(gameKey)[ArtRules.Word(kind)] is not JsonObject chosen) return all.FirstOrDefault();
+        var sha = chosen["sha256"]?.GetValue<string>();
+        if (string.IsNullOrEmpty(sha)) return null;
+        // a mod can come with a new picture in its next version: then the choice means that mod's
+        var from = chosen["from"]?.GetValue<string>();
+        return all.FirstOrDefault(a => a.Sha256 == sha) ?? all.FirstOrDefault(a => from is not null && a.Ids.Contains(from)) ?? all.FirstOrDefault();
+    }
+
+    /// <summary>The player's choice of a picture; null means none (the game's colour).</summary>
+    public void ChooseArt(string gameKey, ArtKind kind, GameArt? art)
+    {
+        GameConfig(gameKey)[ArtRules.Word(kind)] = new JsonObject { ["sha256"] = art?.Sha256 ?? "", ["from"] = art?.Ids[0] };
+        SaveConfig();
+    }
+
+    /// <summary>Leaves the picture to the manager again.</summary>
+    public void ResetArt(string gameKey, ArtKind kind)
+    {
+        GameConfig(gameKey).Remove(ArtRules.Word(kind));
+        SaveConfig();
+    }
+
     // ---- games
 
     public GameContext? Locate(GameRef game, out string whyNot) => GameContext.Locate(game, ChosenDir(game.Key), ChosenPrefix(game.Key), out whyNot);
@@ -570,7 +626,7 @@ public sealed class Manager
                 foreach (var pair in settings.ToList())
                     if (merged[pair.Key] is null) merged[pair.Key] = pair.Value?.DeepClone();
             }
-            foreach (var key in new[] { "dir", "prefix" })
+            foreach (var key in new[] { "dir", "prefix", "icon", "banner" })
                 if (to[key] is null && from[key] is not null) to[key] = from[key]!.DeepClone();
             games.Remove(gone);
         }

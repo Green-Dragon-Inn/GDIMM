@@ -2,10 +2,11 @@
   "format": "gdimm-1",
   "id": "gome.loader",
   "name": "GOME Mod Loader",
-  "version": "1.0.0",
+  "version": "1.0.0.1",
   "authors": ["SpookyJello"],
   "description": "Loads every .dll in the game's x86/mods folder when the game starts. The other Guardians of Middle-earth mods need it.",
-  "game": { "steam_appid": 111900, "name": "Guardians of Middle-earth", "probe": "x86/GOME.exe" },
+  "game": { "steam_appid": 111900, "name": "Guardians of Middle-earth", "probe": "x86/GOME.exe",
+            "icon": "art/icon.png", "banner": "art/banner.jpg" },
   "multiplayer": "local",
   "install": [
     { "op": "copy", "from": "files/xinput1_3.dll", "to": "{game}/x86/xinput1_3.dll" },

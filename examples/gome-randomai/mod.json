@@ -2,7 +2,7 @@
   "format": "gdimm-1",
   "id": "gome.randomai",
   "name": "RandomAI",
-  "version": "1.5.0",
+  "version": "1.5.0.1",
   "authors": ["SpookyJello"],
   "description": "AI bots get random guardians instead of the same few every match: any guardian you can pick in the game, DLC guardians and skins included.",
   "changes": [
@@ -10,7 +10,8 @@
     "Class fill: each bot takes a class its team is still missing",
     "No copies of a guardian a player has picked"
   ],
-  "game": { "steam_appid": 111900, "name": "Guardians of Middle-earth", "probe": "x86/GOME.exe" },
+  "game": { "steam_appid": 111900, "name": "Guardians of Middle-earth", "probe": "x86/GOME.exe",
+            "icon": "art/icon.png", "banner": "art/banner.jpg" },
   "multiplayer": "everyone",
   "requires": [ { "id": "gome.loader", "version": ">=1.0" } ],
   "after_install": "The bot picks are listed in x86/mods/RandomAI.log.",
