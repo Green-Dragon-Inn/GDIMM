@@ -230,11 +230,11 @@ const TINTS = [
 
 const S = {
   page: 'library', game: 'steam:111900', sel: null, filter: 'all', q: '', tab: 'about', adv: false, applying: false, notice: null, fp: '',
-  theme: 'dark', tint: 'purple', fs: 13, updates: true, listening: null, lastOn: {},
+  theme: 'dark', tint: 'purple', fs: 12, updates: true, listening: null, lastOn: {},
 };
-try { Object.assign(S, JSON.parse(localStorage.getItem('gdimm-draft') || '{}')); } catch { /* a draft opened from a file may have no storage */ }
+try { Object.assign(S, JSON.parse(localStorage.getItem('gdimm-draft-2') || '{}')); } catch { /* a draft opened from a file may have no storage */ }
 function keep() {
-  try { localStorage.setItem('gdimm-draft', JSON.stringify({ theme: S.theme, tint: S.tint, fs: S.fs, adv: S.adv })); } catch { /* as above */ }
+  try { localStorage.setItem('gdimm-draft-2', JSON.stringify({ theme: S.theme, tint: S.tint, fs: S.fs, adv: S.adv })); } catch { /* as above */ }
 }
 
 const cur = () => GAMES.find(g => g.key === S.game) || GAMES[0];
@@ -389,6 +389,11 @@ function gameCounts(g) {
   if (g.plugins.length > 0) text += ' · ' + plural(g.plugins.length, 'plugin');
   return text;
 }
+/** A folder as one line that never wraps: the middle gives way first, the game's own folder stays readable. A click opens it. */
+function pathBtn(g) {
+  const cut = g.dir.lastIndexOf('/');
+  return `<button class="fact path" data-act="opengame" data-game="${g.key}" title="${esc(g.dir)}&#10;Click to open the folder">${icon('folder', 13)}<span class="pathtext"><span class="head">${esc(g.dir.slice(0, cut))}</span><span class="tail">${esc(g.dir.slice(cut))}</span></span></button>`;
+}
 function tile(g) {
   const state = stateOf(g), pills = [];
   const updates = DOWNLOADS.filter(d => d.game === g.key && d.state !== 'failed').length;
@@ -397,7 +402,8 @@ function tile(g) {
   else if (state === 'pending') pills.push(pill('Changes not applied', 'warn', 'info'));
   if (updates > 0) pills.push(pill(plural(updates, 'update'), '', 'down'));
   if (pills.length === 0) pills.push(pill('All good', 'ok', 'check'));
-  const where = S.adv ? `<div class="tile-path" title="${esc(g.dir)}">${esc(g.found ? g.dir + ' · ' + platformOf(g) + (g.build ? ' · build ' + g.build : '') : g.whyNot)}</div>` : '';
+  const where = !S.adv ? '' : `<div class="facts">${g.found ? pathBtn(g) : `<span class="fact dim">${icon('folder', 13)}<span>No folder selected yet</span></span>`}
+      <span class="fact">${icon('info', 13)}<span>${g.found ? platformOf(g) + (g.build ? ' · build ' + g.build : '') : 'Not a Steam game: found by its folder'}</span></span></div>`;
   const main = g.found
     ? `<button class="btn accent" data-act="play" data-game="${g.key}" title="Starts the game through Steam, as it is now">${icon('play', 14, 'fill')}Play</button>`
     : `<button class="btn accent" data-act="selectfolder" data-game="${g.key}" title="${esc(g.whyNot)}">${icon('folder', 14)}Select folder</button>`;
@@ -416,7 +422,7 @@ function pageLibrary() {
   return `<div class="page">
     <header class="page-head"><h1>Library</h1>
       <button class="btn" data-act="add" title="A .gdimod or .gdiplugin file, or a zip of them. Dropping it on the window works too.">${icon('add', 14)}Add mod</button>
-      <button class="btn" data-act="rescan" title="Reads your list of mods and Steam’s libraries again">${icon('refresh', 14)}Look again</button>
+      <button class="btn" data-act="rescan" title="Reads your list of mods and Steam’s libraries again">${icon('refresh', 14)}Refresh games</button>
       <span class="grow"></span><label class="swlabel">Advanced details ${sw(S.adv, 'data-act="adv"')}</label></header>
     <div class="tiles">${GAMES.map(tile).join('')}
       <button class="tile add" data-act="add"><div>${icon('add', 18)}<span>Add a mod</span><span class="cap">Drop a .gdimod file here, or click to choose one. Its game appears by itself.</span></div></button>
@@ -439,9 +445,10 @@ function heroTitle(g) {
 function heroMeta(g) {
   const parts = [gameCounts(g), g.steam ? 'Steam' : 'Not on Steam'];
   if (g.found) parts.push(platformOf(g));
+  if (g.found && S.adv && g.build) parts.push('build ' + g.build);
   let html = parts.join(' · ');
-  if (S.adv) html += `<span class="mono">${esc(g.found ? g.dir + (g.build ? ' · build ' + g.build : '') : g.whyNot)}</span>`;
-  else if (!g.found) html += `<span class="mono" style="font-family:inherit">${esc(g.whyNot)}</span>`;
+  if (!g.found) html += `<span class="why">${esc(g.whyNot)}</span>`;
+  else if (S.adv) html += `<div class="facts">${pathBtn(g)}</div>`;
   return html;
 }
 function heroActions(g) {
@@ -493,21 +500,20 @@ function filtered(g) {
 function renderFilters(g) {
   const withProblem = g.mods.filter(m => problems(g).some(p => p.mods.includes(m.id))).length;
   const withUpdate = g.mods.filter(m => updateFor(g, m)).length;
-  if ((S.filter === 'prob' && withProblem === 0) || (S.filter === 'up' && withUpdate === 0)) S.filter = 'all';
-  const tab = (value, label, count) => `<button class="${S.filter === value ? 'on' : ''}" data-act="filter" data-v="${value}">${label}<small>${count}</small></button>`;
-  $('#filters').innerHTML = tab('all', 'All', g.mods.length) + tab('on', 'On', g.enabled.size) +
-    (withProblem ? tab('prob', 'Problems', withProblem) : '') + (withUpdate ? tab('up', 'Updates', withUpdate) : '');
+  const option = (value, label, count) => `<option value="${value}"${S.filter === value ? ' selected' : ''}>${label} (${count})</option>`;
+  $('#filters').innerHTML = option('all', 'All mods', g.mods.length) + option('on', 'Switched on', g.enabled.size) +
+    option('prob', 'With problems', withProblem) + option('up', 'With updates', withUpdate);
 }
 function renderRows(g) {
   const list = $('#list');
   list.classList.toggle('adv', S.adv);
-  $('#thead').innerHTML = `<span><button class="alloff" data-act="alloff" title="Switches every mod off. Apply then makes it the normal game again."${g.enabled.size === 0 ? ' disabled' : ''}>All off</button></span>
+  $('#thead').innerHTML = `<span></span>
     <span>Mod</span><span class="c-who">Who needs it</span><span>Version</span><span>Status</span>${S.adv ? '<span class="c-num">Size</span><span class="c-num">Files</span>' : ''}`;
   const rows = filtered(g);
   if (rows.length === 0) {
     $('#rows').innerHTML = g.mods.length === 0
       ? `<div class="empty"><button class="tile add" data-act="add"><div>${icon('add', 18)}<span>No mods for this game yet</span><span class="cap">Drop a .gdimod file here, or click to choose one.</span></div></button></div>`
-      : '<div class="empty">No mods match. Clear the search or choose “All”.</div>';
+      : '<div class="empty">No mods match. Clear the search or choose “All mods”.</div>';
     return;
   }
   $('#rows').innerHTML = rows.map(m => {
@@ -591,7 +597,7 @@ function renderPane(g) {
   const at = pane.scrollTop;
   pane.innerHTML = `<div class="pane-head"><div class="grow" style="min-width:0"><h2>${esc(m.name)}</h2><div class="pane-by">by ${esc(m.authors.join(', '))}</div></div>
       <button class="btn ghost sm icon" data-act="showfile" title="Show the mod’s file in its folder">${icon('folder', 15)}</button>
-      <button class="btn ghost sm icon" data-act="remove" data-id="${m.id}" title="${inGame && !several ? 'Switch it off and apply first, then it can be removed' : several ? `Remove version ${m.version} from your list` : 'Remove from your list'}"${inGame && !several ? ' disabled' : ''}>${icon('trash', 15)}</button></div>
+      <button class="btn ghost sm icon" data-act="remove" data-id="${m.id}" title="${inGame && !several ? 'It is in the game: it has to come out before it can be removed' : several ? `Remove version ${m.version} from your list` : 'Remove from your list'}">${icon('trash', 15)}</button></div>
     <div class="tabs">${tab('about', 'About')}${m.settings.length ? tab('settings', 'Settings', `<small>${m.settings.length}</small>${n ? `<i class="changed" title="${plural(n, 'setting')} changed"></i>` : ''}`) : ''}${tab('files', 'Files')}</div>
     ${S.tab === 'settings' ? paneSettings(g, m) : S.tab === 'files' ? paneFiles(g, m) : paneAbout(g, m)}`;
   pane.scrollTop = at;
@@ -611,7 +617,7 @@ function renderBar() {
   let html = '', tone = '';
   if (S.page === 'mods') {
     const state = stateOf(g), d = diffs(g);
-    const discard = d.length > 0 ? '<button class="btn ghost" data-act="discard" title="Puts your switches and settings back to what is in the game">Discard</button>' : '';
+    const discard = d.length > 0 ? '<button class="btn ghost" data-act="discard" title="Puts your switches and settings back to what is in the game">Cancel</button>' : '';
     if (state === 'applying') html = `<div class="bar-in"><i class="spin"></i><b>Applying…</b><span class="bar-text" id="bar-step"></span></div><i class="bar-progress"></i>`;
     else if (state === 'blocked') {
       const p = problems(g), first = p[0];
@@ -651,7 +657,7 @@ function pageMods() {
     </section>
     <div class="split">
       <section class="card list" id="list">
-        <div class="toolbar"><div class="seg" id="filters"></div><span class="grow"></span>
+        <div class="toolbar"><select class="select" id="filters" data-change="filter" title="Which mods the list shows" style="height:26px"></select><span class="grow"></span>
           <label class="search">${icon('search', 14)}<input class="input" id="q" placeholder="Search mods" value="${esc(S.q)}" style="height:26px"></label>
           <button class="btn sm" data-act="add" title="A .gdimod file. Dropping it on the window works too.">${icon('add', 13)}Add mod</button></div>
         <div class="thead" id="thead"></div>
@@ -686,10 +692,9 @@ function pagePlugin() {
   if (!p) return pageMods();
   return `<div class="page read">
     <div class="crumbs"><button class="btn ghost sm" data-act="game" data-game="${g.key}">${icon('back', 13)}${esc(g.name)}</button></div>
-    <header class="page-head"><h1>${esc(p.page)}</h1><span class="grow"></span>
-      <button class="btn accent" data-act="play" data-game="${g.key}">${icon('play', 14, 'fill')}Play</button></header>
+    <header class="page-head"><h1>${esc(p.page)}</h1></header>
     <div class="card" style="padding:16px"><b>${esc(p.name)} ${p.version}</b><p class="cap" style="margin-top:4px">${esc(p.desc)}</p>
-      <p class="note" style="margin-top:12px">This page is drawn by the plugin itself and isn’t part of the draft. What the draft changes here: it gets the same back button and Play as the game’s Mods page.</p></div></div>`;
+      <p class="note" style="margin-top:12px">This page is drawn by the plugin itself and isn’t part of the draft. What the draft changes here: a back button to the game. Starting the game is the plugin’s own business, so there is no Play of the manager’s on this page.</p></div></div>`;
 }
 function pageDownloads() {
   const row = d => {
@@ -725,7 +730,7 @@ function pageSettings() {
     <h2 class="sect" style="margin-top:0">General</h2>
     ${row('App theme', 'Match your system or pick one.', select('theme', [['system', 'Use system setting'], ['light', 'Light'], ['dark', 'Dark']], S.theme))}
     ${row('Colour', tint[0] === 'blue' ? 'Grey: plain grey surfaces, with a blue accent.' : `${tint[1]}: the accent, and a faint tint of it in the background.`, dots)}
-    ${row('Text size', 'Only in this draft, to compare. The manager draws its body text at 14 today; the draft is laid out for 13.', select('fs', [[12, '12 px'], [13, '13 px (the draft)'], [14, '14 px (today)']], S.fs))}
+    ${row('Text size', 'Only in this draft, to compare. 12 is what the draft is laid out for; the manager draws its body text at 14 today.', select('fs', [[12, '12 px (the draft)'], [13, '13 px'], [14, '14 px (today)']], S.fs))}
     ${row('Advanced details', 'Show file paths, build IDs, sizes and what Apply will change, across the app.', sw(S.adv, 'data-act="adv"'))}
     ${row('Check for updates on start', 'Looks for newer versions of your mods each time the manager opens.', sw(S.updates, 'data-act="optupdates"'))}
     <h2 class="sect">Plugins</h2>${plugins.join('')}
@@ -947,7 +952,7 @@ function allOff() {
   g.enabled.clear();
   S.notice = null;
   refreshMods();
-  say('Every mod is switched off. Apply makes it the normal game again; Discard puts the switches back.');
+  say('Every mod is switched off. Apply makes it the normal game again; Cancel puts the switches back.');
 }
 function discard() {
   const g = cur();
@@ -1001,8 +1006,21 @@ function setSetting(modId, setId, value) {
   (g.settings[modId] ??= {})[setId] = value;
   refreshMods();
 }
+/** A mod that is in the game can't leave the list yet. The bin says so, and offers the step that is missing. */
+function cantRemoveDialog(g, m) {
+  const on = g.enabled.has(m.id), state = stateOf(g);
+  const next = on ? `<button class="btn accent" data-act="offmod" data-id="${m.id}">Switch it off</button>`
+    : state === 'pending' ? '<button class="btn accent" data-act="applyclose">Apply now</button>' : '';
+  openDialog({
+    title: `${m.name} can’t be removed yet`,
+    body: `<p><b style="color:var(--text)">It is in the game right now.</b> A mod has to come out of the game before it leaves your list, so that nothing of it is left behind in the game’s folder.</p>
+      <p>${on ? 'Switch it off, then apply. After that the bin removes it.' : state === 'pending' ? 'It is switched off already. Apply, and after that the bin removes it.' : 'It is switched off already, but that can’t be applied yet: the bar at the bottom says what is in the way.'}</p>`,
+    foot: `<span class="grow"></span><button class="btn" data-act="close-dialog">Close</button>${next}`,
+  });
+}
 function removeMod(id) {
   const g = cur(), m = modOf(g, id);
+  if (g.base.enabled.includes(id) && m.versions.length === 1) { cantRemoveDialog(g, m); return; }
   if (m.versions.length > 1) {
     const gone = m.version;
     m.versions = m.versions.filter(v => v !== gone);
@@ -1078,9 +1096,7 @@ const ACTIONS = {
     toggle(cur(), el.dataset.id, on);
     setTimeout(refreshMods, 130);
   },
-  filter: el => { S.filter = el.dataset.v; renderFilters(cur()); renderRows(cur()); },
   tab: el => { S.tab = el.dataset.v; renderPane(cur()); },
-  alloff: allOff,
   discard,
   apply: () => apply(false),
   applyplay: () => apply(true),
@@ -1108,6 +1124,9 @@ const ACTIONS = {
   },
   key: el => { S.listening = el.dataset.mod + '/' + el.dataset.set; renderPane(cur()); },
   remove: el => removeMod(el.dataset.id),
+  offmod: el => { closeDialog(); toggle(cur(), el.dataset.id, false); refreshMods(); },
+  applyclose: () => { closeDialog(); apply(false); },
+  opengame: el => say(`Opens ${GAMES.find(g => g.key === el.dataset.game).dir} in the file manager.`),
   showfile: () => say('Opens the folder the mod’s file is kept in.'),
   doc: el => say(`“${el.dataset.title}” opens in the reader, as it does today. The reader isn’t part of this draft.`),
   download: el => download(DOWNLOADS.find(d => d.id === el.dataset.id)),
@@ -1119,6 +1138,7 @@ const ACTIONS = {
   fs: el => { S.fs = Number(el.dataset.v); keep(); applyLook(); render(); },
 };
 const CHANGES = {
+  filter: el => { S.filter = el.value; renderRows(cur()); },
   setting: el => setSetting(el.dataset.mod, el.dataset.set, el.value),
   version: el => {
     const g = cur(), m = modOf(g, el.dataset.mod);
