@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>GDIMM: interface draft</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="draft.css">
+</head>
+<body>
+<!--
+  A clickable draft of the manager's window, to judge layout and sizes before any of it is built.
+  Nothing here touches a game: the data is a sample (draft.js), the pictures are the ones in ../art.
+-->
+<div class="shell">
+  <nav class="nav" aria-label="Pages and games">
+    <div class="nav-top" id="nav-top"></div>
+    <div id="nav-bottom"></div>
+  </nav>
+  <main class="main">
+    <div class="scroll" id="scroll"><div id="host"></div></div>
+    <div class="applybar" id="bar" aria-live="polite"></div>
+  </main>
+</div>
+<footer class="status">
+  <span id="status-left"></span>
+  <span class="grow"></span>
+  <span class="draftctl" id="draftctl"></span>
+  <span id="status-right">GDIMM 0.5.0 · draft</span>
+</footer>
+<div id="modal" hidden></div>
+<div class="dropzone" id="dropzone" hidden><div>Drop to add the mod</div></div>
+<script src="draft.js"></script>
+</body>
+</html>
