@@ -177,8 +177,11 @@ public static class Tints
             var bg = dark ? Surface(0.125, 0.10) : Surface(0.953, 0.22);
             var layer = dark ? Surface(0.153, 0.09) : Surface(0.976, 0.22);
             var card = dark ? Surface(0.180, 0.08) : Colors.White;
-            var buttonHover = Mix(card, dark ? Colors.White : Colors.Black, dark ? 0.06 : 0.04);
-            var buttonPress = Mix(card, dark ? Colors.White : Colors.Black, dark ? 0.03 : 0.07);
+            // menus and the windows on top are a step lighter than a card
+            var raised = dark ? Surface(0.205, 0.08) : Colors.White;
+            var buttonHover = Mix(card, dark ? Colors.White : Colors.Black, dark ? 0.06 : 0.045);
+            var buttonPress = Mix(card, dark ? Colors.White : Colors.Black, dark ? 0.10 : 0.08);
+            static Color Faint(Color c, double alpha) => Color.FromArgb((byte)(alpha * 255), c.R, c.G, c.B);
 
             void Brush(string key, Color color) => theme[key] = new SolidColorBrush(color);
             Brush("AccentBrush", accent);
@@ -188,6 +191,19 @@ public static class Tints
             Brush("BgBrush", bg);
             Brush("LayerBrush", layer);
             Brush("CardBrush", card);
+            Brush("RaisedBrush", raised);
+            // a game's head: its blurred picture shows through more at the left, where the picture itself stands
+            Brush("StripBrush", Faint(card, 0.55));
+            theme["HeroVeilBrush"] = new LinearGradientBrush
+            {
+                StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(1, 0, RelativeUnit.Relative),
+                GradientStops = { new GradientStop(Faint(card, 0.30), 0), new GradientStop(Faint(card, 0.72), 0.7), new GradientStop(Faint(card, 0.72), 1) },
+            };
+            theme["ArtVeil"] = dark ? 0.55 : 0.42;
+            // the bar under the page when something stands in the way: the warning's colour, thinned with the card's
+            Brush("BarWarnBrush", Mix(card, Color.Parse(dark ? "#3F3418" : "#FFF4CE"), 0.7));
+            Brush("BarCritBrush", Mix(card, Color.Parse(dark ? "#442726" : "#FDE7E9"), 0.7));
+            Brush("AccentSoftBrush", Faint(accent, 0.18));
             Brush("BtnHoverBrush", buttonHover);
             Brush("BtnPressBrush", buttonPress);
             // the toolkit's own controls: buttons, switches, tick boxes, the selection in lists
@@ -202,6 +218,14 @@ public static class Tints
             Brush("AccentButtonBorderBrushPointerOver", hover);
             Brush("AccentButtonBorderBrushPressed", press);
             foreach (var key in new[] { "AccentButtonForeground", "AccentButtonForegroundPointerOver", "AccentButtonForegroundPressed" }) Brush(key, onAccent);
+            // boxes to type and to choose in: a card with a quiet frame and a firmer line under it
+            foreach (var key in new[] { "TextControlBackground", "TextControlBackgroundPointerOver", "TextControlBackgroundFocused", "ComboBoxBackground", "NumericUpDownBackground" }) Brush(key, card);
+            Brush("ComboBoxBackgroundPointerOver", buttonHover);
+            Brush("ComboBoxBackgroundPressed", buttonPress);
+            if (theme.TryGetValue("FieldBorderBrush", out var frame) && frame is not null)
+                foreach (var key in new[] { "TextControlBorderBrush", "TextControlBorderBrushPointerOver", "ComboBoxBorderBrush", "ComboBoxBorderBrushPointerOver", "ComboBoxBorderBrushPressed" }) theme[key] = frame;
+            Brush("ComboBoxDropDownBackground", raised);
+            Brush("MenuFlyoutPresenterBackground", raised);
             Brush("ToggleSwitchFillOn", accent);
             Brush("ToggleSwitchFillOnPointerOver", hover);
             Brush("ToggleSwitchFillOnPressed", press);

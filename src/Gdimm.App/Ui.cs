@@ -1,6 +1,8 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
+using Avalonia.Controls.Primitives;
+using Avalonia.Styling;
 using Avalonia.Controls.Shapes;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -44,18 +46,24 @@ public static class Ui
         ["image"] = "M2 3h12v10H2zM2 11.2l3.4-3.4 2.8 2.8L10.8 8l3.2 3.2" + Circle(5.4, 5.8, 0.8),
         ["more"] = Circle(3.4, 8, 0.6) + Circle(8, 8, 0.6) + Circle(12.6, 8, 0.6),
         ["off"] = "M8 2v5.5M4.6 4.4a5 5 0 1 0 6.8 0",
+        ["next"] = "M6 3l5 5-5 5",
+        ["person"] = Circle(8, 5.3, 2.3) + "M3.4 13.5a4.6 4.6 0 0 1 9.2 0",
+        ["people"] = Circle(6, 5.6, 2.1) + "M2 13.2a4 4 0 0 1 8 0" + Circle(11.4, 6.2, 1.6) + "M11.6 9.4a3.2 3.2 0 0 1 2.9 3.4",
+        ["list"] = "M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.1M2.5 8h.1M2.5 12h.1",
     };
 
-    public static Control Icon(string name, double size = 16, string? colourClass = null)
+    /// <param name="fill">filled in, like the triangle of Play, and not only its outline</param>
+    public static Control Icon(string name, double size = 16, string? colourClass = null, bool fill = false)
     {
         var path = new Avalonia.Controls.Shapes.Path
         {
             Data = Geometry.Parse(Icons[name]), Width = 16, Height = 16, Stretch = Stretch.None,
-            StrokeThickness = 1.2, StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round,
+            StrokeThickness = 1.25, StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round,
             VerticalAlignment = VerticalAlignment.Center,
         };
         if (colourClass is not null) path.Classes.Add(colourClass);
         else path.Bind(Shape.StrokeProperty, path.GetObservable(TextElement.ForegroundProperty));
+        if (fill) path.Bind(Shape.FillProperty, path.GetObservable(Shape.StrokeProperty));
         if (size == 16) return path;
         return new Viewbox { Width = size, Height = size, Child = path, VerticalAlignment = VerticalAlignment.Center };
     }
@@ -93,29 +101,64 @@ public static class Ui
         return control;
     }
 
-    public static Button Btn(string? text, string? icon = null, string? classes = null, Action? click = null, string? tip = null)
+    /// <param name="classes">accent, ghost, sm (26 high), big (34 high), quiet: see App.axaml</param>
+    public static Button Btn(string? text, string? icon = null, string? classes = null, Action? click = null, string? tip = null, bool fill = false)
     {
         var button = new Button();
-        if (icon is not null && text is not null) button.Content = Row(8, Icon(icon), new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
-        else if (icon is not null) button.Content = Icon(icon);
-        else button.Content = text;
         foreach (var c in (classes ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries)) button.Classes.Add(c);
+        // an icon beside a word is a little smaller than one that stands alone
+        var small = button.Classes.Contains("sm");
+        if (icon is not null && text is not null) button.Content = Row(small ? 5 : 7, Icon(icon, small ? 13 : button.Classes.Contains("big") ? 15 : 14, fill: fill), new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
+        else if (icon is not null) button.Content = Icon(icon, small ? 15 : 16, fill: fill);
+        else button.Content = text;
         if (icon is not null && text is null) button.Classes.Add("icon");
         if (click is not null) button.Click += (_, _) => click();
         if (tip is not null) ToolTip.SetTip(button, tip);
         return button;
     }
 
-    public static Border Pill(string text, string? tone = null, string? icon = null, string? tip = null)
+    /// <param name="dot">a small yellow dot before the words: something waits for Apply</param>
+    public static Border Pill(string text, string? tone = null, string? icon = null, string? tip = null, bool dot = false)
     {
-        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
+        if (dot) content.Children.Add(new Ellipse { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center }.With(e => e.Classes.Add("warndot")));
         if (icon is not null) content.Children.Add(Icon(icon, 12));
-        content.Children.Add(new TextBlock { Text = text, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+        content.Children.Add(new TextBlock { Text = text, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
         var pill = new Border { Child = content };
         pill.Classes.Add("pill");
         if (tone is not null) pill.Classes.Add(tone);
         if (tip is not null) ToolTip.SetTip(pill, tip);
         return pill;
+    }
+
+    /// <summary>The name of a part of a pane, in small capitals.</summary>
+    public static TextBlock Sec(string title) => Text(title.ToUpperInvariant(), "sec", wrap: false);
+
+    /// <summary>A list of points, each with a small dot before it.</summary>
+    public static StackPanel Bullets(IEnumerable<(string Text, bool Dim)> points, bool small = false)
+    {
+        var list = new StackPanel { Spacing = 4 };
+        foreach (var (text, dim) in points)
+        {
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("14,*") };
+            row.Children.Add(new Ellipse { Width = 4, Height = 4, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(3, small ? 6 : 7, 0, 0) }.With(e => e.Classes.Add("bullet")));
+            var words = Text(text, (small ? "small " : "") + (dim ? "t3" : "t2"));
+            Grid.SetColumn(words, 1);
+            row.Children.Add(words);
+            list.Children.Add(row);
+        }
+        return list;
+    }
+
+    /// <summary>One line that never wraps, with a small icon before it: a fact about a game.</summary>
+    public static Grid Fact(string icon, Control words)
+    {
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        row.Children.Add(Icon(icon, 13, "dimc").Margin(0, 0, 7, 0));
+        words.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(words, 1);
+        row.Children.Add(words);
+        return row;
     }
 
     /// <summary>A bar across the page: an icon, a text, and what can be done about it.</summary>
@@ -190,16 +233,17 @@ public static class Ui
         return dock;
     }
 
-    public static ToggleSwitch Switch(bool on, Action<bool> changed, string? tip = null)
+    /// <summary>A switch. It is a toggle button with a look of its own (SwitchTheme in App.axaml).</summary>
+    public static ToggleButton Switch(bool on, Action<bool> changed, string? tip = null)
     {
-        var toggle = new ToggleSwitch { IsChecked = on, VerticalAlignment = VerticalAlignment.Center };
+        var toggle = new ToggleButton { IsChecked = on, VerticalAlignment = VerticalAlignment.Center, Theme = Application.Current!.FindResource("SwitchTheme") as ControlTheme };
         toggle.IsCheckedChanged += (_, _) => changed(toggle.IsChecked == true);
         if (tip is not null) ToolTip.SetTip(toggle, tip);
         return toggle;
     }
 
     public static Control LabeledSwitch(string label, bool on, Action<bool> changed) =>
-        Row(10, new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center }, Switch(on, changed));
+        Row(9, Text(label, "cap", wrap: false).With(t => t.VerticalAlignment = VerticalAlignment.Center), Switch(on, changed));
 
     /// <summary>Two or three choices side by side, one of them pressed.</summary>
     public static Control Seg(IReadOnlyList<string> labels, int selected, Action<int> chosen)
@@ -217,28 +261,34 @@ public static class Ui
     }
 
     /// <summary>Names and values in two columns.</summary>
-    public static Grid Kv(bool mono, params (string Key, string Value)[] rows)
+    public static Grid Kv(bool mono, params (string Key, string Value)[] rows) =>
+        Kv([.. rows.Select(r => (r.Key, (Control)new SelectableTextBlock { Text = r.Value, TextWrapping = TextWrapping.Wrap }.With(v => v.Classes.Add(mono ? "mono" : "plain")).With(v => { if (mono) v.Classes.Add("t2"); })))]);
+
+    /// <summary>The same with anything as a value: a box to choose in, buttons.</summary>
+    public static Grid Kv(params (string Key, Control Value)[] rows)
     {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("92,*"), RowSpacing = 7, ColumnSpacing = 10 };
         foreach (var (key, value) in rows)
         {
             var row = grid.RowDefinitions.Count;
             grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-            var k = Text(key, mono ? "t2 mono" : "t2").Margin(0, 2, 16, 2);
-            var v = new SelectableTextBlock { Text = value, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 2) };
-            if (mono) v.Classes.Add("mono");
+            var k = Text(key, "small t3", wrap: false);
+            k.VerticalAlignment = value is SelectableTextBlock or TextBlock ? VerticalAlignment.Top : VerticalAlignment.Center;
+            value.HorizontalAlignment = value is ComboBox ? HorizontalAlignment.Left : value.HorizontalAlignment;
             Grid.SetRow(k, row);
-            Grid.SetRow(v, row);
-            Grid.SetColumn(v, 1);
+            Grid.SetRow(value, row);
+            Grid.SetColumn(value, 1);
             grid.Children.Add(k);
-            grid.Children.Add(v);
+            grid.Children.Add(value);
         }
         return grid;
     }
 
-    public static TextBox Search(string placeholder, string value, Action<string> changed, double width = 220)
+    /// <param name="small">26 high, for the bar above a list</param>
+    public static TextBox Search(string placeholder, string value, Action<string> changed, double width = 220, bool small = false)
     {
-        var box = new TextBox { Watermark = placeholder, Text = value, Width = width, InnerRightContent = Icon("search").Margin(0, 0, 10, 0) };
+        var box = new TextBox { Watermark = placeholder, Text = value, Width = width, InnerLeftContent = Icon("search", 14, "dimc").Margin(9, 0, -3, 0) };
+        if (small) box.Classes.Add("sm");
         box.TextChanged += (_, _) => changed(box.Text ?? "");
         return box;
     }
@@ -333,7 +383,7 @@ public sealed class KeyPicker : Button
         _code = code;
         _chosen = chosen;
         Classes.Add("key");
-        ToolTip.SetTip(this, "Click, then press the new key");
+        ToolTip.SetTip(this, "Click, then press the new key. Esc keeps the old one.");
         Show();
         Click += (_, _) =>
         {
@@ -352,7 +402,7 @@ public sealed class KeyPicker : Button
 
     void Show()
     {
-        Content = _listening ? "Press a key (Esc cancels)" : KeyNames.Name(_code);
+        Content = _listening ? "Press a key…" : KeyNames.Name(_code);
         Classes.Set("listening", _listening);
     }
 

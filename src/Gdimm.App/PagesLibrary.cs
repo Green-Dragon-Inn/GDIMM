@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
+using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Gdimm.Core;
@@ -13,12 +14,10 @@ public partial class MainWindow
     Control PageLibrary()
     {
         var page = new StackPanel();
-        page.Children.Add(Ui.Text("Library", "h1"));
-        page.Children.Add(Ui.Text("The games you have mods for. Pick one to manage its mods.", "t2").Margin(0, 2, 0, 0));
-        page.Children.Add(Ui.Bar(
+        page.Children.Add(PageHead("Library",
             [
                 Ui.Btn("Add mod", "add", click: async () => await PickFiles(), tip: "A .gdimod or .gdiplugin file, or a zip of them. Dropping it on the window works too."),
-                Ui.Btn("Look again", "refresh", click: () =>
+                Ui.Btn("Refresh games", "refresh", click: () =>
                 {
                     _manager.Refresh();
                     LoadGame();
@@ -26,7 +25,7 @@ public partial class MainWindow
                     Say("Looked through your mods and Steam's games again.");
                 }, tip: "Reads your list of mods and Steam's libraries again"),
             ],
-            [Ui.LabeledSwitch("Advanced details", _adv, SetAdvanced)]));
+            Ui.LabeledSwitch("Advanced details", _adv, SetAdvanced)));
 
         if (_pretendSteam is not null)
             page.Children.Add(Ui.Info(null, "info", Ui.Column(0,
@@ -37,9 +36,29 @@ public partial class MainWindow
 
         var tiles = new TileGrid();
         foreach (var game in _manager.Games()) tiles.Children.Add(GameTile(game));
-        tiles.Children.Add(AddTile());
+        tiles.Children.Add(AddTile("Add a mod", "Drop a .gdimod file here, or click to choose one. Its game appears by itself."));
         page.Children.Add(tiles);
         return page;
+    }
+
+    /// <summary>A page's own head: its name, what can be done on it beside the name, and something at the far right.</summary>
+    static Control PageHead(string title, IEnumerable<Control>? buttons = null, Control? end = null)
+    {
+        var head = new DockPanel { MinHeight = 34, Margin = new Thickness(0, 0, 0, 14) };
+        if (end is not null)
+        {
+            end.VerticalAlignment = VerticalAlignment.Center;
+            DockPanel.SetDock(end, Dock.Right);
+            head.Children.Add(end);
+        }
+        var start = Ui.Row(8, Ui.Text(title, "h1", wrap: false).With(t => t.VerticalAlignment = VerticalAlignment.Center).Margin(0, 0, 8, 0));
+        foreach (var button in buttons ?? [])
+        {
+            button.VerticalAlignment = VerticalAlignment.Center;
+            start.Children.Add(button);
+        }
+        head.Children.Add(start);
+        return head;
     }
 
     void SetAdvanced(bool on)
@@ -84,7 +103,6 @@ public partial class MainWindow
     {
         var key = game.Game.Key;
         var mods = _manager.Mods(game);
-        var plugins = _manager.PluginsFor(key);
         Plan? plan = null;
         IReadOnlyList<AppliedMod> applied = [];
         if (game.Context is not null)
@@ -97,23 +115,26 @@ public partial class MainWindow
             catch (GdimmException) { }
         }
 
-        var cover = BannerOf(game.Game.Name, Picture(_manager.ArtInUse(key, ArtKind.Banner)), new CornerRadius(7, 7, 0, 0), new Border
+        // the picture is the way in, too: a click on it opens the game's mods
+        var picture = BannerOf(game.Game.Name, Picture(_manager.ArtInUse(key, ArtKind.Banner)), new CornerRadius(7, 7, 0, 0), new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(90, 0, 0, 0)), CornerRadius = new CornerRadius(9), Padding = new Thickness(7, 2),
+            Background = new SolidColorBrush(Color.FromArgb(128, 0, 0, 0)), CornerRadius = new CornerRadius(9), Padding = new Thickness(7, 1),
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
             Child = new TextBlock { Text = game.Game.SteamAppId is null ? "Not on Steam" : "Steam", FontSize = 11, Foreground = Brushes.White },
         });
+        var cover = new Button { Content = picture, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, CornerRadius = new CornerRadius(7, 7, 0, 0) };
+        cover.Classes.Add("bare");
+        cover.Classes.Add("cover");
+        ToolTip.SetTip(cover, "Manage mods");
+        cover.Click += (_, _) => PickGame(key);
 
         var body = new StackPanel { Spacing = 8 };
-        var on = mods.Count(m => m.Enabled);
-        var counts = mods.Count == 0 ? "No mods yet" : $"{on} of {mods.Count} mod{(mods.Count == 1 ? "" : "s")} on";
-        if (plugins.Count > 0) counts += $" · {plugins.Count} plugin{(plugins.Count == 1 ? "" : "s")}";
-        body.Children.Add(Ui.Column(0, Ui.Text(game.Game.Name, "b", wrap: false), Ui.Text(counts, "cap")));
+        body.Children.Add(Ui.Column(0, Ui.Text(game.Game.Name, "b", wrap: false), Ui.Text(GameCounts(game, mods), "cap", wrap: false)));
 
         var pills = new WrapPanel();
-        void Pill(Border pill) => pills.Children.Add(pill.Margin(0, 0, 6, 4));
+        void Pill(Border pill) => pills.Children.Add(pill.Margin(0, 0, 5, 0));
         var updates = _downloads.Count(d => d.Item is { } a && a.GameKey == key && d.State != "failed");
-        if (game.Context is null) Pill(Ui.Pill("Not found on this PC", "crit", "warn"));
+        if (game.Context is null) Pill(Ui.Pill("Not found on this PC", "crit", "warn", game.WhyNot));
         else if (plan is not { CanApply: true }) Pill(Ui.Pill("Needs attention", "warn", "warn", plan is null ? "“Manage mods” says what is wrong" : PlanReport.Brief(plan)));
         else if (plan is { NothingToDo: false }) Pill(Ui.Pill("Changes not applied", "warn", "info"));
         if (updates > 0) Pill(Ui.Pill($"{updates} update{(updates == 1 ? "" : "s")}", icon: "down"));
@@ -123,28 +144,32 @@ public partial class MainWindow
         if (game.Context is not null) body.Children.Add(Fingerprints(applied, "cap"));
         if (_adv)
         {
-            var where = game.Context is { } c
-                ? c.GameDir + "\n" + (c.Platform == "proton" ? "Windows game on Linux" : c.Platform == "linux" ? "Linux version" : "Windows") + (c.BuildId is { Length: > 0 } b ? " · build " + b : "")
-                : game.WhyNot;
-            // two lines at most, so every tile stays the same height; the whole of it is in the tip
-            body.Children.Add(new TextBlock { Text = where, TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis, Opacity = 0.75 }.With(t =>
+            // where the game is and which build: a line each, that never wraps. The whole of it is in the tip
+            var facts = Ui.Column(3);
+            if (game.Context is { } found)
             {
-                t.Classes.Add("mono");
-                ToolTip.SetTip(t, where);
-            }));
+                facts.Children.Add(PathLine(found.GameDir));
+                facts.Children.Add(Ui.Fact("info", Ui.Text(PlatformOf(found) + (found.BuildId is { Length: > 0 } build ? " · build " + build : ""), "cap", wrap: false)));
+            }
+            else
+            {
+                facts.Children.Add(Ui.Fact("folder", Ui.Text("No folder selected yet", "small t3", wrap: false)));
+                facts.Children.Add(Ui.Fact("info", Ui.Text(game.WhyNot, "cap", wrap: false).With(t => ToolTip.SetTip(t, game.WhyNot))));
+            }
+            body.Children.Add(facts);
         }
 
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 4, 0, 0) };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         if (game.Context is null) actions.Children.Add(Ui.Btn("Select folder", "folder", "accent", async () => await ChooseGameFolder(game), game.WhyNot));
-        else if (Manager.PlayAddress(game) is not null) actions.Children.Add(Ui.Btn("Play", "play", "accent", () => Play(game), "Starts the game through Steam, as it is now"));
+        else if (Manager.PlayAddress(game) is not null) actions.Children.Add(Ui.Btn("Play", "play", "accent", () => Play(game), "Starts the game through Steam, as it is now", fill: true));
         actions.Children.Add(Ui.Btn("Manage mods", click: () => PickGame(key)));
-        var foot = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
+        var foot = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
         var more = MoreButton(game);
         DockPanel.SetDock(more, Dock.Right);
         foot.Children.Add(more);
         foot.Children.Add(actions);
         // every tile is the same height, with its buttons at the bottom, whatever it has to say in between
-        var lower = new DockPanel { Margin = new Thickness(12) };
+        var lower = new DockPanel { Margin = new Thickness(12, 11, 12, 12) };
         DockPanel.SetDock(foot, Dock.Bottom);
         lower.Children.Add(foot);
         lower.Children.Add(body);
@@ -158,51 +183,71 @@ public partial class MainWindow
         return tile;
     }
 
-    /// <summary>The small button on a game's tile: what else can be done with the game.</summary>
-    Button MoreButton(GameInfo game)
+    /// <summary>
+    /// The small button with three dots: what else can be done with a game. On the game's own page it also holds
+    /// what stood there as buttons once: the list of mods to copy, the advanced details.
+    /// </summary>
+    Button MoreButton(GameInfo game, bool onPage = false)
     {
         var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
-        void Item(string label, string? icon, Action click)
+        void Item(string label, string? icon, Action click, bool enabled = true, bool ticked = false)
         {
-            var item = new MenuItem { Header = label, Icon = icon is null ? null : Ui.Icon(icon) };
+            // the tick of a choice that is on stands at the far right, where it doesn't push the words
+            Control header = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
+            if (ticked)
+            {
+                var tick = Ui.Icon("check", 13).Margin(24, 0, 0, 0);
+                DockPanel.SetDock(tick, Dock.Right);
+                header = new DockPanel { Children = { tick, header } };
+            }
+            var item = new MenuItem { Header = header, Icon = icon is null ? null : Ui.Icon(icon, 15, "softc"), IsEnabled = enabled };
             item.Click += (_, _) => click();
             menu.Items.Add(item);
         }
-        Item("Icon and banner…", "image", () => ChoosePictures(game));
-        menu.Items.Add(new Separator());
         if (game.Context is { } found) Item("Open game folder", "folder", () => OpenFolder(found.GameDir));
-        foreach (var (label, icon, act) in WhereActions(game)) Item(label + (label.StartsWith("Find", StringComparison.Ordinal) ? "" : "…"), game.Context is null ? icon : null, act);
-        if (Manager.CanRevert(game))
+        Item("Icon and banner…", "image", () => ChoosePictures(game));
+        foreach (var (label, _, act) in WhereActions(game)) Item(label + (label.StartsWith("Find", StringComparison.Ordinal) ? "" : "…"), null, act);
+        if (game.Context is not null)
         {
             menu.Items.Add(new Separator());
-            Item("Revert to the original game…", "undo", () => ShowRevert(game));
+            Item("Copy mod list", "copy", async () =>
+            {
+                if (Clipboard is null) return;
+                await Clipboard.SetTextAsync(_manager.Report(game));
+                Say("Copied the list of mods in the game. A friend can paste it next to their fingerprint and sees what differs.");
+            });
+            if (onPage)
+            {
+                if (_plan is { } plan && (plan.Problems.Count > 0 || plan.Notes.Count > 0)) Item("Details…", "info", ShowDetails);
+                Item("Advanced details", "list", () => SetAdvanced(!_adv), ticked: _adv);
+            }
+            menu.Items.Add(new Separator());
+            Item("Switch all mods off", "off", () => AllOff(game), enabled: _manager.EnabledIds(game.Game.Key).Count > 0);
+            if (Manager.CanRevert(game)) Item("Revert to the original game…", "undo", () => ShowRevert(game));
         }
-        var more = Ui.Btn(null, "more", tip: $"More for {game.Game.Name}");
+        var more = Ui.Btn(null, "more", onPage ? "big" : null, tip: $"More for {game.Game.Name}");
         more.Flyout = menu;
-        more.Margin = new Thickness(8, 4, 0, 0);
         return more;
     }
 
-    /// <summary>Games come with their mods, so the empty tile adds a mod rather than a game.</summary>
-    Control AddTile()
+    /// <summary>Games come with their mods, so the empty tile adds a mod rather than a game. The same tile stands in a game's list while it has no mods.</summary>
+    Button AddTile(string title, string caption)
     {
-        var content = Ui.Column(6,
-            Ui.Icon("add").With(i => i.HorizontalAlignment = HorizontalAlignment.Center),
-            Ui.Text("Add a mod").With(t => t.HorizontalAlignment = HorizontalAlignment.Center),
-            Ui.Text("Drop a .gdimod file here, or click to choose one. Its game appears by itself.", "cap").With(t =>
+        var content = Ui.Column(5,
+            Ui.Icon("add", 18).With(i => i.HorizontalAlignment = HorizontalAlignment.Center),
+            Ui.Text(title).With(t => t.HorizontalAlignment = HorizontalAlignment.Center),
+            Ui.Text(caption, "cap").With(t =>
             {
                 t.TextAlignment = TextAlignment.Center;
-                t.MaxWidth = 220;
+                t.MaxWidth = 210;
             }));
         content.VerticalAlignment = VerticalAlignment.Center;
+        content.Margin = new Thickness(20);
         var outline = new Rectangle();
         outline.Classes.Add("dash");
-        var button = new Button
-        {
-            Content = new Panel { Children = { outline, content } }, Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch, CornerRadius = new CornerRadius(8),
-        };
+        var button = new Button { Content = new Panel { Children = { outline, content } }, MinHeight = 110 };
         button.Classes.Add("ghost");
+        button.Classes.Add("addtile");
         button.Click += async (_, _) => await PickFiles();
         return button;
     }

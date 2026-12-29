@@ -3,8 +3,9 @@
              x:Class="Gdimm.App.App"
              RequestedThemeVariant="Default">
   <!--
-    The look follows the "Loadout" mockup: a Windows 11 style shell at ordinary desktop sizes (14px text, 12px captions,
-    32px controls), a grey window with a lighter content layer, cards on top, one blue accent. Light and dark.
+    The look follows the drawing in draft/ (open draft/index.html): a Windows 11 style shell at desktop sizes
+    (12px text, 11px for what is said beside it, 30px controls), a grey window with a lighter content layer,
+    cards on top, one accent. Light and dark. The surfaces and the accent are set again by Tints in Look.cs.
   -->
   <Application.Resources>
     <ResourceDictionary>
@@ -13,14 +14,21 @@
         <SolidColorBrush x:Key="BgBrush" Color="#F3F3F3" />
         <SolidColorBrush x:Key="LayerBrush" Color="#F9F9F9" />
         <SolidColorBrush x:Key="CardBrush" Color="#FFFFFF" />
-        <SolidColorBrush x:Key="HoverBrush" Color="#0A000000" />
-        <SolidColorBrush x:Key="PressBrush" Color="#12000000" />
-        <SolidColorBrush x:Key="StrokeBrush" Color="#17000000" />
-        <SolidColorBrush x:Key="Stroke2Brush" Color="#29000000" />
+        <SolidColorBrush x:Key="RaisedBrush" Color="#FFFFFF" />
+        <SolidColorBrush x:Key="StripBrush" Color="#8CFFFFFF" />
+        <SolidColorBrush x:Key="HeroVeilBrush" Color="#B8FFFFFF" />
+        <SolidColorBrush x:Key="BarWarnBrush" Color="#FFF7DD" />
+        <SolidColorBrush x:Key="BarCritBrush" Color="#FDEEEF" />
+        <SolidColorBrush x:Key="AccentSoftBrush" Color="#2E005FB8" />
+        <x:Double x:Key="ArtVeil">0.42</x:Double>
+        <SolidColorBrush x:Key="HoverBrush" Color="#0B000000" />
+        <SolidColorBrush x:Key="PressBrush" Color="#14000000" />
+        <SolidColorBrush x:Key="StrokeBrush" Color="#1A000000" />
+        <SolidColorBrush x:Key="Stroke2Brush" Color="#2E000000" />
         <SolidColorBrush x:Key="CtlBrush" Color="#73000000" />
         <SolidColorBrush x:Key="TextBrush" Color="#E6000000" />
-        <SolidColorBrush x:Key="Text2Brush" Color="#9E000000" />
-        <SolidColorBrush x:Key="Text3Brush" Color="#75000000" />
+        <SolidColorBrush x:Key="Text2Brush" Color="#A3000000" />
+        <SolidColorBrush x:Key="Text3Brush" Color="#78000000" />
         <SolidColorBrush x:Key="AccentBrush" Color="#005FB8" />
         <SolidColorBrush x:Key="OnAccentBrush" Color="#FFFFFF" />
         <SolidColorBrush x:Key="OkBrush" Color="#0F7B0F" />
@@ -29,6 +37,14 @@
         <SolidColorBrush x:Key="WarnBgBrush" Color="#FFF4CE" />
         <SolidColorBrush x:Key="CritBrush" Color="#C42B1C" />
         <SolidColorBrush x:Key="CritBgBrush" Color="#FDE7E9" />
+        <SolidColorBrush x:Key="ShadowBrush" Color="#29000000" />
+        <!-- a box to type or choose in: a quiet frame with a firmer line under it -->
+        <LinearGradientBrush x:Key="FieldBorderBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+          <GradientStop Offset="0" Color="#1A000000" />
+          <GradientStop Offset="0.955" Color="#1A000000" />
+          <GradientStop Offset="0.956" Color="#73000000" />
+          <GradientStop Offset="1" Color="#73000000" />
+        </LinearGradientBrush>
         <SolidColorBrush x:Key="BtnHoverBrush" Color="#F5F5F5" />
         <SolidColorBrush x:Key="BtnPressBrush" Color="#EDEDED" />
         <SolidColorBrush x:Key="AccentHoverBrush" Color="#1A6FC0" />
@@ -39,12 +55,12 @@
         <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#FFFFFF" />
         <SolidColorBrush x:Key="ButtonForeground" Color="#E6000000" />
         <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#E6000000" />
-        <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#9E000000" />
-        <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#75000000" />
-        <SolidColorBrush x:Key="ButtonBorderBrush" Color="#17000000" />
-        <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#17000000" />
-        <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#17000000" />
-        <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#17000000" />
+        <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#A3000000" />
+        <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#E6000000" />
+        <SolidColorBrush x:Key="ButtonBorderBrush" Color="#1A000000" />
+        <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#1A000000" />
+        <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#1A000000" />
+        <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#1A000000" />
         <SolidColorBrush x:Key="AccentButtonBackground" Color="#005FB8" />
         <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#1A6FC0" />
         <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#3381C8" />
@@ -59,22 +75,36 @@
         <SolidColorBrush x:Key="BgBrush" Color="#202020" />
         <SolidColorBrush x:Key="LayerBrush" Color="#272727" />
         <SolidColorBrush x:Key="CardBrush" Color="#2E2E2E" />
+        <SolidColorBrush x:Key="RaisedBrush" Color="#343434" />
+        <SolidColorBrush x:Key="StripBrush" Color="#8C2E2E2E" />
+        <SolidColorBrush x:Key="HeroVeilBrush" Color="#B82E2E2E" />
+        <SolidColorBrush x:Key="BarWarnBrush" Color="#3A3220" />
+        <SolidColorBrush x:Key="BarCritBrush" Color="#3D2928" />
+        <SolidColorBrush x:Key="AccentSoftBrush" Color="#2E60CDFF" />
+        <x:Double x:Key="ArtVeil">0.55</x:Double>
         <SolidColorBrush x:Key="HoverBrush" Color="#0FFFFFFF" />
-        <SolidColorBrush x:Key="PressBrush" Color="#17FFFFFF" />
+        <SolidColorBrush x:Key="PressBrush" Color="#1AFFFFFF" />
         <SolidColorBrush x:Key="StrokeBrush" Color="#17FFFFFF" />
-        <SolidColorBrush x:Key="Stroke2Brush" Color="#29FFFFFF" />
+        <SolidColorBrush x:Key="Stroke2Brush" Color="#2BFFFFFF" />
         <SolidColorBrush x:Key="CtlBrush" Color="#8CFFFFFF" />
-        <SolidColorBrush x:Key="TextBrush" Color="#FFFFFF" />
-        <SolidColorBrush x:Key="Text2Brush" Color="#C7FFFFFF" />
-        <SolidColorBrush x:Key="Text3Brush" Color="#8CFFFFFF" />
+        <SolidColorBrush x:Key="TextBrush" Color="#F2FFFFFF" />
+        <SolidColorBrush x:Key="Text2Brush" Color="#B8FFFFFF" />
+        <SolidColorBrush x:Key="Text3Brush" Color="#80FFFFFF" />
         <SolidColorBrush x:Key="AccentBrush" Color="#60CDFF" />
         <SolidColorBrush x:Key="OnAccentBrush" Color="#000000" />
         <SolidColorBrush x:Key="OkBrush" Color="#6CCB5F" />
         <SolidColorBrush x:Key="OkBgBrush" Color="#2B3A22" />
-        <SolidColorBrush x:Key="WarnBrush" Color="#FCE100" />
-        <SolidColorBrush x:Key="WarnBgBrush" Color="#433519" />
+        <SolidColorBrush x:Key="WarnBrush" Color="#F2D54A" />
+        <SolidColorBrush x:Key="WarnBgBrush" Color="#3F3418" />
         <SolidColorBrush x:Key="CritBrush" Color="#FF99A4" />
         <SolidColorBrush x:Key="CritBgBrush" Color="#442726" />
+        <SolidColorBrush x:Key="ShadowBrush" Color="#73000000" />
+        <LinearGradientBrush x:Key="FieldBorderBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+          <GradientStop Offset="0" Color="#17FFFFFF" />
+          <GradientStop Offset="0.955" Color="#17FFFFFF" />
+          <GradientStop Offset="0.956" Color="#8CFFFFFF" />
+          <GradientStop Offset="1" Color="#8CFFFFFF" />
+        </LinearGradientBrush>
         <SolidColorBrush x:Key="BtnHoverBrush" Color="#3A3A3A" />
         <SolidColorBrush x:Key="BtnPressBrush" Color="#333333" />
         <SolidColorBrush x:Key="AccentHoverBrush" Color="#5ABEEC" />
@@ -83,10 +113,10 @@
         <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#3A3A3A" />
         <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#333333" />
         <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#2E2E2E" />
-        <SolidColorBrush x:Key="ButtonForeground" Color="#FFFFFF" />
-        <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFF" />
-        <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#C7FFFFFF" />
-        <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#8CFFFFFF" />
+        <SolidColorBrush x:Key="ButtonForeground" Color="#F2FFFFFF" />
+        <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#F2FFFFFF" />
+        <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#B8FFFFFF" />
+        <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#F2FFFFFF" />
         <SolidColorBrush x:Key="ButtonBorderBrush" Color="#17FFFFFF" />
         <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#17FFFFFF" />
         <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#17FFFFFF" />
@@ -104,10 +134,54 @@
       </ResourceDictionary.ThemeDictionaries>
       <CornerRadius x:Key="ControlCornerRadius">4</CornerRadius>
       <CornerRadius x:Key="OverlayCornerRadius">8</CornerRadius>
+      <!-- the size the toolkit's own controls write in: buttons, boxes, menus -->
+      <x:Double x:Key="ControlContentThemeFontSize">12</x:Double>
       <FontFamily x:Key="Mono">Cascadia Mono,Cascadia Code,Consolas,DejaVu Sans Mono,monospace</FontFamily>
       <!-- the weights text is drawn in. They are stepped down in the dark theme on Linux: see SystemText in Look.cs -->
       <FontWeight x:Key="BodyWeight">Normal</FontWeight>
       <FontWeight x:Key="BoldWeight">SemiBold</FontWeight>
+
+      <!-- a switch: 36 by 18, the knob slides and grows a little under the pointer -->
+      <ControlTheme x:Key="SwitchTheme" TargetType="ToggleButton">
+        <Setter Property="Width" Value="36" />
+        <Setter Property="Height" Value="18" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="{DynamicResource CtlBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Template">
+          <ControlTemplate>
+            <Border x:Name="track" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="9">
+              <Ellipse x:Name="knob" Width="10" Height="10" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="3,0,0,0" Fill="{TemplateBinding Foreground}">
+                <Ellipse.Transitions>
+                  <Transitions>
+                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.14" Easing="CubicEaseOut" />
+                  </Transitions>
+                </Ellipse.Transitions>
+              </Ellipse>
+            </Border>
+          </ControlTemplate>
+        </Setter>
+        <Style Selector="^:pointerover /template/ Ellipse#knob">
+          <Setter Property="RenderTransform" Value="scale(1.18)" />
+        </Style>
+        <Style Selector="^:checked">
+          <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+          <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+          <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
+        </Style>
+        <Style Selector="^:checked /template/ Ellipse#knob">
+          <Setter Property="RenderTransform" Value="translateX(18px)" />
+        </Style>
+        <Style Selector="^:checked:pointerover /template/ Ellipse#knob">
+          <Setter Property="RenderTransform" Value="translateX(18px) scale(1.18)" />
+        </Style>
+        <Style Selector="^:disabled">
+          <Setter Property="Opacity" Value="0.42" />
+        </Style>
+      </ControlTheme>
     </ResourceDictionary>
   </Application.Resources>
   <Application.Styles>
@@ -121,58 +195,86 @@
     <Style Selector="Window">
       <Setter Property="Background" Value="{DynamicResource BgBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
-      <Setter Property="FontSize" Value="14" />
+      <Setter Property="FontSize" Value="12" />
       <Setter Property="FontWeight" Value="{DynamicResource BodyWeight}" />
     </Style>
-    <!-- the toolkit's controls set their own weight; they follow the body text too -->
+    <!-- a window that asks or tells one thing, on top of the manager -->
+    <Style Selector="Window.dialog">
+      <Setter Property="Background" Value="{DynamicResource RaisedBrush}" />
+    </Style>
+    <!-- the toolkit's controls set their own weight and size; they follow the body text too -->
     <Style Selector=":is(Button), ComboBox, ComboBoxItem, TextBox, CheckBox, NumericUpDown, ListBoxItem, MenuItem, ToolTip">
       <Setter Property="FontWeight" Value="{DynamicResource BodyWeight}" />
+      <Setter Property="FontSize" Value="12" />
     </Style>
 
-    <!-- text -->
+    <!-- text: 12 with lines 17 apart; 11 with lines 16 apart for what is said beside it -->
+    <Style Selector="TextBlock">
+      <Setter Property="LineHeight" Value="17" />
+    </Style>
     <Style Selector="TextBlock.cap">
-      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontSize" Value="11" />
       <Setter Property="LineHeight" Value="16" />
       <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+    </Style>
+    <Style Selector="TextBlock.small">
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="LineHeight" Value="16" />
     </Style>
     <Style Selector="TextBlock.t2"><Setter Property="Foreground" Value="{DynamicResource Text2Brush}" /></Style>
     <Style Selector="TextBlock.t3"><Setter Property="Foreground" Value="{DynamicResource Text3Brush}" /></Style>
     <Style Selector="TextBlock.mono">
-      <Setter Property="FontFamily" Value="{StaticResource Mono}" />
-      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontFamily" Value="{DynamicResource Mono}" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="LineHeight" Value="16" />
     </Style>
     <Style Selector="TextBlock.h1">
-      <Setter Property="FontSize" Value="28" />
-      <Setter Property="LineHeight" Value="36" />
+      <Setter Property="FontSize" Value="19" />
+      <Setter Property="LineHeight" Value="25" />
       <Setter Property="FontWeight" Value="{DynamicResource BoldWeight}" />
     </Style>
     <Style Selector="TextBlock.h2">
       <Setter Property="FontWeight" Value="{DynamicResource BoldWeight}" />
-      <Setter Property="Margin" Value="0,24,0,8" />
+      <Setter Property="Margin" Value="0,22,0,8" />
     </Style>
     <Style Selector="TextBlock.h3">
-      <Setter Property="FontSize" Value="20" />
-      <Setter Property="LineHeight" Value="28" />
+      <Setter Property="FontSize" Value="15" />
+      <Setter Property="LineHeight" Value="20" />
       <Setter Property="FontWeight" Value="{DynamicResource BoldWeight}" />
     </Style>
     <Style Selector="TextBlock.h4">
       <Setter Property="FontWeight" Value="{DynamicResource BoldWeight}" />
       <Setter Property="Margin" Value="0,14,0,4" />
     </Style>
+    <!-- the name of a part of a pane, in small capitals -->
+    <Style Selector="TextBlock.sec">
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="LineHeight" Value="16" />
+      <Setter Property="LetterSpacing" Value="0.55" />
+      <Setter Property="FontWeight" Value="{DynamicResource BoldWeight}" />
+      <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+      <Setter Property="Margin" Value="0,16,0,6" />
+    </Style>
     <Style Selector="TextBlock.b"><Setter Property="FontWeight" Value="{DynamicResource BoldWeight}" /></Style>
     <Style Selector="TextBlock.ok"><Setter Property="Foreground" Value="{DynamicResource OkBrush}" /></Style>
     <Style Selector="TextBlock.warn"><Setter Property="Foreground" Value="{DynamicResource WarnBrush}" /></Style>
     <Style Selector="TextBlock.crit"><Setter Property="Foreground" Value="{DynamicResource CritBrush}" /></Style>
     <Style Selector="TextBlock.accent"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}" /></Style>
-    <Style Selector="SelectableTextBlock.mono">
-      <Setter Property="FontFamily" Value="{StaticResource Mono}" />
-      <Setter Property="FontSize" Value="12" />
+    <Style Selector="SelectableTextBlock">
+      <Setter Property="LineHeight" Value="17" />
     </Style>
+    <Style Selector="SelectableTextBlock.mono">
+      <Setter Property="FontFamily" Value="{DynamicResource Mono}" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="LineHeight" Value="16" />
+    </Style>
+    <Style Selector="SelectableTextBlock.t2"><Setter Property="Foreground" Value="{DynamicResource Text2Brush}" /></Style>
     <Style Selector="SelectableTextBlock.fpc">
-      <Setter Property="FontFamily" Value="{StaticResource Mono}" />
-      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontFamily" Value="{DynamicResource Mono}" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="LineHeight" Value="16" />
       <Setter Property="FontWeight" Value="{DynamicResource BoldWeight}" />
-      <Setter Property="LetterSpacing" Value="0.6" />
+      <Setter Property="LetterSpacing" Value="0.45" />
     </Style>
 
     <!-- surfaces -->
@@ -186,9 +288,10 @@
     <Style Selector="Border.chip">
       <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
       <Setter Property="CornerRadius" Value="4" />
-      <Setter Property="Padding" Value="8,2" />
+      <Setter Property="Height" Value="22" />
+      <Setter Property="Padding" Value="8,0" />
     </Style>
-    <Style Selector="Border.chip.copyable"><Setter Property="Padding" Value="8,1,1,1" /></Style>
+    <Style Selector="Border.chip.copyable"><Setter Property="Padding" Value="8,0,1,0" /></Style>
     <Style Selector="Border.codeblock">
       <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
       <Setter Property="CornerRadius" Value="4" />
@@ -208,12 +311,20 @@
       <Setter Property="RadiusX" Value="8" />
       <Setter Property="RadiusY" Value="8" />
     </Style>
+    <!-- something that lies over the page for a moment: what a pasted code means -->
+    <Style Selector="Border.popover">
+      <Setter Property="Background" Value="{DynamicResource RaisedBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Stroke2Brush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="12,10" />
+    </Style>
 
     <!-- a small rounded label: a state -->
     <Style Selector="Border.pill">
-      <Setter Property="Height" Value="22" />
+      <Setter Property="Height" Value="20" />
       <Setter Property="Padding" Value="8,0" />
-      <Setter Property="CornerRadius" Value="11" />
+      <Setter Property="CornerRadius" Value="10" />
       <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
       <Setter Property="TextElement.Foreground" Value="{DynamicResource Text2Brush}" />
       <Setter Property="HorizontalAlignment" Value="Left" />
@@ -230,6 +341,13 @@
       <Setter Property="Background" Value="{DynamicResource CritBgBrush}" />
       <Setter Property="TextElement.Foreground" Value="{DynamicResource CritBrush}" />
     </Style>
+    <Style Selector="Border.pill.accent">
+      <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+      <Setter Property="TextElement.Foreground" Value="{DynamicResource AccentBrush}" />
+    </Style>
+    <Style Selector="Ellipse.warndot"><Setter Property="Fill" Value="{DynamicResource WarnBrush}" /></Style>
+    <Style Selector="Ellipse.bullet"><Setter Property="Fill" Value="{DynamicResource Text3Brush}" /></Style>
+    <Style Selector="Ellipse.accentdot"><Setter Property="Fill" Value="{DynamicResource AccentBrush}" /></Style>
 
     <!-- a bar across the page that says something about the whole of it -->
     <Style Selector="Border.info">
@@ -254,13 +372,21 @@
     <Style Selector="Path.okc"><Setter Property="Stroke" Value="{DynamicResource OkBrush}" /></Style>
     <Style Selector="Path.warnc"><Setter Property="Stroke" Value="{DynamicResource WarnBrush}" /></Style>
     <Style Selector="Path.critc"><Setter Property="Stroke" Value="{DynamicResource CritBrush}" /></Style>
+    <Style Selector="Path.dimc"><Setter Property="Stroke" Value="{DynamicResource Text3Brush}" /></Style>
+    <Style Selector="Path.softc"><Setter Property="Stroke" Value="{DynamicResource Text2Brush}" /></Style>
 
-    <!-- buttons: 32 high, 4 round; plain, accent, ghost (no box until pointed at), icon (square) -->
+    <!-- buttons: 30 high, 4 round; plain, accent, ghost (no box until pointed at), icon (square), sm (26), big (34) -->
     <Style Selector="Button">
-      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="MinHeight" Value="30" />
       <Setter Property="Padding" Value="12,0" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
       <Setter Property="CornerRadius" Value="4" />
+    </Style>
+    <Style Selector="Button:disabled">
+      <Setter Property="Opacity" Value="0.42" />
+    </Style>
+    <Style Selector="Button.accent">
+      <Setter Property="FontWeight" Value="{DynamicResource BoldWeight}" />
     </Style>
     <Style Selector="Button.ghost">
       <Setter Property="Background" Value="Transparent" />
@@ -274,16 +400,100 @@
       <Setter Property="Background" Value="{DynamicResource PressBrush}" />
       <Setter Property="BorderBrush" Value="Transparent" />
     </Style>
+    <Style Selector="Button.ghost:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+    </Style>
     <Style Selector="Button.icon">
-      <Setter Property="Width" Value="32" />
+      <Setter Property="Width" Value="30" />
       <Setter Property="Padding" Value="0" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
     </Style>
+    <Style Selector="Button.sm">
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="Height" Value="26" />
+      <Setter Property="Padding" Value="8,0" />
+    </Style>
+    <Style Selector="Button.sm.icon">
+      <Setter Property="Width" Value="26" />
+      <Setter Property="Padding" Value="0" />
+    </Style>
+    <Style Selector="Button.big">
+      <Setter Property="Height" Value="34" />
+      <Setter Property="MinWidth" Value="96" />
+      <Setter Property="Padding" Value="14,0,18,0" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.big.icon">
+      <Setter Property="Width" Value="34" />
+      <Setter Property="MinWidth" Value="34" />
+      <Setter Property="Padding" Value="0" />
+    </Style>
     <!-- a small one inside a label, like the copy button in a fingerprint -->
     <Style Selector="Button.mini">
+      <Setter Property="MinHeight" Value="20" />
+      <Setter Property="Height" Value="20" />
+      <Setter Property="Width" Value="22" />
+      <Setter Property="CornerRadius" Value="3" />
+      <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+    </Style>
+    <!-- nothing but what is in it: a line of text or a picture that can be clicked -->
+    <Style Selector="Button.bare">
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="0" />
+    </Style>
+    <Style Selector="Button.bare:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.bare:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.bare:pressed">
+      <Setter Property="RenderTransform" Value="none" />
+    </Style>
+    <!-- a game's picture on its tile: it comes a little closer under the pointer, to say that it can be clicked -->
+    <Style Selector="Button.cover Border.pic">
+      <Setter Property="Transitions">
+        <Transitions>
+          <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.25" Easing="CubicEaseOut" />
+          <DoubleTransition Property="Opacity" Duration="0:0:0.2" />
+        </Transitions>
+      </Setter>
+    </Style>
+    <Style Selector="Button.cover:pointerover Border.pic">
+      <Setter Property="RenderTransform" Value="scale(1.03)" />
+      <Setter Property="Opacity" Value="0.92" />
+    </Style>
+    <Style Selector="Button.quiet"><Setter Property="Foreground" Value="{DynamicResource Text2Brush}" /></Style>
+    <!-- the tabs of the selected mod: a word with a line under the one that shows -->
+    <Style Selector="Button.tab">
+      <Setter Property="Height" Value="30" />
+      <Setter Property="Margin" Value="0,0,16,0" />
+      <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+    </Style>
+    <Style Selector="Button.tab.on">
+      <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+      <Setter Property="FontWeight" Value="{DynamicResource BoldWeight}" />
+    </Style>
+    <!-- a mod that another one needs: click to see it -->
+    <Style Selector="Button.req">
       <Setter Property="MinHeight" Value="22" />
       <Setter Property="Height" Value="22" />
-      <Setter Property="Width" Value="24" />
+      <Setter Property="Padding" Value="8,0" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.req:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PressBrush}" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.req.missing">
+      <Setter Property="Background" Value="{DynamicResource WarnBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource WarnBrush}" />
     </Style>
     <!-- one of several pictures to choose from; the chosen one has a frame -->
     <Style Selector="Button.pick">
@@ -308,23 +518,37 @@
     </Style>
     <Style Selector="Button.docb">
       <Setter Property="HorizontalAlignment" Value="Stretch" />
-      <Setter Property="HorizontalContentAlignment" Value="Left" />
-      <Setter Property="Padding" Value="10,8" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Padding" Value="10,7" />
+      <Setter Property="Margin" Value="0,5,0,0" />
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.docb:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
     </Style>
     <Style Selector="Button.key">
-      <Setter Property="MinWidth" Value="130" />
+      <Setter Property="MinWidth" Value="84" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
-      <Setter Property="FontFamily" Value="{StaticResource Mono}" />
-      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontFamily" Value="{DynamicResource Mono}" />
+      <Setter Property="FontSize" Value="11" />
     </Style>
     <Style Selector="Button.key.listening">
       <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
       <Setter Property="BorderThickness" Value="2" />
     </Style>
+    <!-- the tile that adds a mod: only its dashed outline until it is pointed at -->
+    <Style Selector="Button.addtile">
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+    </Style>
 
     <!-- the list on the left -->
     <Style Selector="Button.nav">
-      <Setter Property="Height" Value="36" />
+      <Setter Property="Height" Value="32" />
       <Setter Property="Padding" Value="0" />
       <Setter Property="HorizontalAlignment" Value="Stretch" />
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
@@ -342,44 +566,92 @@
     <Style Selector="Button.nav.current /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
     </Style>
+    <Style Selector="Button.nav.sub"><Setter Property="Foreground" Value="{DynamicResource Text2Brush}" /></Style>
     <Style Selector="Border.mark">
       <Setter Property="Width" Value="3" />
-      <Setter Property="Height" Value="16" />
+      <Setter Property="Height" Value="14" />
       <Setter Property="CornerRadius" Value="2" />
       <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
       <Setter Property="HorizontalAlignment" Value="Left" />
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
+    <Style Selector="Border.mark.tall"><Setter Property="Height" Value="18" /></Style>
     <Style Selector="Border.badge">
-      <Setter Property="MinWidth" Value="18" />
-      <Setter Property="Height" Value="18" />
+      <Setter Property="MinWidth" Value="17" />
+      <Setter Property="Height" Value="17" />
       <Setter Property="Padding" Value="5,0" />
       <Setter Property="CornerRadius" Value="9" />
       <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
       <Setter Property="TextElement.Foreground" Value="{DynamicResource OnAccentBrush}" />
     </Style>
 
+    <!-- a game's head: its picture blurred behind it, its picture, its name, what can be done -->
+    <Style Selector="Border.veil"><Setter Property="Background" Value="{DynamicResource HeroVeilBrush}" /></Style>
+    <Style Selector="Border.strip">
+      <Setter Property="Background" Value="{DynamicResource StripBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource StrokeBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+      <Setter Property="Padding" Value="16,7" />
+    </Style>
+    <Style Selector="Border.art">
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="BoxShadow" Value="0 3 12 0 #59000000" />
+    </Style>
+
     <!-- a line of the mod list -->
     <Style Selector="Border.row">
-      <Setter Property="MinHeight" Value="44" />
-      <Setter Property="Padding" Value="12,0" />
+      <Setter Property="MinHeight" Value="46" />
+      <Setter Property="Padding" Value="0,0,12,0" />
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderBrush" Value="{DynamicResource StrokeBrush}" />
       <Setter Property="BorderThickness" Value="0,1,0,0" />
-      <Setter Property="Cursor" Value="Hand" />
     </Style>
     <Style Selector="Border.row:pointerover"><Setter Property="Background" Value="{DynamicResource HoverBrush}" /></Style>
     <Style Selector="Border.row.selected"><Setter Property="Background" Value="{DynamicResource HoverBrush}" /></Style>
-    <Style Selector="Border.row.off TextBlock.dimoff"><Setter Property="Foreground" Value="{DynamicResource Text3Brush}" /></Style>
+    <Style Selector="Border.row.off TextBlock.dimoff"><Setter Property="Foreground" Value="{DynamicResource Text2Brush}" /></Style>
     <Style Selector="Border.rowhead">
-      <Setter Property="MinHeight" Value="32" />
-      <Setter Property="Padding" Value="12,0" />
+      <Setter Property="Height" Value="28" />
+      <Setter Property="Padding" Value="0,0,12,0" />
+      <Setter Property="BorderBrush" Value="{DynamicResource StrokeBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+    </Style>
+    <Style Selector="Border.rowhead TextBlock">
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
     </Style>
     <Style Selector="Border.setrow">
-      <Setter Property="MinHeight" Value="64" />
-      <Setter Property="Padding" Value="16,12" />
+      <Setter Property="Padding" Value="14,10" />
       <Setter Property="Margin" Value="0,0,0,4" />
     </Style>
+    <!-- a setting of the selected mod: its name at the left, its control at the right -->
+    <Style Selector="Border.setting">
+      <Setter Property="Padding" Value="0,8" />
+      <Setter Property="BorderBrush" Value="{DynamicResource StrokeBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+    </Style>
+    <Style Selector="Border.setting.first">
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0,2,0,8" />
+    </Style>
+
+    <!-- what waits to be applied: one bar under the page -->
+    <Style Selector="Border.applybar">
+      <Setter Property="Background" Value="{DynamicResource CardBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource StrokeBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+    </Style>
+    <Style Selector="Border.applybar.warn"><Setter Property="Background" Value="{DynamicResource BarWarnBrush}" /></Style>
+    <Style Selector="Border.applybar.crit"><Setter Property="Background" Value="{DynamicResource BarCritBrush}" /></Style>
+    <Style Selector="Arc.spin">
+      <Setter Property="Stroke" Value="{DynamicResource AccentBrush}" />
+      <Style.Animations>
+        <Animation Duration="0:0:0.7" IterationCount="INFINITE">
+          <KeyFrame Cue="0%"><Setter Property="RotateTransform.Angle" Value="0" /></KeyFrame>
+          <KeyFrame Cue="100%"><Setter Property="RotateTransform.Angle" Value="360" /></KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+    <Style Selector="Ellipse.spinring"><Setter Property="Stroke" Value="{DynamicResource Stroke2Brush}" /></Style>
 
     <!-- two or three choices side by side -->
     <Style Selector="Border.seg">
@@ -390,8 +662,8 @@
       <Setter Property="Background" Value="{DynamicResource CardBrush}" />
     </Style>
     <Style Selector="Button.segb">
-      <Setter Property="MinHeight" Value="26" />
-      <Setter Property="Height" Value="26" />
+      <Setter Property="MinHeight" Value="24" />
+      <Setter Property="Height" Value="24" />
       <Setter Property="CornerRadius" Value="3" />
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderBrush" Value="Transparent" />
@@ -401,29 +673,88 @@
       <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
     </Style>
 
-    <Style Selector="ToggleSwitch">
-      <Setter Property="MinWidth" Value="0" />
-      <Setter Property="OnContent" Value="" />
-      <Setter Property="OffContent" Value="" />
-      <Setter Property="Padding" Value="0" />
-    </Style>
+    <!-- boxes to type and to choose in -->
     <Style Selector="TextBox">
-      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="MinHeight" Value="30" />
+      <Setter Property="Padding" Value="9,0" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Background" Value="{DynamicResource CardBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource FieldBorderBrush}" />
+    </Style>
+    <Style Selector="TextBox:pointerover /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="{DynamicResource CardBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource FieldBorderBrush}" />
+    </Style>
+    <Style Selector="TextBox:focus /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="{DynamicResource CardBrush}" />
+    </Style>
+    <Style Selector="TextBox.sm">
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="Height" Value="26" />
     </Style>
     <!-- a long plain text to read, select and copy -->
     <Style Selector="TextBox.raw">
       <Setter Property="FontFamily" Value="{DynamicResource Mono}" />
-      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="LineHeight" Value="16.5" />
       <Setter Property="Padding" Value="12,10" />
       <Setter Property="VerticalContentAlignment" Value="Top" />
       <Setter Property="CaretBrush" Value="Transparent" />
+      <Setter Property="Background" Value="{DynamicResource LayerBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource StrokeBrush}" />
+    </Style>
+    <Style Selector="TextBox.raw:pointerover /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="{DynamicResource LayerBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource StrokeBrush}" />
+    </Style>
+    <Style Selector="TextBox.raw:focus /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="{DynamicResource LayerBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Stroke2Brush}" />
+      <Setter Property="BorderThickness" Value="1" />
     </Style>
     <Style Selector="ComboBox">
-      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="MinHeight" Value="30" />
+      <Setter Property="Padding" Value="9,0,0,0" />
+      <Setter Property="Background" Value="{DynamicResource CardBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource FieldBorderBrush}" />
+    </Style>
+    <Style Selector="ComboBox:pointerover /template/ Border#Background">
+      <Setter Property="Background" Value="{DynamicResource BtnHoverBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource FieldBorderBrush}" />
+    </Style>
+    <Style Selector="ComboBox.sm">
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="Height" Value="26" />
+    </Style>
+    <Style Selector="ComboBoxItem">
+      <Setter Property="MinHeight" Value="28" />
+      <Setter Property="Padding" Value="9,4" />
+    </Style>
+    <Style Selector="NumericUpDown">
+      <Setter Property="MinHeight" Value="30" />
+      <Setter Property="Background" Value="{DynamicResource CardBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource FieldBorderBrush}" />
     </Style>
     <Style Selector="Expander">
       <Setter Property="HorizontalAlignment" Value="Stretch" />
+    </Style>
+
+    <!-- menus: a raised card with lines 30 high -->
+    <Style Selector="MenuFlyoutPresenter">
+      <Setter Property="Background" Value="{DynamicResource RaisedBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Stroke2Brush}" />
+      <Setter Property="Padding" Value="4" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="MinWidth" Value="220" />
+    </Style>
+    <Style Selector="MenuFlyoutPresenter MenuItem">
+      <Setter Property="MinHeight" Value="30" />
+      <Setter Property="Padding" Value="10,0" />
+      <Setter Property="CornerRadius" Value="4" />
+    </Style>
+    <Style Selector="MenuFlyoutPresenter Separator">
+      <Setter Property="Margin" Value="0,4" />
+      <Setter Property="Background" Value="{DynamicResource StrokeBrush}" />
     </Style>
   </Application.Styles>
 </Application>

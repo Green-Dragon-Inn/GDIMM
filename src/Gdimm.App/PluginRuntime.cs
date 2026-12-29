@@ -572,12 +572,14 @@ public partial class MainWindow
         var loaded = _plugins.Get(_pluginId);
         if (loaded?.Pages is null || _pluginPage >= loaded.Pages.Count || _game is null)
         {
-            page.Children.Add(Ui.Text("Plugin", "h1"));
+            page.Children.Add(PageHead("Plugin"));
             page.Children.Add(Ui.Info("crit", "warn", Ui.Text(loaded?.Error is { } error ? $"{loaded.Info.Name} couldn't be started: {error}" : "This plugin's page isn't there any more.")));
             return page;
         }
         var info = loaded.Info;
         var pluginPage = loaded.Pages[_pluginPage];
+        // the way back to the game. Starting the game is the plugin's own business: it may have a way of its own to do that
+        page.Children.Add(Crumb(_game.Game.Name));
         page.Children.Add(Ui.Text(pluginPage.Title, "h1"));
         page.Children.Add(Ui.Text($"{_game.Game.Name} · from the plugin {info.Name} {info.Version}" + (info.Authors.Count > 0 ? " by " + string.Join(", ", info.Authors) : ""), "t2").Margin(0, 2, 0, 12));
         _surfaceNotice = new ContentControl { Content = PluginNotice(loaded.Host!) };

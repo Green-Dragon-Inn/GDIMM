@@ -17,16 +17,25 @@
       <Border Grid.Column="1" Background="{DynamicResource LayerBrush}" BorderBrush="{DynamicResource StrokeBrush}" BorderThickness="1,1,0,0" CornerRadius="8,0,0,0" ClipToBounds="True">
         <DockPanel>
           <!-- about the manager itself, on every page: it has to be started again -->
-          <ContentControl x:Name="TopNotice" DockPanel.Dock="Top" Margin="28,16,28,0" HorizontalContentAlignment="Stretch" IsVisible="False" />
+          <ContentControl x:Name="TopNotice" DockPanel.Dock="Top" Margin="24,16,24,0" HorizontalContentAlignment="Stretch" IsVisible="False" />
+          <!-- what waits to be applied to the game that shows. It slides in under the page, so nothing on the page moves -->
+          <Border x:Name="ApplyBar" DockPanel.Dock="Bottom" Classes="applybar" Height="0" ClipToBounds="True">
+            <Border.Transitions>
+              <Transitions>
+                <DoubleTransition Property="Height" Duration="0:0:0.18" Easing="CubicEaseOut" />
+              </Transitions>
+            </Border.Transitions>
+            <ContentControl x:Name="ApplyBarHost" Height="52" VerticalAlignment="Top" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+          </Border>
           <ScrollViewer x:Name="MainScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <!-- as wide as the window allows; pages of lines to read have a limit, and stand in the middle beyond it -->
-            <ContentControl x:Name="MainHost" Margin="28,20,28,32" HorizontalContentAlignment="Stretch" />
+            <!-- as wide as the window allows; pages of lines to read have a limit -->
+            <ContentControl x:Name="MainHost" Margin="24,16,24,28" HorizontalContentAlignment="Stretch" />
           </ScrollViewer>
         </DockPanel>
       </Border>
     </Grid>
     <!-- one line about the game, or what just happened -->
-    <Border Grid.Row="1" Height="26" BorderBrush="{DynamicResource StrokeBrush}" BorderThickness="0,1,0,0" Padding="14,0">
+    <Border Grid.Row="1" Height="26" BorderBrush="{DynamicResource StrokeBrush}" BorderThickness="0,1,0,0" Padding="12,0">
       <DockPanel>
         <TextBlock x:Name="StatusRight" DockPanel.Dock="Right" Classes="cap" VerticalAlignment="Center" />
         <TextBlock x:Name="StatusLeft" Classes="cap" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />

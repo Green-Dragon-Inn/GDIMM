@@ -25,6 +25,9 @@ public sealed class DownloadItem
     public string Name => Item is not null ? $"{Item.Name} {Item.Version}" : Path.GetFileNameWithoutExtension(File ?? "");
 }
 
+/// <summary>Something the page says about what just happened. Title is its first word in the bar under a game's page ("Applied", "Added").</summary>
+public sealed record Notice(string Text, bool Bad, string Title = "");
+
 /// <summary>
 /// The window: a list of pages and games at the left, the page at the right, one status line at the bottom.
 /// The pages themselves are in the Pages*.cs files; this file holds what they share.
@@ -35,7 +38,7 @@ public partial class MainWindow : Window
     readonly PluginRuntime _plugins = null!;
 
     // where the player is
-    string _page = "library";            // library, mods, reader, config, downloads, options, plugin
+    string _page = "library";            // library, mods, reader, downloads, options, plugin
     string? _gameKey;
     string? _sel;                        // the selected mod's id
     string _filter = "all";
@@ -46,8 +49,6 @@ public partial class MainWindow : Window
     int _docIndex;
     bool _docSource;
     string _docQuery = "";
-    string? _cfgMod;
-    bool _cfgFile;
     string? _pluginId;
     int _pluginPage;
 
@@ -56,7 +57,8 @@ public partial class MainWindow : Window
     IReadOnlyList<ModInfo> _mods = [];
     Plan? _plan;
     bool _applying;
-    (string Text, bool Bad)? _notice;
+    Notice? _notice;
+    readonly DispatcherTimer _noticeTimer = new();
 
     readonly List<DownloadItem> _downloads = [];
     string? _said;
@@ -104,8 +106,18 @@ public partial class MainWindow : Window
             if (paths is { Count: > 0 }) await AddFiles(paths);
         });
 
+        _noticeTimer.Tick += (_, _) =>
+        {
+            // what was just done has been said for long enough; a failure stays until it is closed
+            _noticeTimer.Stop();
+            if (_notice is not { Bad: false }) return;
+            _notice = null;
+            RenderBar();
+        };
         SizeChanged += (_, _) => Fit();
         MainScroll.SizeChanged += (_, _) => Fit();
+        MainScroll.ScrollChanged += (_, _) => Stick();
+        AddHandler(KeyDownEvent, OnListKey, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         ScanDownloads();
         var games = _manager.Games();
         _gameKey = games.FirstOrDefault(g => g.Game.Name == Environment.GetEnvironmentVariable("GDIMM_SHOW_GAME"))?.Game.Key ?? games.FirstOrDefault()?.Game.Key;
@@ -136,7 +148,11 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Gives a window the fonts and the text rendering the player chose; every window of the manager gets it.</summary>
-    internal void Dress(Window window) => SystemText.ApplyTo(window, _manager.Option("text", "system"));
+    internal void Dress(Window window)
+    {
+        SystemText.ApplyTo(window, _manager.Option("text", "system"));
+        if (window != this) window.Classes.Add("dialog");
+    }
 
     // ---- the current game
 
@@ -161,7 +177,7 @@ public partial class MainWindow : Window
         }
         catch (GdimmException e)
         {
-            _notice = (e.Message, true);
+            _notice = new(e.Message, true);
         }
         if (_sel is null || _mods.All(m => m.Id != _sel)) _sel = _mods.FirstOrDefault()?.Id;
     }
@@ -180,6 +196,7 @@ public partial class MainWindow : Window
             _query = "";
             _filter = "all";
             _fpCompare = "";
+            _tab = "about";
             _notice = null;
             LoadGame();
         }
@@ -192,6 +209,8 @@ public partial class MainWindow : Window
     {
         var changed = page != _page;
         _page = page;
+        // what was just done belongs to the page it was done on
+        if (changed && _notice is { Bad: false } && page != "mods") _notice = null;
         Render();
         // a new page starts at its top (Render puts the old position back, for when the same page is drawn again)
         if (changed) Dispatcher.UIThread.Post(() => MainScroll.Offset = default, DispatcherPriority.Loaded);
@@ -205,26 +224,33 @@ public partial class MainWindow : Window
         var offset = MainScroll.Offset;
         // the Library's tiles and the mod list use all the width there is; lines of text and settings get no longer than is easy to read
         MainHost.MaxWidth = _page is "library" or "mods" ? double.PositiveInfinity : ReadingWidth;
+        MainHost.HorizontalAlignment = _page is "library" or "mods" ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
         _fit = null;
+        _shownGame = null;
+        (_pane, _split) = (null, null);
         MainHost.Content = _page switch
         {
             "mods" => PageMods(),
             "reader" => PageReader(),
-            "config" => PageModSettings(),
             "downloads" => PageDownloads(),
             "options" => PageOptions(),
             "plugin" => PagePlugin(),
             _ => PageLibrary(),
         };
         Fit();
-        Dispatcher.UIThread.Post(() => MainScroll.Offset = offset, DispatcherPriority.Loaded);
+        Dispatcher.UIThread.Post(() =>
+        {
+            MainScroll.Offset = offset;
+            Stick();
+        }, DispatcherPriority.Loaded);
+        RenderBar();
         RenderStatus();
     }
 
     // ---- the window's size
 
-    const double ReadingWidth = 1200;
-    const double NavWide = 240, NavNarrow = 52;
+    const double ReadingWidth = 932;      // lines of text and settings get no longer than is easy to read
+    const double NavWide = 240, NavNarrow = 48;
     bool _navNarrow;
     /// <summary>How the page that shows arranges itself in a given width; null for a page that needs nothing done.</summary>
     Action<double>? _fit;
@@ -248,32 +274,38 @@ public partial class MainWindow : Window
     {
         NavTop.Children.Clear();
         NavBottom.Children.Clear();
-        Button Item(string label, Control icon, bool current, Action click, Control? extra = null, double indent = 0)
+        Button Item(string label, Control icon, bool current, Action click, Control? extra = null, bool sub = false, bool here = false)
         {
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("3,Auto,*,Auto") };      // the mark has its place always: nothing moves when it shows
+            // the mark has its place always: nothing moves when it shows
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(_navNarrow ? "3,37" : sub ? "3,48,*,Auto" : "3,36,*,Auto") };
             var mark = new Border { IsVisible = current };
             mark.Classes.Add("mark");
             grid.Children.Add(mark);
             // line icons are 16 wide and the games' icons 20: both stand in the middle of the same place
             icon.HorizontalAlignment = HorizontalAlignment.Center;
-            var place = new Panel { Width = 20, Children = { icon }, Margin = new Thickness(_navNarrow ? 8 : 4 + indent, 0, 12, 0) };
+            icon.VerticalAlignment = VerticalAlignment.Center;
+            var place = new Panel { Children = { icon }, Margin = new Thickness(sub && !_navNarrow ? 16 : 0, 0, 0, 0) };
             Grid.SetColumn(place, 1);
             grid.Children.Add(place);
-            var text = Ui.Text(label, wrap: false);
-            text.VerticalAlignment = VerticalAlignment.Center;
-            text.IsVisible = !_navNarrow;
-            Grid.SetColumn(text, 2);
-            grid.Children.Add(text);
-            if (extra is not null && !_navNarrow)
+            if (!_navNarrow)
             {
-                extra.Margin = new Thickness(6, 0, 10, 0);
-                extra.VerticalAlignment = VerticalAlignment.Center;
-                Grid.SetColumn(extra, 3);
-                grid.Children.Add(extra);
+                var text = Ui.Text(label, here ? "b" : null, wrap: false);
+                text.VerticalAlignment = VerticalAlignment.Center;
+                text.Margin = new Thickness(0, 0, 8, 0);
+                Grid.SetColumn(text, 2);
+                grid.Children.Add(text);
+                if (extra is not null)
+                {
+                    extra.Margin = new Thickness(0, 0, 10, 0);
+                    extra.VerticalAlignment = VerticalAlignment.Center;
+                    Grid.SetColumn(extra, 3);
+                    grid.Children.Add(extra);
+                }
             }
             var button = new Button { Content = grid };
             button.Classes.Add("nav");
-            if (current) button.Classes.Add("current");
+            if (current || here) button.Classes.Add("current");
+            if (sub) button.Classes.Add("sub");
             ToolTip.SetTip(button, label);
             button.Click += (_, _) => click();
             return button;
@@ -283,23 +315,25 @@ public partial class MainWindow : Window
         Border? badge = null;
         if (waiting > 0)
         {
-            badge = new Border { Child = new TextBlock { Text = waiting.ToString(), FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
+            badge = new Border { Child = new TextBlock { Text = waiting.ToString(), FontSize = 11, FontWeight = SystemText.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
             badge.Classes.Add("badge");
         }
         NavTop.Children.Add(Item("Library", Ui.Icon("grid"), _page == "library", () => Go("library")));
-        NavTop.Children.Add(Item("Mods", Ui.Icon("box"), _page is "mods" or "reader" or "config", () => Go("mods")));
+        NavTop.Children.Add(Item("Mods", Ui.Icon("box"), _page is "mods" or "reader", () => Go("mods")));
         NavTop.Children.Add(Item("Downloads", Ui.Icon("down"), _page == "downloads", () => Go("downloads"), badge));
 
         var games = _manager.Games();
         if (games.Count > 0)
         {
-            NavTop.Children.Add(new Border { Height = 1, Margin = new Thickness(0, 4) }.With(b => b.Classes.Add("line")));
-            if (!_navNarrow) NavTop.Children.Add(Ui.Text("Games", "cap").Margin(12, 10, 12, 4));
+            NavTop.Children.Add(new Border { Height = 1, Margin = new Thickness(0, 3, 0, 3) }.With(b => b.Classes.Add("line")));
+            if (!_navNarrow) NavTop.Children.Add(Ui.Text("Games", "small t3").Margin(12, 6, 12, 2));
         }
         foreach (var game in games)
         {
             var key = game.Game.Key;
-            NavTop.Children.Add(Item(game.Game.Name, IconOf(game.Game.Name, _manager.ArtInUse(key, ArtKind.Icon), 20), false, () => PickGame(key)));
+            // the game whose page shows is marked here too: it is what a box on the page used to say
+            var here = key == _gameKey && _page is "mods" or "reader" or "plugin";
+            NavTop.Children.Add(Item(game.Game.Name, IconOf(game.Game.Name, _manager.ArtInUse(key, ArtKind.Icon), 20), false, () => PickGame(key), here: here && key == _gameKey));
             if (key != _gameKey) continue;
             // the pages its plugins bring, under the game they are for
             foreach (var (plugin, index, page) in _plugins.PagesFor(game))
@@ -310,7 +344,7 @@ public partial class MainWindow : Window
                     _pluginId = id;
                     _pluginPage = index;
                     Go("plugin");
-                }, indent: 18));
+                }, sub: true));
             }
         }
         NavBottom.Children.Add(Item("Settings", Ui.Icon("gear"), _page == "options", () => Go("options")));
@@ -395,6 +429,18 @@ public partial class MainWindow : Window
         window.ShowDialog(this);
     }
 
+    /// <summary>A small window that tells one thing, with the buttons that answer it. Whoever asks shows it.</summary>
+    internal Window Dialog(string title, Control body, params Button[] buttons)
+    {
+        var window = new Window
+        {
+            Title = title, Width = 480, SizeToContent = SizeToContent.Height, CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = Ui.Column(18, body, Ui.Row(8, [.. buttons]).With(r => r.HorizontalAlignment = HorizontalAlignment.Right)).Margin(20, 18, 20, 18),
+        };
+        Dress(window);
+        return window;
+    }
+
     internal Task<bool> Confirm(string title, string text, string yes = "OK")
     {
         var result = new TaskCompletionSource<bool>();
@@ -463,7 +509,7 @@ public partial class MainWindow : Window
         if (pluginAdded) _plugins.Reload();
         if (key is not null) _gameKey = key;
         if (modId is not null) _sel = modId;
-        _notice = (string.Join("\n", messages), bad);
+        _notice = new(string.Join("\n", messages), bad, "Added");
         LoadGame();
         _downloads.RemoveAll(d => d.Item is { } a && a.Kind == "mod" && _manager.Library().Any(p => p.Manifest.Id == a.Id && p.Manifest.Version >= a.Version));
         Go(modId is not null ? "mods" : _page);
@@ -484,53 +530,66 @@ public partial class MainWindow : Window
 
     // ---- the game: applying, starting, saying where it is
 
-    async Task Apply(bool allOff)
+    /// <summary>Makes the game match the player's choices. The bar under the page shows how far it is, and then what was done.</summary>
+    async Task Apply(bool thenPlay = false)
     {
         if (_game?.Context is null || _applying) return;
-        var key = _game.Game.Key;
+        var game = _game;
+        var key = game.Game.Key;
         _notice = null;
         Plan plan;
         try
         {
-            if (allOff) _manager.SetEnabledIds(key, []);
-            plan = _manager.Plan(_game);
+            plan = _manager.Plan(game);
         }
         catch (GdimmException e)
         {
-            _notice = (e.Message, true);
+            _notice = new(e.Message, true);
             LoadGame();
-            Render();
+            RefreshMods();
             return;
         }
         if (!plan.CanApply || plan.NothingToDo)
         {
             LoadGame();
-            Render();
+            RefreshMods();
             return;
         }
         var before = _manager.State(plan.Context).Applied.Select(a => a.Id).ToHashSet();
+        var done = false;
         _applying = true;
-        Render();
+        RefreshMods();
         try
         {
-            await Task.Run(() => _manager.Apply(plan, step => Dispatcher.UIThread.Post(() => Say("Applying…  " + step))));
+            await Task.Run(() => _manager.Apply(plan, step => Dispatcher.UIThread.Post(() =>
+            {
+                if (_barStep is not null) _barStep.Text = step;
+                Say("Applying…  " + step);
+            })));
             var applied = _manager.State(plan.Context).Applied;
-            var done = applied.Count == 0 ? $"{_game.Game.Name} is the normal game again." : $"Applied {applied.Count} mod{(applied.Count == 1 ? "" : "s")} to {_game.Game.Name}.";
+            var said = applied.Count == 0 ? $"{game.Game.Name} is the normal game again." : $"Applied {applied.Count} mod{(applied.Count == 1 ? "" : "s")} to {game.Game.Name}.";
+            // what a mod has to say once it is in the game stays longer than a plain "done"
             var hints = _manager.Mods(_manager.Game(key)).Where(m => m.Applied is not null && !before.Contains(m.Id) && m.Manifest.AfterInstall is not null)
                 .Select(m => $"{m.Manifest.Name}: {m.Manifest.AfterInstall}").ToList();
-            if (hints.Count > 0) _notice = (string.Join("\n", hints), false);
-            Say(done);
+            _notice = new(hints.Count > 0 ? string.Join("\n", hints)
+                : applied.Count == 0 ? $"{game.Game.Name} is the normal game again." : $"{applied.Count} mod{(applied.Count == 1 ? " is" : "s are")} in the game. The game matches your choices.", false, "Applied");
+            _noticeTimer.Stop();
+            _noticeTimer.Interval = TimeSpan.FromSeconds(hints.Count > 0 ? 15 : 4);
+            _noticeTimer.Start();
+            Say(said);
+            done = true;
         }
         catch (GdimmException e)
         {
-            _notice = (e.Message, true);
+            _notice = new(e.Message, true);
         }
         finally
         {
             _applying = false;
         }
         LoadGame();
-        Render();
+        RefreshMods();
+        if (done && thenPlay) Play(_manager.Game(key));
     }
 
     void Play(GameInfo game)
@@ -575,7 +634,7 @@ public partial class MainWindow : Window
         }
         catch (GdimmException e)
         {
-            _notice = (e.Message, true);
+            _notice = new(e.Message, true);
             _gameKey = game.Game.Key;
             _page = "mods";
         }
@@ -622,7 +681,7 @@ public partial class MainWindow : Window
         }
         if (!quiet || found.Count > 0)
             Say(found.Count == 0 ? (problems.Count > 0 ? problems[0] : "Nothing newer than what you have.") : $"{found.Count} newer version{(found.Count == 1 ? "" : "s")} found. See Downloads.");
-        if (!quiet && problems.Count > 0 && _page == "downloads") _notice = (string.Join("\n", problems), true);
+        if (!quiet && problems.Count > 0 && _page == "downloads") _notice = new(string.Join("\n", problems), true);
         Render();
     }
 

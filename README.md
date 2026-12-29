@@ -1,13 +1,13 @@
 # Green Dragon Inn Mod Manager (GDIMM)
 
 One mod manager for all the games we mod, instead of a new Python window, shell script or PowerShell
-script per mod. A mod is one `.gdimod` file. A friend drops it on the window, ticks it and presses
-Apply. "All off" puts the game back exactly as it was.
+script per mod. A mod is one `.gdimod` file. A friend drops it on the window, switches it on and
+presses Apply. With every mod switched off, Apply puts the game back exactly as it was.
 
 **This is a prototype** to try the idea out. What works and what doesn't is listed under
 [Status](#status). Why it is built this way, and the decisions still open: [docs/DESIGN.md](docs/DESIGN.md).
 
-![The Mods page: one game's mods with their switches and states, the selected mod's details, the fingerprint, and changes waiting to be applied](docs/screenshot.png)
+![A game's page: its head with Play and both fingerprints, its mods with their switches, the selected mod's settings, and the bar that says what waits to be applied](docs/screenshot.png)
 
 ![The Library: a tile for each game with its banner, whether all is well, both fingerprints, and buttons](docs/library.png)
 
@@ -20,23 +20,26 @@ Apply. "All off" puts the game back exactly as it was.
   `.gdimm/originals` in the game folder. Every Apply builds the files from the originals, so mods can
   be switched on and off in any order.
 - **Checks before it changes anything**: two mods that want the same file, a mod that needs another,
-  a patch made for another version of the game, a damaged download, the game still running. Apply
-  stays grey until it would work. One line says why; *Show details* opens everything as one plain
-  text, sorted by kind of problem, to copy and send to a friend who helps.
+  a patch made for another version of the game, a damaged download, the game still running. The bar
+  under the game's page says in one line why it can't be applied yet, with the button that puts it
+  right where there is one; *Show details* opens everything as one plain text, sorted by kind of
+  problem, to copy and send to a friend who helps.
 - **Reverts a Steam game to the original**, whoever changed it: another mod manager, an install by
-  hand, this one ("⋯" on the game's tile in the Library). Steam keeps a list of the files it installed.
+  hand, this one ("⋯" beside the game's Play button). Steam keeps a list of the files it installed.
   What isn't on it is moved into a folder next to the game's, from where it can be put back; the game's
   own saves, settings and logs stay. Then Steam checks and repairs its files.
 - **Notices what happened behind its back**: Steam's "Verify integrity", a game update, an antivirus
   that deleted a mod's file. Apply puts things right.
-- **Mod settings** in the window (numbers, tick boxes, drop-downs, text, hotkeys), written into the
-  mod's ini. A hotkey is chosen by pressing the key; nobody has to know that F8 is 119.
+- **Mod settings** beside the mod list (numbers, switches, drop-downs, text, hotkeys), written into
+  the mod's ini. A hotkey is chosen by pressing the key; nobody has to know that F8 is 119.
+- **Nothing reaches the game before Apply.** Switches, settings and versions are choices; a bar under
+  the page counts what waits, and *Cancel* puts the choices back to what is in the game.
 - **Two fingerprints**, eight characters each: *Fingerprint (Multiplayer)* is the same for two players
   exactly when they have the same builds of the mods everyone needs, with the same settings;
   *Fingerprint (All Mods)* counts every mod in the game. Either can be pasted into a friend's
   manager, which says whether it fits; with the pasted mod list it also says what differs.
 - **The game's icon and banner** come with the mods. When mods bring different ones, the player picks
-  under "⋯" on the game's tile in the Library.
+  under "⋯" beside the game's Play button.
 - **Changes files inside the game's archives** when they are zips under another name (Supreme
   Commander 2's `.scd`): several mods share one archive, entry by entry, and a plugin can make the
   stamp file a game checks its archive against. All 13 Supreme Commander 2 mods run on this.
@@ -69,7 +72,7 @@ Around that, the window has:
 ## For players
 
 Unzip the folder for your system and start **GDIMM** (`GDIMM.exe` on Windows). Drop a `.gdimod` on
-the window, or press *Add mod*. Switch the mods on, press *Apply*, start the game as usual.
+the window, or press *Add mod*. Switch the mods on, press *Apply* (or *Apply and play*), and play.
 
 ## For mod makers
 

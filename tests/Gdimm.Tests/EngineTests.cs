@@ -583,4 +583,34 @@ public class EngineTests
         sb.Apply();
         Assert.Equal("original a", sb.Read("a.dll"));
     }
+
+    [Fact]
+    public void Going_back_to_what_is_in_the_game_undoes_switches_settings_and_versions()
+    {
+        using var sb = new Sandbox();
+        sb.AddMod("a.mod", "1.2.0", CopyAll, Sandbox.Files(("files/a.dll", "v1.2.0")));
+        sb.AddMod("b.mod", "1.0.0", """
+            [ { "op": "copy", "from": "files/b.dll", "to": "{game}/b.dll" },
+              { "op": "copy", "from": "files/extra.dll", "to": "{game}/extra.dll", "when": { "setting": { "extra": true } } } ]
+            """, Sandbox.Files(("files/b.dll", "b"), ("files/extra.dll", "e")),
+            """ "settings": [ { "id": "extra", "label": "Extra", "type": "boolean", "default": false } ] """);
+        sb.AddMod("c.mod", "1.0.0", """[ { "op": "copy", "from": "files/c.dll", "to": "{game}/c.dll" } ]""", Sandbox.Files(("files/c.dll", "c")));
+        sb.Manager.SetSetting(Sandbox.Key, "b.mod", "extra", "true");
+        sb.Apply("a.mod", "b.mod");
+
+        // the player switches mods around, changes a setting and takes a newer version, and applies none of it
+        var newer = Path.Combine(sb.Root, "a-1.3.0.gdimod");
+        Package.Pack(sb.ModFolder("a.mod", "1.3.0", CopyAll, Sandbox.Files(("files/a.dll", "v1.3.0"))), newer);
+        sb.Manager.Add(newer);
+        sb.Manager.SetSetting(Sandbox.Key, "b.mod", "extra", null);
+        sb.Manager.SetEnabledIds(Sandbox.Key, ["b.mod", "c.mod"]);
+        Assert.False(sb.Manager.Plan(sb.Game).NothingToDo);
+
+        sb.Manager.BackToApplied(sb.Game);
+        Assert.True(sb.Manager.Plan(sb.Game).NothingToDo);
+        Assert.Equal(["a.mod", "b.mod"], sb.Manager.EnabledIds(Sandbox.Key));
+        Assert.Equal("1.2.0", sb.Manager.Mods(sb.Game).First(m => m.Id == "a.mod").Manifest.Version.ToString());
+        Assert.Equal("true", sb.Manager.SettingsOf(Sandbox.Key, "b.mod")["extra"]);
+        Assert.Equal(2, sb.Manager.VersionsOf(Sandbox.Key, "a.mod").Count);      // the newer file stays in the list
+    }
 }

@@ -1,152 +1,324 @@
 using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Shapes;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using Gdimm.Core;
 
 namespace Gdimm.App;
 
+/// <summary>
+/// A game's page: its head (picture, name, state, Play), its mods as a list with switches, the selected mod beside it,
+/// and the bar under the page that says what waits to be applied. It follows the drawing in draft/.
+/// </summary>
 public partial class MainWindow
 {
-    // the parts of the Mods page that change while the player works in it, so the rest (the search box) stays as it is
-    ContentControl _fpHost = new(), _stateHost = new(), _bannerHost = new(), _rowsHost = new(), _paneHost = new(), _fpResult = new(), _fpDetails = new();
+    // the parts of the page that change while the player works in it, so the rest (the search box, the box for a friend's code) stays as it is
+    ContentControl _heroTitle = new(), _heroMeta = new(), _heroActions = new(), _heroCodes = new(), _fpResult = new(),
+        _filterHost = new(), _headHost = new(), _rowsHost = new(), _paneHost = new(), _underHost = new();
+    Border _fpHint = new();
+    Border? _pane;
+    Grid? _split;
+    ScrollViewer? _paneScroll;
+    TextBlock? _barStep;
+    string? _shownGame;            // the game whose page stands in the window, when it is this page
+    string? _paneMod;
+    bool _listNarrow, _paneBeside;
+    string _tab = "about";         // about, settings, files
 
-    const string Columns = "52,*,118,96,176";
-    const string ColumnsAdvanced = "52,*,104,88,160,64,48";      // size and files; the mod's id and build go under its name
+    const string Columns = "52,*,100,74,172";
+    const string ColumnsAdvanced = "52,*,100,74,172,62,42";      // size and files; the mod's id goes under its name
+    const string ColumnsNarrow = "52,*,74,172";
+    string ColumnsNow => _listNarrow ? ColumnsNarrow : _adv ? ColumnsAdvanced : Columns;
 
-    /// <summary>Mods: one game's mods as a list with switches, and what the selected one is.</summary>
+    /// <summary>Mods: one game, its mods and what the selected one is.</summary>
     Control PageMods()
     {
         // a page that is drawn again gets holders of its own: the old page still has the old ones
-        (_fpHost, _stateHost, _bannerHost, _rowsHost, _paneHost, _fpResult, _fpDetails) = (new(), new(), new(), new(), new(), new(), new());
-        var page = new StackPanel();
-        page.Children.Add(Ui.Text("Mods", "h1"));
+        (_heroTitle, _heroMeta, _heroActions, _heroCodes, _fpResult) = (new(), new(), new(), new(), new());
+        (_filterHost, _headHost, _rowsHost, _paneHost, _underHost) = (new(), new(), new(), new(), new());
+        (_pane, _split, _paneScroll, _paneMod) = (null, null, null, null);
         if (_game is null)
         {
-            page.Children.Add(Ui.Text("You have no mods yet. A mod is one .gdimod file; the manager finds the game it is for by itself.", "t2").Margin(0, 2, 0, 0));
-            page.Children.Add(Ui.Bar([Ui.Btn("Add mod", "add", "accent", async () => await PickFiles())]));
-            if (_notice is { } first) page.Children.Add(Ui.Info(first.Bad ? "crit" : "ok", first.Bad ? "warn" : "check", Ui.Text(first.Text)));
-            return page;
+            var empty = new StackPanel();
+            empty.Children.Add(Ui.Text("Mods", "h1"));
+            empty.Children.Add(Ui.Text("You have no mods yet. A mod is one .gdimod file; the manager finds the game it is for by itself.", "t2").Margin(0, 4, 0, 14));
+            empty.Children.Add(Ui.Btn("Add mod", "add", "accent", async () => await PickFiles()).With(b => b.HorizontalAlignment = HorizontalAlignment.Left));
+            if (_notice is { } first) empty.Children.Add(Ui.Info(first.Bad ? "crit" : "ok", first.Bad ? "warn" : "check", Ui.Text(first.Text)).Margin(0, 14, 0, 0));
+            return empty;
         }
         var game = _game;
-        var games = _manager.Games();
-        page.Children.Add(Ui.Text("Switch on the mods you want, then apply. “All off” puts the game back exactly as it was.", "t2").Margin(0, 2, 0, 0));
+        _shownGame = game.Game.Key;
 
-        var apply = Ui.Btn("Apply", "check", "accent", async () => await Apply(allOff: false), "Makes the game match your choices");
-        apply.IsEnabled = Pending && !_applying;
-        var allOff = Ui.Btn("All off", "off", click: async () => await Apply(allOff: true), tip: "Back to the normal game, exactly as it was");
-        allOff.IsEnabled = !_applying && game.Context is not null && (AppliedNow.Count > 0 || _mods.Any(m => m.Enabled));
-        var right = new List<Control> { Ui.Btn("Add mod", "add", click: async () => await PickFiles()) };
-        if (_mods.Any(m => m.Manifest.Updates is not null)) right.Add(Ui.Btn("Check for updates", "refresh", click: async () => await CheckUpdates()));
-        right.Add(allOff);
-        right.Add(apply);
-        page.Children.Add(Ui.Bar(
-            [Ui.Combo([.. games.Select(g => g.Game.Name)], games.ToList().FindIndex(g => g.Game.Key == game.Game.Key), i => PickGame(games[i].Game.Key), 220)],
-            right));
+        var back = Ui.Btn("Library", "back", "ghost sm", () => Go("library")).Margin(-8, -6, 0, 8);
+        back.HorizontalAlignment = HorizontalAlignment.Left;
+        var hero = Hero(game, out var picture);
 
-        // above the list only what keeps its height, so the list never moves under the pointer while mods are switched
-        _fpHost.Content = FingerprintBox();
-        _stateHost.Content = StateRow();
-        _bannerHost.Content = Banners();
-        page.Children.Add(_fpHost);
-        page.Children.Add(_stateHost);
-
-        Button Chip(string value, string label) => Ui.Btn(label, classes: _filter == value ? null : "ghost", click: () =>
-        {
-            _filter = value;
-            Render();
-        });
-        var chips = new List<Control> { Chip("all", "All mods"), Chip("on", "On"), Chip("prob", "Problems") };
-        if (_downloads.Any(d => d.Item is { Kind: "mod" } a && a.GameKey == game.Game.Key)) chips.Add(Chip("up", "Updates"));
-        page.Children.Add(Ui.Bar(chips,
-            [
-                Ui.LabeledSwitch("Advanced details", _adv, SetAdvanced),
-                Ui.Search("Search mods", _query, q =>
-                {
-                    _query = q;
-                    _rowsHost.Content = ModRows();
-                }),
-            ], top: 8));
-
-        var header = new Grid { ColumnDefinitions = new ColumnDefinitions(_adv ? ColumnsAdvanced : Columns) };
-        var titles = new List<string> { "On", "Name", "Who needs it", "Version", "Status" };
-        if (_adv) titles.AddRange(["Size", "Files"]);
-        for (var i = 0; i < titles.Count; i++)
-        {
-            var cell = Ui.Text(titles[i], "cap", wrap: false);
-            cell.VerticalAlignment = VerticalAlignment.Center;
-            if (i >= 5) cell.HorizontalAlignment = HorizontalAlignment.Right;
-            Grid.SetColumn(cell, i);
-            header.Children.Add(cell);
-        }
-        var head = new Border { Child = header };
-        head.Classes.Add("rowhead");
-        _rowsHost.Content = ModRows();
-        var list = Ui.Card(Ui.Column(0, head, _rowsHost), round: true);
+        // the list, with what chooses and finds in it above it
+        var tools = new DockPanel { Margin = new Thickness(10, 8) };
+        var right = Ui.Row(8,
+            Ui.Search("Search mods", _query, q =>
+            {
+                _query = q;
+                _rowsHost.Content = ModRows();
+            }, 190, small: true),
+            Ui.Btn("Add mod", "add", "sm", async () => await PickFiles(), "A .gdimod file. Dropping it on the window works too."));
+        DockPanel.SetDock(right, Dock.Right);
+        tools.Children.Add(right);
+        _filterHost.HorizontalAlignment = HorizontalAlignment.Left;
+        tools.Children.Add(_filterHost);
+        var list = Ui.Card(Ui.Column(0, tools, _headHost, _rowsHost), round: true);
         list.ClipToBounds = true;
-        var left = Ui.Column(0, list, _bannerHost.Margin(0, 12, 0, 0));
-        if (_adv)
-        {
-            var facts = new List<string>();
-            if (game.Context is { } ctx)
-            {
-                facts.Add("Game: " + ctx.GameDir + (ctx.BuildId is { Length: > 0 } b ? " · build " + b : "") +
-                          (ctx.Platform == "proton" ? " · Windows game on Linux" : ctx.Platform == "linux" ? " · Linux version" : ""));
-                if (ctx.Platform == "proton") facts.Add("Wine prefix: " + (ctx.PrefixDir ?? "not known"));
-                if (_plan is not null && _manager.State(ctx) is var state)
-                    facts.Add($"In the game: {state.Files.Count} file{(state.Files.Count == 1 ? "" : "s")} changed, {state.Files.Values.Count(f => f.Original is not null)} original{(state.Files.Values.Count(f => f.Original is not null) == 1 ? "" : "s")} kept in .gdimm");
-            }
-            facts.Add("Mod files: " + _manager.ModsDir);
-            left.Children.Add(new SelectableTextBlock { Text = string.Join("\n", facts), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 8, 0, 0), Opacity = 0.75 }.With(t => t.Classes.Add("mono")));
-            var where = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
-            foreach (var button in WhereButtons(game)) where.Children.Add(button.Margin(0, 0, 8, 4));
-            if (game.Context is { } found)
-            {
-                where.Children.Add(Ui.Btn("Open game folder", "folder", click: () => OpenFolder(found.GameDir)).Margin(0, 0, 8, 4));
-                if (Manager.CanRevert(game)) where.Children.Add(Ui.Btn("Revert to the original game", "undo", click: () => ShowRevert(game)).Margin(0, 0, 8, 4));
-                where.Children.Add(Ui.Btn("Copy mod list", "copy", click: async () =>
-                {
-                    if (Clipboard is null) return;
-                    await Clipboard.SetTextAsync(_manager.Report(game));
-                    Say("Copied the list of mods in the game. A friend can paste it next to their fingerprint and sees what differs.");
-                }, tip: "The mods in the game with their versions, builds and settings, to paste into a chat").Margin(0, 0, 8, 4));
-            }
-            left.Children.Add(where);
-            // other ids whose mods are shown here, because they turned out to be this game
-            foreach (var joined in _manager.JoinedTo(game.Game.Key))
-            {
-                left.Children.Add(Ui.Row(8,
-                    Ui.Text($"Also shows the mods made for “{joined}”, which is this game under another id.", "cap").With(t => t.VerticalAlignment = VerticalAlignment.Center),
-                    Ui.Btn("Separate", click: () =>
-                    {
-                        _manager.Separate(joined);
-                        LoadGame();
-                        Render();
-                        Say($"{joined} is a game of its own again.");
-                    }, tip: "Shows those mods as a game of their own again")).Margin(0, 8, 0, 0));
-            }
-        }
+        var left = Ui.Column(0, list, _underHost);
 
-        _paneHost.Content = ModPane();
-        var pane = Ui.Card(_paneHost, round: true, padding: new Thickness(16));
+        // the selected mod. It stays in view while the list is scrolled, and scrolls by itself when it is longer than the window
+        _paneHost.Margin = new Thickness(0, 14, 0, 16);
+        _paneHost.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        _paneScroll = new ScrollViewer { Content = _paneHost, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var pane = Ui.Card(_paneScroll, round: true);
         pane.VerticalAlignment = VerticalAlignment.Top;
-        var split = new Grid { ColumnDefinitions = new ColumnDefinitions("*"), RowDefinitions = new RowDefinitions("Auto,Auto") };
+        pane.ClipToBounds = true;
+        pane.RenderTransform = new TranslateTransform();
+        var split = new Grid { ColumnDefinitions = new ColumnDefinitions("*"), RowDefinitions = new RowDefinitions("Auto,Auto"), Margin = new Thickness(0, 12, 0, 0) };
         split.Children.Add(left);
         split.Children.Add(pane);
+        (_pane, _split) = (pane, split);
+
+        // what a pasted code means lies over the page, under the box it was pasted into: nothing below it moves
+        _fpHint = new Border { Width = 340, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 16, 0), ZIndex = 5, IsVisible = false, BoxShadow = BoxShadows.Parse("0 10 30 0 #59000000") };
+        _fpHint.Classes.Add("popover");
+
+        var page = Ui.Column(0, back, hero, new Panel { Children = { split, _fpHint } });
+
         // the details stand beside the list and get wider with the window; when there is no room for both, they go below it
         _fit = width =>
         {
-            var beside = width >= (_adv ? 1000 : 920);
-            split.ColumnDefinitions = beside ? [new ColumnDefinition(1, GridUnitType.Star), new ColumnDefinition(Math.Clamp(width * 0.32, 330, 560), GridUnitType.Pixel)] : [new ColumnDefinition(1, GridUnitType.Star)];
+            var beside = width >= 812;
+            var paneWidth = Math.Clamp(Math.Round(width * 0.33), 310, 430);
+            split.ColumnDefinitions = beside ? [new ColumnDefinition(1, GridUnitType.Star), new ColumnDefinition(paneWidth, GridUnitType.Pixel)] : [new ColumnDefinition(1, GridUnitType.Star)];
             Grid.SetColumn(pane, beside ? 1 : 0);
             Grid.SetRow(pane, beside ? 0 : 1);
-            pane.Margin = beside ? new Thickness(12, 0, 0, 0) : new Thickness(0, 12, 0, 0);
+            left.Margin = beside ? new Thickness(0, 0, 12, 0) : default;
+            pane.Margin = beside ? default : new Thickness(0, 12, 0, 0);
+            picture.Width = beside ? 200 : 148;
+            _paneBeside = beside;
+            // a narrow list leaves out who needs a mod, and its size
+            var narrow = (beside ? width - paneWidth - 12 : width) <= 600;
+            if (narrow != _listNarrow)
+            {
+                _listNarrow = narrow;
+                _headHost.Content = ListHead();
+                _rowsHost.Content = ModRows();
+            }
+            Stick();
         };
-        page.Children.Add(split);
+        FillMods();
         return page;
+    }
+
+    /// <summary>Draws again what changes while the player works in the page.</summary>
+    void FillMods()
+    {
+        if (_game is not { } game) return;
+        if (_sel is null || _mods.All(m => m.Id != _sel)) _sel = _mods.FirstOrDefault()?.Id;
+        _heroTitle.Content = HeroTitle(game);
+        _heroMeta.Content = HeroMeta(game);
+        _heroActions.Content = HeroActions(game);
+        _heroCodes.Content = HeroCodes(game);
+        ShowCompare();
+        _filterHost.Content = FilterBox();
+        _headHost.Content = ListHead();
+        _rowsHost.Content = ModRows();
+        ShowPane();
+        _underHost.Content = UnderList(game);
+    }
+
+    /// <summary>After a change to the game or to the player's choices: the page that shows follows, and so do the bar, the list on the left and the line at the bottom.</summary>
+    void RefreshMods()
+    {
+        if (_page != "mods" || _game is null || _shownGame != _game.Game.Key)
+        {
+            Render();
+            return;
+        }
+        FillMods();
+        RenderBar();
+        RenderNav();
+        RenderStatus();
+    }
+
+    /// <summary>
+    /// The selected mod stays in view: while the page is scrolled it moves down with it, as far as the list goes.
+    /// It is never higher than the window, and scrolls by itself when it has more to say than that.
+    /// </summary>
+    void Stick()
+    {
+        if (_pane is not { } pane || _split is not { } split || pane.RenderTransform is not TranslateTransform move) return;
+        if (!_paneBeside)
+        {
+            (move.Y, pane.MaxHeight) = (0, double.PositiveInfinity);
+            return;
+        }
+        var room = MainScroll.Viewport.Height > 0 ? MainScroll.Viewport.Height : MainScroll.Bounds.Height;
+        if (room <= 0) return;
+        pane.MaxHeight = Math.Max(160, room - 24);
+        var top = split.TranslatePoint(default, MainHost) is { } at ? at.Y + MainHost.Margin.Top : 0;
+        move.Y = Math.Round(Math.Clamp(MainScroll.Offset.Y + 12 - top, 0, Math.Max(0, split.Bounds.Height - pane.Bounds.Height)));
+    }
+
+    // ---- the game's head
+
+    /// <summary>The picture of the game, soft, behind its own head; then the picture itself, the name, and what can be done.</summary>
+    Control Hero(GameInfo game, out Border picture)
+    {
+        var (key, name) = (game.Game.Key, game.Game.Name);
+        var art = _manager.ArtInUse(key, ArtKind.Banner);
+        var behind = new Panel();
+        if (Backdrop(art) is { } soft)
+        {
+            // the blur is as wide as the drawing's (a web page's blur(30px)): this number is not the same measure
+            var blurred = new Border { Background = Fill(soft), Margin = new Thickness(-48), Effect = new BlurEffect { Radius = 51 } };
+            blurred.Bind(OpacityProperty, blurred.GetResourceObservable("ArtVeil"));
+            behind.Children.Add(blurred);
+        }
+        else behind.Children.Add(new Border { Background = Ui.Cover(name), Opacity = 0.3 });
+        behind.Children.Add(new Border().With(b => b.Classes.Add("veil")));
+        Grid.SetRowSpan(behind, 2);
+
+        picture = new Border { Width = 200, VerticalAlignment = VerticalAlignment.Center, Child = BannerOf(name, Picture(art, (int)Math.Ceiling(200 * RenderScaling)), new CornerRadius(6)) };
+        picture.Classes.Add("art");
+        var words = Ui.Column(3, _heroTitle, _heroMeta);
+        words.VerticalAlignment = VerticalAlignment.Center;
+        _heroActions.VerticalAlignment = VerticalAlignment.Center;
+        var top = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 16, Margin = new Thickness(16, 14) };
+        Grid.SetColumn(words, 1);
+        Grid.SetColumn(_heroActions, 2);
+        top.Children.Add(picture);
+        top.Children.Add(words);
+        top.Children.Add(_heroActions);
+
+        // the fingerprints, and the box for a friend's
+        var paste = new TextBox { Watermark = "Paste a friend’s code", Text = _fpCompare, Width = 178, FontSize = 11, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap, IsEnabled = game.Context is not null };
+        paste.Classes.Add("sm");
+        ToolTip.SetTip(paste, "Either of their two fingerprints. Or the text from their “Copy mod list” (in the ⋯ menu here): then you also see what differs");
+        paste.TextChanged += (_, _) =>
+        {
+            _fpCompare = paste.Text ?? "";
+            ShowCompare();
+        };
+        _fpResult.VerticalAlignment = VerticalAlignment.Center;
+        var compare = Ui.Row(8, _fpResult, paste);      // the result comes and goes on the left: the box stays where it is
+        compare.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(compare, Dock.Right);
+        _heroCodes.VerticalAlignment = VerticalAlignment.Center;
+        var strip = new Border { Child = new DockPanel { Children = { compare, _heroCodes } } };
+        strip.Classes.Add("strip");
+        Grid.SetRow(strip, 1);
+
+        var whole = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto") };
+        whole.Children.Add(behind);
+        whole.Children.Add(top);
+        whole.Children.Add(strip);
+        var card = Ui.Card(whole, round: true);
+        card.ClipToBounds = true;
+        return card;
+    }
+
+    /// <summary>applied, waiting to be applied, can't be applied, not found: the one word about the game as a whole.</summary>
+    string GameState()
+    {
+        if (_game?.Context is null) return "notfound";
+        if (_applying) return "applying";
+        if (_plan is not { CanApply: true }) return "blocked";
+        return Pending ? "pending" : "applied";
+    }
+
+    Control HeroTitle(GameInfo game)
+    {
+        var name = Ui.Text(game.Game.Name, "h1", wrap: false);
+        var pill = GameState() switch
+        {
+            "notfound" => Ui.Pill("Not found on this PC", "crit", "warn", game.WhyNot),
+            "applying" => Ui.Pill("Applying…"),
+            "blocked" => Ui.Pill("Needs attention", "warn", "warn", _plan is null ? null : PlanReport.Brief(_plan)),
+            "pending" => Ui.Pill("Changes not applied", "warn", tip: "The game still has your previous setup"),
+            _ => AppliedNow.Count > 0 ? Ui.Pill("Applied", "ok", "check", "The game matches your choices") : Ui.Pill("Normal game", null, "check", "No mods are in the game"),
+        };
+        pill.VerticalAlignment = VerticalAlignment.Center;
+        pill.Margin = new Thickness(10, 1, 0, 0);
+        // the name gives way before the label does
+        var line = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), HorizontalAlignment = HorizontalAlignment.Left };
+        Grid.SetColumn(pill, 1);
+        line.Children.Add(name);
+        line.Children.Add(pill);
+        return line;
+    }
+
+    string GameCounts(GameInfo game, IReadOnlyList<ModInfo> mods)
+    {
+        var plugins = _manager.PluginsFor(game.Game.Key).Count;
+        var counts = mods.Count == 0 ? "No mods yet" : $"{mods.Count(m => m.Enabled)} of {mods.Count} mod{(mods.Count == 1 ? "" : "s")} on";
+        return plugins > 0 ? counts + $" · {plugins} plugin{(plugins == 1 ? "" : "s")}" : counts;
+    }
+
+    static string PlatformOf(GameContext context) => context.Platform switch { "proton" => "Windows game on Linux", "linux" => "Linux version", _ => "Windows" };
+
+    Control HeroMeta(GameInfo game)
+    {
+        var parts = new List<string> { GameCounts(game, _mods), game.Game.SteamAppId is null ? "Not on Steam" : "Steam" };
+        if (game.Context is { } found)
+        {
+            parts.Add(PlatformOf(found));
+            if (_adv && found.BuildId is { Length: > 0 } build) parts.Add("build " + build);
+        }
+        var meta = Ui.Column(3, Ui.Text(string.Join(" · ", parts), "cap", wrap: false));
+        if (game.Context is null) meta.Children.Add(Ui.Text(game.WhyNot, "small t3"));
+        else if (_adv) meta.Children.Add(PathLine(game.Context.GameDir));
+        return meta;
+    }
+
+    Control HeroActions(GameInfo game)
+    {
+        var actions = Ui.Row(6);
+        if (game.Context is null) actions.Children.Add(Ui.Btn("Select folder", "folder", "accent big", async () => await ChooseGameFolder(game), game.WhyNot));
+        else if (Manager.PlayAddress(game) is not null)
+            actions.Children.Add(Ui.Btn("Play", "play", "accent big", () => Play(game), Pending ? "Starts the game as it is now: your changes are not applied yet" : "Starts the game through Steam", fill: true));
+        actions.Children.Add(MoreButton(game, onPage: true));
+        return actions;
+    }
+
+    Control HeroCodes(GameInfo game)
+    {
+        var applied = AppliedNow;
+        var label = Ui.Row(6, Ui.Icon("hash", 14, "dimc"), Ui.Text("Fingerprint", "small t3", wrap: false).With(t => t.VerticalAlignment = VerticalAlignment.Center));
+        var counted = applied.Count(a => a.Multiplayer == Multiplayer.Everyone);
+        ToolTip.SetTip(label, $"A code for the mods in the game: SHA-256 over each mod's id, build and changed settings. All: {applied.Count} mod{(applied.Count == 1 ? "" : "s")}. Multiplayer: the {counted} that everyone needs.");
+        if (game.Context is null) return Ui.Row(18, label, Ui.Text("Known once the game is found.", "small t3", wrap: false).With(t => t.VerticalAlignment = VerticalAlignment.Center));
+        Control One(string shown, string name, string code, string tip)
+        {
+            var row = Ui.Row(7, Ui.Text(shown, "cap", wrap: false).With(t => t.VerticalAlignment = VerticalAlignment.Center), FingerprintLabel(name, code));
+            ToolTip.SetTip(row, tip);
+            return row;
+        }
+        return Ui.Row(18, label,
+            One("All mods", Fingerprint.AllLabel, Fingerprint.OfAll(applied), "Every mod in the game. The same code: exactly the same mods and settings."),
+            One("Multiplayer", Fingerprint.MultiplayerLabel, Fingerprint.Of(applied), "Only the mods that everyone needs. The same code: you can play together."));
+    }
+
+    /// <summary>A folder on one line that never wraps (see PathText); a click opens it.</summary>
+    Button PathLine(string folder)
+    {
+        var line = new Button { Content = Ui.Fact("folder", new PathText(folder)), HorizontalAlignment = HorizontalAlignment.Left, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        line.Classes.Add("bare");
+        line.Classes.Add("quiet");
+        ToolTip.SetTip(line, folder + "\nClick to open the folder");
+        line.Click += (_, _) => OpenFolder(folder);
+        return line;
     }
 
     // ---- the fingerprint
@@ -166,19 +338,19 @@ public partial class MainWindow
             if (Clipboard is null) return;
             await Clipboard.SetTextAsync(code);
             Say($"Copied {code}, the {name}.");
-            copy.Content = Ui.Icon("check", 14, "okc");
+            copy.Content = Ui.Icon("check", 13, "okc");
             await Task.Delay(1500);
-            copy.Content = Ui.Icon("copy", 14);
+            copy.Content = Ui.Icon("copy", 13);
         };
-        copy.Content = Ui.Icon("copy", 14);
+        copy.Content = Ui.Icon("copy", 13);
         copy.IsEnabled = usable;
-        var label = new Border { Child = Ui.Row(4, text, copy), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
+        var label = new Border { Child = Ui.Row(2, text, copy), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
         label.Classes.Add("chip");
         label.Classes.Add("copyable");
         return label;
     }
 
-    /// <summary>The two fingerprints, one above the other.</summary>
+    /// <summary>The two fingerprints, one above the other: on a game's tile in the Library.</summary>
     Grid Fingerprints(IReadOnlyList<AppliedMod> applied, string? classes = null, bool usable = true)
     {
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), RowDefinitions = new RowDefinitions("Auto,Auto"), RowSpacing = 4, ColumnSpacing = 10 };
@@ -199,37 +371,11 @@ public partial class MainWindow
         return grid;
     }
 
-    Control FingerprintBox()
+    void ShowCompare()
     {
-        var applied = AppliedNow;
-        var counted = applied.Count(a => a.Multiplayer == Multiplayer.Everyone);
-        var text = Ui.Column(6, Fingerprints(applied, usable: _game?.Context is not null));
-        if (_adv)
-            text.Children.Add(Ui.Text($"SHA-256 over each mod's id, build and changed settings · all: {applied.Count} mod{(applied.Count == 1 ? "" : "s")} · multiplayer: the {counted} that everyone needs", "cap mono"));
-
-        var paste = new TextBox { Watermark = "Paste a friend's code", Text = _fpCompare, Width = 190, MaxHeight = 32, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap };
-        paste.Classes.Add("mono");
-        ToolTip.SetTip(paste, "Either of their two fingerprints. Or the text from their “Copy mod list” (in the advanced details): then you also see what differs");
-        paste.TextChanged += (_, _) =>
-        {
-            _fpCompare = paste.Text ?? "";
-            _fpResult.Content = CompareResult(out var details);
-            _fpDetails.Content = details;
-        };
-        _fpResult.Content = CompareResult(out var first);
-        _fpDetails.Content = first;
-        _fpResult.VerticalAlignment = VerticalAlignment.Center;
-
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-        grid.Children.Add(Ui.Icon("hash").Margin(0, 0, 14, 0));
-        Grid.SetColumn(text, 1);
-        grid.Children.Add(text);
-        var controls = Ui.Row(8, _fpResult, paste)      // the result comes and goes on the left: the box stays where it is
-            .Margin(12, 0, 0, 0);
-        controls.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(controls, 2);
-        grid.Children.Add(controls);
-        return Ui.Column(0, Ui.Card(grid, padding: new Thickness(12, 10)), _fpDetails).Margin(0, 0, 0, 8);
+        _fpResult.Content = CompareResult(out var details);
+        _fpHint.Child = details;
+        _fpHint.IsVisible = details is not null;
     }
 
     /// <summary>What a pasted fingerprint, or a pasted list of mods, says about the two games.</summary>
@@ -243,92 +389,203 @@ public partial class MainWindow
         {
             var differences = Fingerprint.Compare(mine, theirs);
             if (differences.Count == 0) return theirs.All == Fingerprint.OfAll(mine) ? Ui.Pill("All mods the same", "ok", "check") : Ui.Pill("Same multiplayer mods", "ok", "check");
-            details = Ui.Note("warn", [Ui.Rich(true, $"Theirs is {theirs.Fingerprint}.", " What differs:"), .. differences.Select(d => Ui.Text("•  " + d))]).Margin(0, 0, 0, 0);
+            details = Ui.Column(6, Ui.Rich(true, $"Theirs is {theirs.Fingerprint}.", " What differs:").With(t => t.Classes.Add("small")),
+                Ui.Bullets(differences.Select(d => (d, false)), small: true));
             return Ui.Pill("Different mods", "warn", "warn");
         }
         var code = Regex.Match(text.ToUpperInvariant(), @"^([0-9A-F]{4})-?([0-9A-F]{4})$|^VANILLA$|^NORMAL$");
-        if (!code.Success) return Ui.Text("A code looks like 4F62-58BE.", "cap");
+        if (!code.Success) return Ui.Text("A code looks like 4F62-58BE.", "small t3", wrap: false);
         var their = code.Groups[1].Success ? code.Groups[1].Value + "-" + code.Groups[2].Value : Fingerprint.Vanilla;
         // a code of theirs that is my multiplayer one means the same mods that everyone needs, whichever of the two they sent
         if (their == Fingerprint.Of(mine)) return Ui.Pill("Same multiplayer mods", "ok", "check");
         if (their == Fingerprint.OfAll(mine)) return Ui.Pill("All mods the same", "ok", "check");
-        details = Ui.Note(null, Ui.Text($"To play together, compare the {Fingerprint.MultiplayerLabel}: mods that only change someone's own game don't count in it. " +
-                                        "To see which mod differs, ask them for “Copy mod list” (on their Mods page, with “Advanced details” on) and paste that here.", "cap"));
+        details = Ui.Text($"To play together, compare the {Fingerprint.MultiplayerLabel}: mods that only change someone's own game don't count in it. " +
+                          "To see which mod differs, ask them for “Copy mod list” (in their game's ⋯ menu) and paste that here.", "cap");
         return Ui.Pill("Different mods", "warn", "warn");
     }
 
-    // ---- what the page says about the game as a whole
+    // ---- the bar under the page: the only place that speaks about the game's state
 
-    /// <summary>
-    /// One line that is always there and always as high: applied, waiting to be applied, can't be applied, or something failed.
-    /// It changes with every switch, so it must not push the list around. This is the only place that speaks of errors;
-    /// everything about them is one click away, in a text of its own.
-    /// </summary>
-    Control StateRow()
+    /// <summary>What Apply would change, mod by mod.</summary>
+    List<(ModInfo Mod, string Kind)> Waiting()
     {
-        (string? Tone, string Icon, string Title, string Text, Control[] Actions) state;
-        if (_game is null) return new Border();
-        Button Details() => Ui.Btn("Show details", click: ShowDetails);
-        var remarks = _plan is null ? 0 : _plan.Warnings.Count() + _plan.Notes.Count;
-        var noted = remarks == 0 ? "" : $" ({remarks} note{(remarks == 1 ? "" : "s")})";
-        if (_notice is { Bad: true } failed)
-            state = ("crit", "warn", "That didn't work", failed.Text.ReplaceLineEndings(" "), _plan is null ? [Details()] : [Details(), Ui.Btn(null, "x", "ghost", () =>
+        var waiting = new List<(ModInfo, string)>();
+        foreach (var mod in _mods)
+        {
+            if (mod.Applied is not { } inGame)
             {
-                _notice = null;
-                _stateHost.Content = StateRow();
-            }, "Close")]);
-        else if (_game.Context is null)
-            state = ("crit", "warn", $"{_game.Game.Name} was not found on this PC", _game.WhyNot, [.. WhereButtons(_game).Take(1)]);
-        else if (_applying)
-            state = (null, "refresh", "Applying…", "Putting your choices into the game folder.", []);
-        else if (_plan is { CanApply: false })
-            state = ("warn", "warn", "Can't be applied yet", PlanReport.Brief(_plan), [Details()]);
-        else if (Pending)
-            state = ("warn", "info", "Changes not applied yet", "The game still has your previous setup. " + _plan!.Summary() + noted, [.. remarks > 0 ? new[] { Details() } : [], Ui.Btn("Apply now", classes: "accent", click: async () => await Apply(allOff: false))]);
-        else
-            state = ("ok", "check", "Applied", AppliedNow.Count == 0 ? "No mods are in the game: it is the vanilla game." : "The game matches your choices." + noted, remarks > 0 ? [Details()] : []);
-
-        var title = Ui.Text(state.Title, "b", wrap: false);
-        var text = Ui.Text(state.Text, "cap", wrap: false);
-        ToolTip.SetTip(text, state.Text);
-        var bar = Ui.Info(state.Tone, state.Icon, Ui.Column(0, title, text), state.Actions);
-        bar.Height = 56;
-        if (state.Tone == "ok") bar.Classes.Remove("ok");      // nothing to do is the quiet state: no colour
-        return bar;
+                if (mod.Enabled) waiting.Add((mod, "on"));
+            }
+            else if (!mod.Enabled) waiting.Add((mod, "off"));
+            else if (inGame.ContentId != mod.Package.ContentId) waiting.Add((mod, "another version"));
+            else if (inGame.SettingsText != EnabledMod.Of(mod.Package, mod.Settings).ToApplied().SettingsText) waiting.Add((mod, "settings"));
+        }
+        return waiting;
     }
 
-    /// <summary>What a mod says after it was put in, and in the advanced details what Apply will do. It stands under the list, where it moves nothing.</summary>
-    Control Banners()
+    string WaitingWords(List<(ModInfo Mod, string Kind)> waiting)
     {
-        var all = new StackPanel();
-        if (_game is null) return all;
-        if (_notice is { Bad: false } notice)
+        if (waiting.Count == 0) return _plan?.Summary() ?? "";
+        if (_mods.All(m => !m.Enabled) && waiting.All(w => w.Kind == "off")) return "Every mod comes out: Apply makes it the normal game again.";
+        if (waiting.Count <= 3) return string.Join(" · ", waiting.Select(w => $"{w.Mod.Manifest.Name} {w.Kind}"));
+        var (on, off) = (waiting.Count(w => w.Kind == "on"), waiting.Count(w => w.Kind == "off"));
+        var changed = waiting.Count - on - off;
+        return string.Join(" · ", new[] { (on, "on"), (off, "off"), (changed, "changed") }.Where(x => x.Item1 > 0).Select(x => $"{x.Item1} {x.Item2}"));
+    }
+
+    /// <summary>The mod that a mod which is switched on needs, and that is in the list but switched off: what one click can put right.</summary>
+    ModInfo? MissingButHere() =>
+        _mods.Where(m => m.Enabled).SelectMany(m => m.Manifest.Requires).Select(r => _mods.FirstOrDefault(x => x.Id == r.Id)).FirstOrDefault(x => x is { Enabled: false });
+
+    /// <summary>
+    /// Slides in under a game's page when there is something to say: changes that wait, what stands in their way,
+    /// what just went wrong, or what was just done. With nothing to say it is away, and takes no room.
+    /// </summary>
+    void RenderBar()
+    {
+        Control? content = null;
+        string? tone = null;
+        _barStep = null;
+        if (_page == "mods" && _game is { } game)
         {
-            all.Children.Add(Ui.Info("ok", "check", Ui.Text(notice.Text), Ui.Btn(null, "x", "ghost", () =>
+            Button ShowsDetails() => Ui.Btn("Show details", click: ShowDetails);
+            Button Closes() => Ui.Btn(null, "x", "ghost", () =>
             {
                 _notice = null;
-                _bannerHost.Content = Banners();
-            }, "Close")));
+                RenderBar();
+            }, "Close");
+            var waiting = Waiting();
+            Control[] Cancels() => waiting.Count > 0 && game.Context is not null
+                ? [Ui.Btn("Cancel", classes: "ghost", click: CancelChanges, tip: "Puts your switches and settings back to what is in the game")]
+                : [];
+            var remarks = _plan is null ? 0 : _plan.Warnings.Count() + _plan.Notes.Count;
+
+            if (_applying)
+            {
+                var spin = new Arc { Width = 14, Height = 14, StartAngle = 0, SweepAngle = 100, StrokeThickness = 2, RenderTransform = new RotateTransform(), RenderTransformOrigin = RelativePoint.Center };
+                spin.Classes.Add("spin");
+                var ring = new Ellipse { Width = 14, Height = 14, StrokeThickness = 2 };
+                ring.Classes.Add("spinring");
+                var line = BarLine(new Panel { Children = { ring, spin } }, "Applying…", "", out _barStep);
+                content = new Panel { Children = { line, new ProgressBar { IsIndeterminate = true, Height = 2, MinHeight = 2, VerticalAlignment = VerticalAlignment.Top } } };
+            }
+            else if (_notice is { Bad: true } failed)
+            {
+                content = BarLine(Ui.Icon("warn", 16, "critc"), "That didn't work", failed.Text.ReplaceLineEndings(" "), out _, ShowsDetails(), Closes());
+                tone = "crit";
+            }
+            else if (game.Context is null)
+            {
+                // the head says that the game wasn't found, and has the button to find it
+            }
+            else if (_plan is { CanApply: false } blocked)
+            {
+                var kinds = blocked.Blocking.Select(p => p.Kind).ToHashSet();
+                Control[] fix = MissingButHere() is { } needed
+                    ? [Ui.Btn($"Switch on {needed.Manifest.Name}", classes: "accent", click: () => ToggleMod(needed.Id, true, at: null))]
+                    : (kinds.Contains(ProblemKind.UnexpectedFiles) || kinds.Contains(ProblemKind.GameFiles)) && Manager.CanRevert(game)
+                        ? [Ui.Btn("Revert to the original game…", "undo", "accent", () => ShowRevert(game))]
+                        : [];
+                content = BarLine(Ui.Icon("warn", 16, "warnc"), "Can't be applied yet", PlanReport.Brief(blocked), out _, [.. Cancels(), ShowsDetails(), .. fix]);
+                tone = "warn";
+            }
+            else if (Pending)
+            {
+                var dot = new Ellipse { Width = 8, Height = 8, Margin = new Thickness(4, 0) };
+                dot.Classes.Add("warndot");
+                var title = waiting.Count == 0 ? "Changes not applied" : $"{waiting.Count} change{(waiting.Count == 1 ? "" : "s")} not applied";
+                var buttons = new List<Control>(Cancels());
+                if (remarks > 0) buttons.Add(ShowsDetails());
+                if (Manager.PlayAddress(game) is not null) buttons.Add(Ui.Btn("Apply and play", click: async () => await Apply(thenPlay: true), tip: "Applies, then starts the game"));
+                buttons.Add(Ui.Btn("Apply", classes: "accent", click: async () => await Apply(), tip: "Makes the game match your choices").With(b =>
+                {
+                    b.MinWidth = 88;
+                    b.HorizontalContentAlignment = HorizontalAlignment.Center;
+                }));
+                content = BarLine(dot, title, WaitingWords(waiting) + (remarks > 0 ? $" ({remarks} note{(remarks == 1 ? "" : "s")})" : ""), out _, [.. buttons]);
+            }
+            else if (_notice is { Bad: false } done)
+            {
+                content = BarLine(Ui.Icon("check", 16, "okc"), done.Title.Length > 0 ? done.Title : "Done", done.Text.ReplaceLineEndings("  ·  "), out _, Closes());
+            }
         }
-        if (_game.Context is null)
+        if (content is not null) ApplyBarHost.Content = content;      // while it slides away it keeps what it said
+        ApplyBar.Classes.Set("warn", tone == "warn");
+        ApplyBar.Classes.Set("crit", tone == "crit");
+        ApplyBar.Height = content is null ? 0 : 53;      // the bar and the line above it
+    }
+
+    static Control BarLine(Control mark, string title, string text, out TextBlock words, params Control[] buttons)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"), Margin = new Thickness(20, 0, 24, 0) };
+        mark.VerticalAlignment = VerticalAlignment.Center;
+        mark.Margin = new Thickness(mark.Margin.Left, 0, mark.Margin.Right + 10, 0);
+        var name = Ui.Text(title, "b", wrap: false);
+        name.VerticalAlignment = VerticalAlignment.Center;
+        words = Ui.Text(text, "t2", wrap: false);
+        words.VerticalAlignment = VerticalAlignment.Center;
+        words.Margin = new Thickness(10, 0, 0, 0);
+        ToolTip.SetTip(words, text.Length > 0 ? text : null);
+        var end = Ui.Row(8, buttons).Margin(10, 0, 0, 0);
+        end.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(name, 1);
+        Grid.SetColumn(words, 2);
+        Grid.SetColumn(end, 3);
+        grid.Children.Add(mark);
+        grid.Children.Add(name);
+        grid.Children.Add(words);
+        grid.Children.Add(end);
+        return grid;
+    }
+
+    /// <summary>Under the list, where it moves nothing: what the manager suspects about the game, and in the advanced details where things are.</summary>
+    Control UnderList(GameInfo game)
+    {
+        var all = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
+        if (game.Context is null)
         {
-            all.Children.Add(Ui.Info(null, "info", Ui.Text(_game.WhyNot), [.. WhereButtons(_game)]));
             foreach (var banner in SameGameBanners()) all.Children.Add(banner);
             return all;
         }
-        if (_plan is null) return all;
-        if (Pending && !_applying && _adv)
+        if (Pending && !_applying && _adv && _plan is { } plan)
         {
-            var lines = _plan.Changes.Take(12).Select(c => c.ToString()).ToList();
-            if (_plan.Changes.Count > 12) lines.Add($"and {_plan.Changes.Count - 12} more");
+            var lines = plan.Changes.Take(12).Select(c => c.ToString()).ToList();
+            if (plan.Changes.Count > 12) lines.Add($"and {plan.Changes.Count - 12} more");
             all.Children.Add(Ui.Info(null, "info", Ui.Column(2, Ui.Text("What Apply will do"), Ui.Text(string.Join("\n", lines), "cap mono"))));
+        }
+        if (_adv)
+        {
+            var facts = Ui.Column(3);
+            facts.Margin = new Thickness(2, 0, 0, 0);
+            if (game.Context.Platform == "proton")
+                facts.Children.Add(game.Context.PrefixDir is { } prefix ? PathLine(prefix).With(p => ToolTip.SetTip(p, "The Wine prefix the game runs in\n" + prefix)) : Ui.Fact("folder", Ui.Text("Wine prefix: not known", "cap", wrap: false)));
+            if (_plan is not null && _manager.State(game.Context) is var state)
+            {
+                var kept = state.Files.Values.Count(f => f.Original is not null);
+                facts.Children.Add(Ui.Fact("info", Ui.Text($"In the game: {state.Files.Count} file{(state.Files.Count == 1 ? "" : "s")} changed, {kept} original{(kept == 1 ? "" : "s")} kept in .gdimm", "cap", wrap: false)));
+            }
+            facts.Children.Add(PathLine(_manager.ModsDir).With(p => ToolTip.SetTip(p, "Where your mod files are kept\n" + _manager.ModsDir)));
+            all.Children.Add(facts);
+            // other ids whose mods are shown here, because they turned out to be this game
+            foreach (var joined in _manager.JoinedTo(game.Game.Key))
+            {
+                all.Children.Add(Ui.Row(8,
+                    Ui.Text($"Also shows the mods made for “{joined}”, which is this game under another id.", "cap").With(t => t.VerticalAlignment = VerticalAlignment.Center),
+                    Ui.Btn("Separate", classes: "sm", click: () =>
+                    {
+                        _manager.Separate(joined);
+                        LoadGame();
+                        Render();
+                        Say($"{joined} is a game of its own again.");
+                    }, tip: "Shows those mods as a game of their own again")).Margin(2, 8, 0, 0));
+            }
         }
         return all;
     }
 
     // ---- the list
 
-    (string Text, string? Tone, string? Icon) StatusOf(ModInfo mod)
+    (string Text, string? Tone, string? Icon, bool Dot, bool Quiet)? StatusOf(ModInfo mod)
     {
         if (ProblemOf(mod.Id) is { } problem)
             return (problem.Kind switch
@@ -338,21 +595,28 @@ public partial class MainWindow
                 ProblemKind.Missing => "Missing requirement",
                 ProblemKind.Conflict => "Conflict",
                 _ => "Can't be applied",
-            }, "warn", "warn");
-        if (!mod.Enabled) return mod.Applied is null ? ("Off", null, null) : ("Off after Apply", "warn", null);
-        if (mod.Applied is null) return ("On after Apply", "warn", null);
-        if (mod.Applied.ContentId != mod.Package.ContentId) return ($"Now {mod.Applied.Version} in the game", "warn", null);
-        if (mod.Applied.SettingsText != EnabledMod.Of(mod.Package, mod.Settings).ToApplied().SettingsText) return ("Settings changed", "warn", null);
-        if (UpdateFor(mod.Id) is { } update) return ($"Update {update.Version}", null, "down");
-        return ("On", "ok", "check");
+            }, "warn", "warn", false, false);
+        // what the switch already says isn't said again: only what waits for Apply, and what is really in the game
+        if (!mod.Enabled) return mod.Applied is null ? null : ("Off after Apply", null, null, true, false);
+        if (mod.Applied is null) return ("On after Apply", null, null, true, false);
+        if (mod.Applied.ContentId != mod.Package.ContentId) return ($"Now {mod.Applied.Version} in the game", null, null, true, false);
+        if (mod.Applied.SettingsText != EnabledMod.Of(mod.Package, mod.Settings).ToApplied().SettingsText) return ("Settings changed", null, null, true, false);
+        if (UpdateFor(mod.Id) is { } update) return ($"Update {update.Version}", "accent", "down", false, false);
+        return ("In the game", null, null, false, true);
     }
 
-    static string WhoNeeds(Multiplayer who) => who switch { Multiplayer.Everyone => "Everyone", Multiplayer.Host => "The host", _ => "Just you" };
+    static (string Short, string Long, string Icon) WhoNeeds(Multiplayer who) => who switch
+    {
+        Multiplayer.Everyone => ("Everyone", "Everyone who plays together", "people"),
+        Multiplayer.Host => ("The host", "Only the host", "person"),
+        _ => ("Just you", "Just you", "person"),
+    };
 
-    Control ModRows()
+    /// <summary>The mods the list shows: what the box above it chooses, and what was typed into the search box.</summary>
+    List<ModInfo> ShownMods()
     {
         var query = _query.Trim();
-        var rows = _mods.Where(mod =>
+        return [.. _mods.Where(mod =>
         {
             if (query.Length > 0 && !$"{mod.Manifest.Name} {string.Join(' ', mod.Manifest.Authors)} {mod.Id}".Contains(query, StringComparison.OrdinalIgnoreCase)) return false;
             return _filter switch
@@ -362,63 +626,158 @@ public partial class MainWindow
                 "up" => UpdateFor(mod.Id) is not null,
                 _ => true,
             };
-        }).ToList();
+        })];
+    }
+
+    Control FilterBox()
+    {
+        var values = new[] { "all", "on", "prob", "up" };
+        var box = new ComboBox
+        {
+            ItemsSource = new[]
+            {
+                $"All mods ({_mods.Count})", $"Switched on ({_mods.Count(m => m.Enabled)})",
+                $"With problems ({_mods.Count(m => ProblemOf(m.Id) is not null)})", $"With updates ({_mods.Count(m => UpdateFor(m.Id) is not null)})",
+            },
+            SelectedIndex = Math.Max(0, Array.IndexOf(values, _filter)), VerticalAlignment = VerticalAlignment.Center, MinWidth = 136,
+        };
+        box.Classes.Add("sm");
+        ToolTip.SetTip(box, "Which mods the list shows");
+        box.SelectionChanged += (_, _) =>
+        {
+            if (box.SelectedIndex < 0 || values[box.SelectedIndex] == _filter) return;
+            _filter = values[box.SelectedIndex];
+            _rowsHost.Content = ModRows();
+        };
+        return box;
+    }
+
+    Control ListHead()
+    {
+        var titles = new List<string> { "", "Mod" };
+        if (!_listNarrow) titles.Add("Who needs it");
+        titles.AddRange(["Version", "Status"]);
+        if (_adv && !_listNarrow) titles.AddRange(["Size", "Files"]);
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions(ColumnsNow) };
+        for (var i = 0; i < titles.Count; i++)
+        {
+            var cell = new TextBlock { Text = titles[i], VerticalAlignment = VerticalAlignment.Center };
+            if (titles[i] is "Size" or "Files") cell.HorizontalAlignment = HorizontalAlignment.Right;
+            Grid.SetColumn(cell, i);
+            header.Children.Add(cell);
+        }
+        var head = new Border { Child = header };
+        head.Classes.Add("rowhead");
+        return head;
+    }
+
+    Control ModRows()
+    {
+        var rows = ShownMods();
         if (rows.Count == 0)
         {
-            var why = _mods.Count == 0
-                ? "No mods for this game yet. Add one with “Add mod”, or drop a .gdimod file on the window."
-                : "No mods match. Clear the search or choose “All mods”.";
-            return new Border { Child = Ui.Text(why, "t2").With(t => t.TextAlignment = TextAlignment.Center), Padding = new Thickness(28) }.With(b => b.Classes.Add("line"));
+            Control what = _mods.Count == 0
+                ? AddTile("No mods for this game yet", "Drop a .gdimod file here, or click to choose one.").With(t =>
+                {
+                    (t.Width, t.Height) = (420, 120);
+                    t.HorizontalAlignment = HorizontalAlignment.Center;
+                })
+                : Ui.Text("No mods match. Clear the search or choose “All mods”.", "t2").With(t => t.TextAlignment = TextAlignment.Center);
+            return new Border { Child = what, Padding = new Thickness(20, 30) }.With(b => b.Classes.Add("line"));
         }
         var list = new StackPanel();
         foreach (var mod in rows)
         {
             var id = mod.Id;
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(_adv ? ColumnsAdvanced : Columns) };
-            void Cell(int column, Control control, bool right = false)
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(ColumnsNow) };
+            var column = 0;
+            void Cell(Control control, bool right = false)
             {
                 control.VerticalAlignment = VerticalAlignment.Center;
                 if (right) control.HorizontalAlignment = HorizontalAlignment.Right;
-                Grid.SetColumn(control, column);
+                Grid.SetColumn(control, column++);
                 grid.Children.Add(control);
             }
-            Cell(0, Ui.Switch(mod.Enabled, on => ToggleMod(id, on), mod.Enabled ? "Switch off" : "Switch on"));
-            var by = mod.Manifest.Authors.Count > 0 ? string.Join(", ", mod.Manifest.Authors) : mod.Id;
-            if (mod.Manifest.Docs.Count > 0) by += $" · {mod.Manifest.Docs.Count} document{(mod.Manifest.Docs.Count == 1 ? "" : "s")}";
-            if (_adv) by = $"{mod.Id} · build {mod.Package.ContentId}";
-            Cell(1, Ui.Column(0, Ui.Text(mod.Manifest.Name, "dimoff", wrap: false), Ui.Text(by, "cap", wrap: false)).Margin(0, 5, 8, 5));
-            Cell(2, Ui.Text(WhoNeeds(mod.Manifest.Multiplayer), "dimoff", wrap: false));
-            Cell(3, Ui.Text(mod.Manifest.Version.ToString(), "dimoff", wrap: false).With(t => ToolTip.SetTip(t, mod.Manifest.Version.ToString())));
-            var (text, tone, icon) = StatusOf(mod);
-            Cell(4, Ui.Pill(text, tone, icon, ProblemOf(id)?.Message));
-            if (_adv)
+            ToggleButton? toggle = null;
+            toggle = Ui.Switch(mod.Enabled, on => ToggleMod(id, on, toggle), mod.Enabled ? "Switch off" : "Switch on");
+            toggle.HorizontalAlignment = HorizontalAlignment.Center;
+            Cell(toggle);
+            // under the name: what the mod is, in a line; in the advanced details the name the manager knows it by
+            var under = _adv ? Ui.Text(mod.Id, "mono t3", wrap: false) : Ui.Text(mod.Manifest.Description.ReplaceLineEndings(" "), "small t3", wrap: false);
+            Cell(Ui.Column(0, Ui.Text(mod.Manifest.Name, "dimoff", wrap: false), under).Margin(0, 6, 12, 6));
+            if (!_listNarrow)
             {
-                Cell(5, Ui.Text(Ui.Size(mod.Package.InstalledSize), "dimoff", wrap: false), right: true);
-                Cell(6, Ui.Text(mod.Package.InstalledFiles.ToString(), "dimoff", wrap: false), right: true);
+                var who = WhoNeeds(mod.Manifest.Multiplayer);
+                var local = mod.Manifest.Multiplayer == Multiplayer.Local;
+                Cell(Ui.Row(6, Ui.Icon(who.Icon, 13, local ? "dimc" : "softc"), Ui.Text(who.Short, local ? "small t3" : "cap", wrap: false).With(t => t.VerticalAlignment = VerticalAlignment.Center)));
             }
-            var mark = new Border { IsVisible = _sel == id, Margin = new Thickness(-12, 0, 0, 0) };
+            Cell(Ui.Text(mod.Manifest.Version.ToString(), "cap", wrap: false).With(t => ToolTip.SetTip(t, mod.Manifest.Version.ToString())));
+            Control status = StatusOf(mod) switch
+            {
+                null => new Panel(),
+                { Quiet: true } quiet => Ui.Row(5, Ui.Icon("check", 12, "okc"), Ui.Text(quiet.Text, "small t3", wrap: false).With(t => t.VerticalAlignment = VerticalAlignment.Center)),
+                { } said => Ui.Pill(said.Text, said.Tone, said.Icon, ProblemOf(id)?.Message, said.Dot),
+            };
+            Cell(status);
+            if (_adv && !_listNarrow)
+            {
+                Cell(Ui.Text(Ui.Size(mod.Package.InstalledSize), "cap", wrap: false), right: true);
+                Cell(Ui.Text(mod.Package.InstalledFiles.ToString(), "cap", wrap: false), right: true);
+            }
+            var mark = new Border { IsVisible = _sel == id };
             mark.Classes.Add("mark");
-            var row = new Border { Child = new Panel { Children = { grid, mark } } };
+            mark.Classes.Add("tall");
+            var row = new Border { Child = new Panel { Children = { grid, mark } }, Tag = id };
             row.Classes.Add("row");
             if (_sel == id) row.Classes.Add("selected");
             if (!mod.Enabled) row.Classes.Add("off");
             row.PointerPressed += (_, e) =>
             {
-                if (!e.GetCurrentPoint(row).Properties.IsLeftButtonPressed || _sel == id) return;
-                _sel = id;
-                _rowsHost.Content = ModRows();
-                _paneHost.Content = ModPane();
+                if (e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) Select(id);
             };
             list.Children.Add(row);
         }
         return list;
     }
 
-    void ToggleMod(string id, bool on)
+    void Select(string id)
+    {
+        if (_sel == id) return;
+        _sel = id;
+        _rowsHost.Content = ModRows();
+        ShowPane();
+    }
+
+    /// <summary>Up and Down walk the list, Space switches the selected mod: when no box or button has the keyboard.</summary>
+    void OnListKey(object? sender, KeyEventArgs e)
+    {
+        if (_page != "mods" || _game is null || _shownGame != _game.Game.Key || e.KeyModifiers != KeyModifiers.None) return;
+        if (e.Key is not (Key.Up or Key.Down or Key.Space)) return;
+        var focus = FocusManager?.GetFocusedElement();
+        if (focus is TextBox or ComboBox or ComboBoxItem or NumericUpDown or MenuItem or KeyPicker) return;
+        if (e.Key == Key.Space && focus is Button) return;
+        var rows = ShownMods();
+        var at = rows.FindIndex(m => m.Id == _sel);
+        if (e.Key == Key.Space)
+        {
+            if (at < 0) return;
+            e.Handled = true;
+            ToggleMod(rows[at].Id, !rows[at].Enabled, at: null);
+            return;
+        }
+        if (rows.Count == 0) return;
+        e.Handled = true;
+        Select(rows[Math.Clamp(at + (e.Key == Key.Down ? 1 : -1), 0, rows.Count - 1)].Id);
+        Dispatcher.UIThread.Post(() => (_rowsHost.Content as StackPanel)?.Children.FirstOrDefault(c => Equals(c.Tag, _sel))?.BringIntoView(), DispatcherPriority.Loaded);
+    }
+
+    /// <param name="at">the switch that was clicked: it moves first, and the page follows when it has arrived</param>
+    void ToggleMod(string id, bool on, Control? at)
     {
         if (_game is null) return;
         var key = _game.Game.Key;
         _sel = id;
+        _notice = null;
         if (on)
         {
             // what the mod needs is switched on with it
@@ -428,132 +787,431 @@ public partial class MainWindow
         }
         else _manager.SetEnabled(key, id, false);
         LoadGame();
-        // the switch that was clicked is in the list: draw it again after the click is over
-        Avalonia.Threading.Dispatcher.UIThread.Post(Render);
+        if (at is null) RefreshMods();
+        else DispatcherTimer.RunOnce(RefreshMods, TimeSpan.FromMilliseconds(150));
+    }
+
+    /// <summary>Every switch off. The game follows with Apply, like any other change.</summary>
+    void AllOff(GameInfo game)
+    {
+        _manager.SetEnabledIds(game.Game.Key, []);
+        _notice = null;
+        PickGame(game.Game.Key);
+        LoadGame();
+        RefreshMods();
+        if (game.Context is not null && AppliedNow.Count > 0) Say("Every mod is switched off. Apply makes it the normal game again; Cancel puts the switches back.");
+        else Say("Every mod is switched off.");
+    }
+
+    /// <summary>The player's choices go back to what is in the game.</summary>
+    void CancelChanges()
+    {
+        if (_game is null) return;
+        try
+        {
+            _manager.BackToApplied(_game);
+            _notice = null;
+            Say("Your switches and settings are back to what is in the game.");
+        }
+        catch (GdimmException e)
+        {
+            _notice = new(e.Message, true);
+        }
+        LoadGame();
+        RefreshMods();
     }
 
     // ---- the selected mod
 
+    void ShowPane()
+    {
+        _paneHost.Content = ModPane();
+        // another mod starts at its top; the same one stays where the player was reading
+        if (_paneMod != _sel && _paneScroll is not null) _paneScroll.Offset = default;
+        _paneMod = _sel;
+        Dispatcher.UIThread.Post(Stick, DispatcherPriority.Loaded);
+    }
+
     Control ModPane()
     {
         var mod = _mods.FirstOrDefault(m => m.Id == _sel);
-        if (mod is null || _game is null) return Ui.Text("Select a mod to see what it does.", "cap");
+        if (mod is null || _game is null) return Ui.Text("Select a mod to see what it does.", "t3").Margin(16, 0, 16, 0);
         var m = mod.Manifest;
-        var key = _game.Game.Key;
+        if (_tab == "settings" && m.Settings.Count == 0) _tab = "about";
         var pane = new StackPanel();
-        pane.Children.Add(Ui.Text(m.Name, "h3"));
-        if (m.Authors.Count > 0) pane.Children.Add(Ui.Text("by " + string.Join(", ", m.Authors), "cap"));
-        if (m.Description.Length > 0) pane.Children.Add(Ui.Text(m.Description, "t2").Margin(0, 8, 0, 0));
-        foreach (var change in m.Changes) pane.Children.Add(Ui.Text("•  " + change, "t2").Margin(0, 4, 0, 0));
 
-        if (m.Version.Label is { } label && label.StartsWith("dev", StringComparison.Ordinal))
-            pane.Children.Add(Ui.Note("warn", Ui.Rich(true, "A test build, not a release. ", "Friends need this exact file to get the same fingerprint.")));
-        if (mod.Applied is { } inGame && inGame.ContentId != mod.Package.ContentId && mod.Enabled)
-            pane.Children.Add(Ui.Note("warn", Ui.Text($"The game still has {inGame.Version} (build {inGame.ContentId}). Apply puts this one in.")));
+        var head = new DockPanel();
+        var buttons = Ui.Row(8,
+            Ui.Btn(null, "folder", "ghost sm", () => OpenFolder(System.IO.Path.GetDirectoryName(mod.Package.Location)!), "Show the mod's file in its folder"),
+            Ui.Btn(null, "trash", "ghost sm", () => RemoveMod(mod), _manager.VersionsOf(_game.Game.Key, mod.Id).Count > 1 ? $"Remove version {m.Version} from your list" : "Remove from your list"));
+        buttons.VerticalAlignment = VerticalAlignment.Top;
+        DockPanel.SetDock(buttons, Dock.Right);
+        head.Children.Add(buttons);
+        head.Children.Add(Ui.Column(1, Ui.Text(m.Name, "h3"), Ui.Text(m.Authors.Count > 0 ? "by " + string.Join(", ", m.Authors) : mod.Id, "cap")));
+        head.Margin = new Thickness(16, 0);
+        pane.Children.Add(head);
 
-        var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 12) };
-        if (_downloads.FirstOrDefault(d => d.Item is { Kind: "mod" } a && a.Id == mod.Id && a.GameKey == key) is { } download)
-            actions.Children.Add(Ui.Btn($"Update to {download.Item!.Version}", "down", "accent", () => Go("downloads")).Margin(0, 0, 8, 4));
-        actions.Children.Add(Ui.Btn("Show file", "folder", click: () => OpenFolder(Path.GetDirectoryName(mod.Package.Location)!), tip: "Opens the folder the mod's file is kept in").Margin(0, 0, 8, 4));
-        actions.Children.Add(Ui.Btn(null, "trash", click: () =>
+        // About, Settings, Files: a word each, with a line under the one that shows
+        var changed = EnabledMod.Of(mod.Package, mod.Settings).NonDefaultSettings().Count;
+        Button Tab(string value, string label, int count = 0, bool dot = false)
         {
-            try
+            var on = _tab == value;
+            var words = Ui.Row(6, new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+            if (count > 0) words.Children.Add(Ui.Text(count.ToString(), "small t3", wrap: false).With(t => t.VerticalAlignment = VerticalAlignment.Center));
+            if (dot) words.Children.Add(new Ellipse { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center }.With(e => e.Classes.Add("accentdot")).With(e => ToolTip.SetTip(e, $"{changed} setting{(changed == 1 ? "" : "s")} changed")));
+            var line = new Border { Height = 2, CornerRadius = new CornerRadius(1), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, -1), IsVisible = on };
+            line.Classes.Add("mark");
+            line.Width = double.NaN;
+            line.HorizontalAlignment = HorizontalAlignment.Stretch;
+            var tab = new Button { Content = new Panel { Children = { words, line } }, VerticalContentAlignment = VerticalAlignment.Stretch };
+            tab.Classes.Add("bare");
+            tab.Classes.Add("tab");
+            if (on) tab.Classes.Add("on");
+            tab.Click += (_, _) =>
             {
-                // with several versions kept, the bin takes away the one that shows; the last one takes the mod with it
-                var several = _manager.VersionsOf(key, mod.Id).Count > 1;
-                _manager.Remove(key, mod.Id, several ? m.Version.ToString() : null);
-                Say(several ? $"{m.Name} {m.Version} was removed from your list. The other versions are still there." : $"{m.Name} was removed from your list.");
-                if (!several) _sel = null;
-            }
-            catch (GdimmException e)
+                if (_tab == value) return;
+                _tab = value;
+                if (_paneScroll is not null) _paneScroll.Offset = default;
+                ShowPane();
+            };
+            return tab;
+        }
+        var tabs = Ui.Row(0, Tab("about", "About"));
+        if (m.Settings.Count > 0) tabs.Children.Add(Tab("settings", "Settings", m.Settings.Count, changed > 0));
+        tabs.Children.Add(Tab("files", "Files"));
+        // the line under the tabs goes from edge to edge of the card, so the sides get their room part by part
+        var under = new Border { Child = tabs, BorderThickness = new Thickness(0, 0, 0, 1), Margin = new Thickness(0, 12, 0, 12), Padding = new Thickness(16, 0) };
+        under.Classes.Add("line");
+        pane.Children.Add(under);
+
+        Control body = _tab switch
+        {
+            "settings" => PaneSettings(mod),
+            "files" => PaneFiles(mod),
+            _ => PaneAbout(mod),
+        };
+        pane.Children.Add(body.Margin(16, 0, 16, 0));
+        return pane;
+    }
+
+    Control PaneAbout(ModInfo mod)
+    {
+        var m = mod.Manifest;
+        var key = _game!.Game.Key;
+        var about = new StackPanel();
+        if (m.Description.Length > 0) about.Children.Add(Ui.Text(m.Description, "t2"));
+        if (m.Changes.Count > 0) about.Children.Add(Ui.Bullets(m.Changes.Select(c => (c, false))).Margin(0, 8, 0, 0));
+
+        if (_downloads.FirstOrDefault(d => d.Item is { Kind: "mod" } a && a.Id == mod.Id && a.GameKey == key) is { Item: { } newer })
+        {
+            var line = new DockPanel();
+            var get = Ui.Btn("Get it", "down", "accent sm", () => Go("downloads"));
+            DockPanel.SetDock(get, Dock.Right);
+            line.Children.Add(get);
+            line.Children.Add(Ui.Rich(false, "Version ", newer.Version.ToString(), " is out.").With(t =>
             {
-                _notice = (e.Message, true);
-            }
-            LoadGame();
-            Render();
-        }, tip: _manager.VersionsOf(key, mod.Id).Count > 1 ? $"Remove version {m.Version} from your list" : "Remove from your list. Switch it off and apply first.").Margin(0, 0, 8, 4));
-        pane.Children.Add(actions);
+                t.Classes.Add("small");
+                t.VerticalAlignment = VerticalAlignment.Center;
+            }));
+            about.Children.Add(Ui.Note(null, line));
+        }
+        if (m.Version.Label is { } label && label.StartsWith("dev", StringComparison.Ordinal))
+            about.Children.Add(Ui.Note("warn", Ui.Rich(true, "A test build, not a release. ", "Friends need this exact file to get the same fingerprint.").With(t => t.Classes.Add("small"))));
+        if (mod.Applied is { } inGame && inGame.ContentId != mod.Package.ContentId && mod.Enabled)
+            about.Children.Add(Ui.Note("warn", Ui.Text($"The game still has {inGame.Version}. Apply puts this one in.", "small")));
 
         // every version that was ever added is kept: going back after a bad update is choosing it here
         var versions = _manager.VersionsOf(key, mod.Id);
+        Control version = new SelectableTextBlock { Text = m.Version.ToString(), TextWrapping = TextWrapping.Wrap };
         if (versions.Count > 1)
         {
-            var labels = versions.Select(v => v.Manifest.Version +
-                (mod.Applied is { } a && a.ContentId == v.ContentId ? "   (in the game)" : "") +
-                (v == versions[0] ? "   (newest)" : "")).ToList();
-            pane.Children.Add(Ui.Row(12,
-                Ui.Text("Version", "t2").With(t => t.VerticalAlignment = VerticalAlignment.Center),
-                Ui.Combo(labels, versions.ToList().IndexOf(mod.Package), i =>
-                {
-                    _manager.UseVersion(key, mod.Id, versions[i].Manifest.Version.ToString());
-                    LoadGame();
-                    Avalonia.Threading.Dispatcher.UIThread.Post(Render);
-                    Say($"{m.Name} {versions[i].Manifest.Version} is the version in use. Apply puts it in the game.");
-                }, 190)).Margin(0, 0, 0, 10));
-            pane.Children.Add(Ui.Text($"{versions.Count} versions are kept. Adding a file never throws another away.", "cap").Margin(0, -6, 0, 10));
+            var labels = versions.Select((v, i) => v.Manifest.Version + (mod.Applied is { } a && a.ContentId == v.ContentId ? " · in the game" : i == 0 ? " · newest" : "")).ToList();
+            var choose = Ui.Combo(labels, versions.ToList().IndexOf(mod.Package), i =>
+            {
+                _manager.UseVersion(key, mod.Id, versions[i].Manifest.Version.ToString());
+                LoadGame();
+                Dispatcher.UIThread.Post(RefreshMods);
+                Say($"{m.Name} {versions[i].Manifest.Version} is the version in use." + (mod.Enabled ? " Apply puts it in the game." : ""));
+            });
+            choose.Classes.Add("sm");
+            ToolTip.SetTip(choose, $"{versions.Count} versions are kept. Adding a file never throws another away.");
+            version = choose;
         }
-        var needs = m.Requires.Count == 0 ? "Nothing else" : string.Join(", ", m.Requires.Select(r =>
-            (_mods.FirstOrDefault(x => x.Id == r.Id)?.Manifest.Name ?? r.Id + " (not in your list)") + (r.Range is null ? "" : " " + r.Range)));
-        pane.Children.Add(Ui.Kv(false,
-            ("Version", m.Version.ToString()),
-            ("Who needs it", m.Multiplayer switch
-            {
-                Multiplayer.Everyone => "Everyone who plays together",
-                Multiplayer.Host => "Only the host",
-                _ => "Just you",
-            }),
-            ("Size", Ui.Size(mod.Package.InstalledSize)),
-            ("Needs", needs)));
-
-        if (m.Settings.Count > 0)
+        Control needs;
+        if (m.Requires.Count == 0) needs = Ui.Text("Nothing else", "t3");
+        else
         {
-            var values = EnabledMod.Of(mod.Package, mod.Settings);
-            var changed = values.NonDefaultSettings().Count;
-            pane.Children.Add(Ui.Text("Settings", "h4"));
-            pane.Children.Add(DocButton("gear", "Mod settings", $"{m.Settings.Count} option{(m.Settings.Count == 1 ? "" : "s")}{(changed > 0 ? $" · {changed} changed" : "")}", () =>
+            var wrap = new WrapPanel();
+            foreach (var requirement in m.Requires)
             {
-                _cfgMod = mod.Id;
-                _cfgFile = false;
-                Go("config");
-            }));
+                var other = _mods.FirstOrDefault(x => x.Id == requirement.Id);
+                var button = Ui.Btn((other?.Manifest.Name ?? requirement.Id + " (not in your list)") + (requirement.Range is null ? "" : " " + requirement.Range.ToString()!.Replace(">=", "≥ ")), classes: "req",
+                    tip: other is null ? "Ask whoever gave you the mod for it" : "Show this mod");
+                if (mod.Enabled && other is not { Enabled: true }) button.Classes.Add("missing");
+                if (other is not null) button.Click += (_, _) => Select(other.Id);
+                wrap.Children.Add(button.Margin(0, 0, 5, 0));
+            }
+            needs = wrap;
+        }
+        about.Children.Add(Ui.Kv(
+            ("Version", version),
+            ("Who needs it", new SelectableTextBlock { Text = WhoNeeds(m.Multiplayer).Long, TextWrapping = TextWrapping.Wrap }),
+            ("Size", new SelectableTextBlock { Text = Ui.Size(mod.Package.InstalledSize) }),
+            ("Needs", needs)).Margin(0, 14, 0, 0));
+
+        if (m.AfterInstall is { Length: > 0 } after)
+        {
+            about.Children.Add(Ui.Sec("After applying"));
+            about.Children.Add(Ui.Text(after, "t2"));
         }
         if (m.Docs.Count > 0)
         {
-            pane.Children.Add(Ui.Text("Documents", "h4"));
+            about.Children.Add(Ui.Sec("Documents"));
             for (var i = 0; i < m.Docs.Count; i++)
             {
                 var index = i;
                 var doc = m.Docs[i];
-                pane.Children.Add(DocButton("doc", doc.Title, doc.File + " · " + Ui.Size(mod.Package.Files[doc.File].Size), () =>
+                about.Children.Add(DocButton(doc.Title, doc.File + " · " + Ui.Size(mod.Package.Files[doc.File].Size), () =>
                 {
                     _docMod = mod.Id;
                     _docIndex = index;
                     _docQuery = "";
                     _docSource = false;
                     Go("reader");
-                }).Margin(0, 0, 0, 6));
+                }).Margin(0, i == 0 ? 0 : 5, 0, 0));
             }
         }
+        return about;
+    }
 
-        pane.Children.Add(Ui.Text("What it changes", "h4"));
-        foreach (var line in WhatChanges(mod)) pane.Children.Add(Ui.Text("•  " + line.Text, line.Elsewhere ? "cap t3" : "cap").Margin(0, 2, 0, 0));
+    /// <summary>The mod's options, saved as they are changed; the game gets them with the next Apply.</summary>
+    Control PaneSettings(ModInfo mod)
+    {
+        var m = mod.Manifest;
+        var key = _game!.Game.Key;
+        var enabled = EnabledMod.Of(mod.Package, _manager.SettingsOf(key, m.Id));
+        var values = enabled.Settings;
+        var changed = enabled.NonDefaultSettings().Count;
+        var written = WrittenBy(m);
+        var keys = m.Settings.Where(d => d.Type == SettingType.Key).ToList();
+        var settings = new StackPanel();
+        if (_notice is { Bad: true } notice) settings.Children.Add(Ui.Note("crit", Ui.Text(notice.Text, "small")).Margin(0, 0, 0, 10));
 
-        var technical = Ui.Kv(true,
+        string? section = null;
+        var sections = m.Settings.Any(d => d.Section.Length > 0);
+        var first = false;
+        foreach (var def in m.Settings)
+        {
+            var title = def.Section.Length > 0 ? def.Section : "General";
+            if (sections && title != section)
+            {
+                settings.Children.Add(Ui.Sec(title).With(t => t.Margin = new Thickness(0, settings.Children.Count == 0 ? 4 : 16, 0, 6)));
+                first = true;
+            }
+            section = title;
+            var value = values[def.Id];
+            var words = Ui.Column(0, Ui.Text(def.Label));
+            if (!string.IsNullOrEmpty(def.Note)) words.Children.Add(Ui.Text(def.Note, "small t3"));
+            if (def.Type == SettingType.Key && keys.FirstOrDefault(o => o.Id != def.Id && values[o.Id] == value) is { } same) words.Children.Add(Ui.Text($"Same key as “{same.Label}”", "small warn"));
+            if (value != def.Default) words.Children.Add(Ui.Text($"Changed. Default: {(def.Default.Length == 0 ? "empty" : def.Shown(def.Default))}", "small accent"));
+            if (_adv)
+                foreach (var w in written.Where(w => w.Value.Contains("{setting." + def.Id + "}")))
+                    words.Children.Add(Ui.Text($"{w.File.Rel.Split('/')[^1]} [{w.Section}] {w.Key}={Rendered(m, values, w.Value)}", "mono t3"));
+            words.VerticalAlignment = VerticalAlignment.Center;
+            var control = Editor(key, m.Id, def, value);
+            // a text, or a choice between long sentences, gets the whole width under its name
+            var wide = def.Type == SettingType.Text || (def.Type == SettingType.Choice && def.Choices.Any(c => c.Label.Length > 22));
+            var grid = wide ? new Grid { RowDefinitions = new RowDefinitions("Auto,Auto"), RowSpacing = 4 } : new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+            if (wide)
+            {
+                control.HorizontalAlignment = HorizontalAlignment.Stretch;
+                Grid.SetRow(control, 1);
+            }
+            else
+            {
+                control.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(control, 1);
+            }
+            grid.Children.Add(words);
+            grid.Children.Add(control);
+            var row = new Border { Child = grid };
+            row.Classes.Add("setting");
+            if (first) row.Classes.Add("first");                                         // right under the name of its part: no line between
+            else if (settings.Children.Count == 0) row.BorderThickness = default;        // the first of all: the tabs' line is above it already
+            first = false;
+            settings.Children.Add(row);
+        }
+
+        var reset = Ui.Btn("Reset to defaults", "refresh", "sm", () =>
+        {
+            foreach (var def in m.Settings) _manager.SetSetting(key, m.Id, def.Id, null);
+            LoadGame();
+            RefreshMods();
+            Say($"{m.Name}: every setting is back at its default.");
+        });
+        reset.IsEnabled = changed > 0;
+        reset.HorizontalAlignment = HorizontalAlignment.Left;
+        var foot = new Border
+        {
+            Margin = new Thickness(0, 4, 0, 0), Padding = new Thickness(0, 10, 0, 0),
+            Child = Ui.Column(8, Ui.Text("Saved as you go; Apply puts them in the game." + (m.Multiplayer == Multiplayer.Everyone ? " Everyone who plays together needs the same values." : ""), "small t3"), reset),
+        };
+        foot.Classes.Add("line");
+        settings.Children.Add(foot);
+        return settings;
+    }
+
+    /// <summary>Where each setting ends up, from the mod's ini steps.</summary>
+    static List<(TargetPath File, string Section, string Key, string Value)> WrittenBy(Manifest m) =>
+        [.. m.Install.OfType<IniOp>().SelectMany(op => op.Set.Select(s => (op.File, s.Section, s.Key, s.Value)))];
+
+    static string Rendered(Manifest m, IReadOnlyDictionary<string, string> values, string template) => Regex.Replace(template, @"\{setting\.([A-Za-z0-9_]+)\}", x =>
+        m.Settings.FirstOrDefault(d => d.Id == x.Groups[1].Value) is { } d ? d.Render(values[d.Id]) : x.Value);
+
+    Control Editor(string gameKey, string modId, SettingDef def, string value)
+    {
+        void Save(string? newValue)
+        {
+            try
+            {
+                _manager.SetSetting(gameKey, modId, def.Id, newValue);
+                _notice = null;
+            }
+            catch (GdimmException e)
+            {
+                _notice = new(e.Message, true);
+            }
+            LoadGame();
+            // draw again once the click or key press that caused this is over
+            Dispatcher.UIThread.Post(RefreshMods);
+        }
+        switch (def.Type)
+        {
+            case SettingType.Boolean:
+                return Ui.Switch(value == "true", on => Save(on ? "true" : "false"));
+            case SettingType.Choice:
+                return Ui.Combo([.. def.Choices.Select(c => c.Label)], def.Choices.ToList().FindIndex(c => c.Value == value), i => Save(def.Choices[i].Value));
+            case SettingType.Integer:
+                var number = new NumericUpDown { Value = decimal.Parse(value), Minimum = def.Min ?? long.MinValue, Maximum = def.Max ?? long.MaxValue, Increment = 1, FormatString = "0", Width = 112 };
+                number.ValueChanged += (_, _) =>
+                {
+                    if (number.Value is { } v && ((long)v).ToString() != value) Save(((long)v).ToString());
+                };
+                return number;
+            case SettingType.Key:
+                return new KeyPicker(int.Parse(value), code => Save(code.ToString()));
+            default:
+                var box = new TextBox { Text = value };
+                void Commit()
+                {
+                    if ((box.Text ?? "") != value) Save(box.Text ?? "");
+                }
+                box.LostFocus += (_, _) => Commit();
+                box.KeyDown += (_, e) =>
+                {
+                    if (e.Key == Key.Enter) Commit();
+                };
+                return box;
+        }
+    }
+
+    /// <summary>What the mod does to the game's files, what its settings write, and what the manager knows it by.</summary>
+    Control PaneFiles(ModInfo mod)
+    {
+        var m = mod.Manifest;
+        var files = new StackPanel();
+        files.Children.Add(Ui.Sec("What it changes").With(t => t.Margin = new Thickness(0, 2, 0, 6)));
+        files.Children.Add(Ui.Bullets(WhatChanges(mod), small: true));
+
+        var written = WrittenBy(m);
+        if (written.Count > 0)
+        {
+            var values = EnabledMod.Of(mod.Package, mod.Settings).Settings;
+            var text = new System.Text.StringBuilder();
+            foreach (var file in written.GroupBy(w => w.File.ToString()))
+            {
+                text.Append("; ").Append(file.Key.Replace("{game}/", "", StringComparison.Ordinal)).Append('\n');
+                foreach (var part in file.GroupBy(w => w.Section))
+                {
+                    if (part.Key.Length > 0) text.Append('[').Append(part.Key).Append("]\n");
+                    foreach (var line in part) text.Append(line.Key).Append('=').Append(Rendered(m, values, line.Value)).Append('\n');
+                }
+                text.Append('\n');
+            }
+            files.Children.Add(Ui.Sec("What its settings write"));
+            var block = new Border { Child = new SelectableTextBlock { Text = text.ToString().TrimEnd(), TextWrapping = TextWrapping.Wrap }.With(t => t.Classes.Add("mono")) };
+            block.Classes.Add("codeblock");
+            block.Padding = new Thickness(10, 8);
+            files.Children.Add(block);
+        }
+
+        files.Children.Add(Ui.Sec("Technical details"));
+        files.Children.Add(Ui.Kv(true,
             ("Mod ID", m.Id),
             ("Build", mod.Package.ContentId),
             ("Files", mod.Package.InstalledFiles.ToString()),
-            ("File", Path.GetFileName(mod.Package.Location)),
+            ("File", System.IO.Path.GetFileName(mod.Package.Location)),
             ("Commit", m.SourceCommit ?? "not recorded"),
             ("In the game", mod.Applied is null ? "no" : $"{mod.Applied.Version} (build {mod.Applied.ContentId})"),
-            ("Updates", m.Updates ?? "no address given"));
-        pane.Children.Add(new Border { Margin = new Thickness(0, 14, 0, 0) }.With(b => b.Classes.Add("line")));
-        pane.Children.Add(Ui.Details("Technical details", technical, _adv).Margin(0, 6, 0, 0));
-        return pane;
+            ("Updates", m.Updates ?? "no address given")));
+        return files;
     }
 
-    static Button DocButton(string icon, string title, string caption, Action click)
+    /// <summary>
+    /// The bin. A mod that is in the game can't leave the list yet: then the bin says so, and offers the step that is missing,
+    /// instead of standing there greyed out.
+    /// </summary>
+    void RemoveMod(ModInfo mod)
     {
-        var button = new Button { Content = Ui.Row(10, Ui.Icon(icon), Ui.Column(0, Ui.Text(title), Ui.Text(caption, "cap"))) };
+        if (_game is not { } game) return;
+        var m = mod.Manifest;
+        var key = game.Game.Key;
+        var several = _manager.VersionsOf(key, mod.Id).Count > 1;
+        if (mod.Applied is { } inGame && (!several || inGame.ContentId == mod.Package.ContentId))
+        {
+            var close = Ui.Btn("Close");
+            var next = mod.Enabled ? Ui.Btn("Switch it off", classes: "accent") : Pending ? Ui.Btn("Apply now", classes: "accent") : null;
+            var how = mod.Enabled
+                ? several ? "Switch it off, or choose another version, then apply. After that the bin removes it." : "Switch it off, then apply. After that the bin removes it."
+                : Pending ? "It is switched off already. Apply, and after that the bin removes it."
+                : "It is switched off already, but that can't be applied yet: the bar at the bottom says what is in the way.";
+            var window = Dialog($"{m.Name} can't be removed yet", Ui.Column(10,
+                Ui.Rich(true, several ? $"Version {m.Version} is in the game right now. " : "It is in the game right now. ", "A mod has to come out of the game before it leaves your list, so that nothing of it is left behind in the game's folder.").With(t => t.Classes.Add("t2")),
+                Ui.Text(how, "t2")), [close, .. next is null ? Array.Empty<Button>() : [next]]);
+            close.Click += (_, _) => window.Close();
+            if (next is not null)
+                next.Click += async (_, _) =>
+                {
+                    window.Close();
+                    if (mod.Enabled) ToggleMod(mod.Id, false, at: null);
+                    else await Apply();
+                };
+            window.ShowDialog(this);
+            return;
+        }
+        try
+        {
+            // with several versions kept, the bin takes away the one that shows; the last one takes the mod with it
+            _manager.Remove(key, mod.Id, several ? m.Version.ToString() : null);
+            Say(several ? $"{m.Name} {m.Version} was removed from your list. The other versions are still there." : $"{m.Name} was removed from your list.");
+            if (!several) _sel = null;
+        }
+        catch (GdimmException e)
+        {
+            _notice = new(e.Message, true);
+        }
+        LoadGame();
+        RefreshMods();
+    }
+
+    static Button DocButton(string title, string caption, Action click)
+    {
+        var line = new DockPanel();
+        var arrow = Ui.Icon("next", 12, "dimc");
+        DockPanel.SetDock(arrow, Dock.Right);
+        line.Children.Add(arrow);
+        line.Children.Add(Ui.Row(10, Ui.Icon("doc"), Ui.Column(0, Ui.Text(title, wrap: false), Ui.Text(caption, "small t3", wrap: false))));
+        var button = new Button { Content = line };
         button.Classes.Add("docb");
         button.Click += (_, _) => click();
         return button;
@@ -588,6 +1246,8 @@ public partial class MainWindow
                 DeriveOp d => $"Makes {d.File} fit the changed {d.From.Rel.Split('/')[^1]} (the plugin {d.PluginId} does that)",
                 _ => "",
             };
+            // files are named as they lie in the game's folder
+            text = text.Replace("{game}/", "", StringComparison.Ordinal).Replace(" in {game}", " in the game's folder", StringComparison.Ordinal);
             yield return (text + where + when, elsewhere);
         }
     }

@@ -36,6 +36,48 @@ public partial class MainWindow
 
     static ImageBrush Fill(Bitmap picture) => new(picture) { Stretch = Stretch.UniformToFill };
 
+    readonly Dictionary<string, Bitmap?> _backdrops = [];
+
+    /// <summary>
+    /// A banner for behind a game's head: small, because it is drawn blurred anyway, and with stronger colours,
+    /// so that some of them are left after the blur and the veil over it. Null when there is no banner to make it from.
+    /// </summary>
+    Bitmap? Backdrop(GameArt? art)
+    {
+        if (art is null) return null;
+        if (_backdrops.TryGetValue(art.Sha256, out var known)) return known;
+        Bitmap? made = null;
+        try
+        {
+            using var stream = new MemoryStream(art.Read());
+            using var small = Bitmap.DecodeToWidth(stream, 320, BitmapInterpolationMode.MediumQuality);
+            var (size, stride) = (small.PixelSize, small.PixelSize.Width * 4);
+            var pixels = new byte[stride * size.Height];
+            var pinned = System.Runtime.InteropServices.GCHandle.Alloc(pixels, System.Runtime.InteropServices.GCHandleType.Pinned);
+            try
+            {
+                small.CopyPixels(new PixelRect(size), pinned.AddrOfPinnedObject(), pixels.Length, stride);
+                // the same sum as a web page's saturate(1.4): every colour 1.4 times as far from its grey
+                var red = small.Format == Avalonia.Platform.PixelFormat.Rgba8888 ? 0 : 2;
+                for (var i = 0; i < pixels.Length; i += 4)
+                {
+                    var grey = 0.213 * pixels[i + red] + 0.715 * pixels[i + 1] + 0.072 * pixels[i + 2 - red];
+                    for (var c = 0; c < 3; c++) pixels[i + c] = (byte)Math.Clamp(grey + 1.4 * (pixels[i + c] - grey), 0, 255);
+                }
+                made = new Bitmap(small.Format ?? Avalonia.Platform.PixelFormat.Bgra8888, Avalonia.Platform.AlphaFormat.Opaque, pinned.AddrOfPinnedObject(), size, new Vector(96, 96), stride);
+            }
+            finally
+            {
+                pinned.Free();
+            }
+        }
+        catch (Exception e)      // a damaged picture must not take a page down with it
+        {
+            Trouble.Log(e, $"reading the banner from {art.From[0]}");
+        }
+        return _backdrops[art.Sha256] = made;
+    }
+
     /// <summary>A game's icon, or a square in the game's own colour.</summary>
     Border IconOf(string name, GameArt? art, double size)
     {
@@ -50,18 +92,17 @@ public partial class MainWindow
     }
 
     /// <summary>A game's banner, or its colour with its initials.</summary>
-    static Control BannerOf(string name, Bitmap? picture, CornerRadius corners, Control? onColour = null)
+    /// <param name="over">a small label over the picture's lower right corner: where the game is from</param>
+    static Control BannerOf(string name, Bitmap? picture, CornerRadius corners, Control? over = null)
     {
         var box = new Border { CornerRadius = corners, Background = picture is null ? Ui.Cover(name) : Fill(picture) };
+        box.Classes.Add("pic");
         RenderOptions.SetBitmapInterpolationMode(box, BitmapInterpolationMode.HighQuality);
-        if (picture is null)
-        {
-            var words = new Panel { Margin = new Thickness(12, 10) };
-            words.Children.Add(new TextBlock { Text = Ui.Initials(name), FontSize = 22, FontWeight = SystemText.Bold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Bottom });
-            if (onColour is not null) words.Children.Add(onColour);
-            box.Child = words;
-        }
-        return new BannerBox { Child = box };
+        var words = new Panel { Margin = new Thickness(8) };
+        if (picture is null) words.Children.Add(new TextBlock { Text = Ui.Initials(name), FontSize = 22, FontWeight = SystemText.Bold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(4, 0, 0, 2) });
+        if (over is not null) words.Children.Add(over);
+        if (words.Children.Count > 0) box.Child = words;
+        return new BannerBox { Child = box, ClipToBounds = true };
     }
 
     /// <summary>"RandomAI and 3 more"</summary>

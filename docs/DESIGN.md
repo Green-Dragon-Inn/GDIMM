@@ -296,7 +296,7 @@ What was changed to fit what the manager really does:
 | Category column | **Who needs it** (everyone, the host, just you) | a mod has no category; it does have this, and it is what the multiplayer fingerprint goes by |
 | Status: up to date / update / conflict | On, Off, **On after Apply**, Off after Apply, Settings changed, Missing requirement, Conflict, Update | what the engine knows |
 | Profile selector | gone | not built |
-| Add a game, Scan for games | **Add a mod**, Look again | a game appears with its first mod |
+| Add a game, Scan for games | **Add a mod**, Refresh games | a game appears with its first mod |
 | Last played | gone | not known |
 | Play | kept, for Steam games | asks Steam to start the game |
 | Deployment method, "Back up original files", staging folder | gone | there is one way, and originals are always kept |
@@ -305,24 +305,67 @@ What was changed to fit what the manager really does:
 | Its own title bar | the system's | it can't be drawn on Linux, and one look for both is worth more |
 | Downloads: pause and resume | cancel only | |
 
-What was added: **All off**; "What it changes" for the selected mod; the notes about what happened
+What was added: **All off** (since 0.6.0 "Switch all mods off", see below); "What it changes" for the selected mod; the notes about what happened
 behind the manager's back (Steam's Verify, a game update, a deleted file); the pasted fingerprint
 also taking a friend's whole mod list and then saying which mod differs ("Copy mod list", in the
 advanced details); plugins and their pages; the games' own icons and banners.
 
 **The window's size** (2026-12-29). The page used to stop at 1280 and stay at the left. Now the Library
-and the mod list use all the width: tiles share a row evenly, from 324 to 460 wide, all of one height,
-and the mod's details get wider with the window. Below 920 of room the details stand under the list, and
-below 1008 the list at the left folds to its icons. Pages of text and settings stop at 1200, where lines
-get too long to read, and stand in the middle.
+and the mod list use all the width: tiles share a row evenly, at least 272 wide and all of one height,
+and the mod's details get wider with the window (a third of the page, from 310 to 430). Below 812 of
+room the details stand under the list, and below 1008 the list at the left folds to its icons. Pages of
+text and settings stop at 932, where lines get too long to read.
+
+### A game's page, drawn again (0.6.0, 2026-12-29)
+
+The Mods page worked and felt clunky: a box to choose the game in, three buttons above everything
+(Add mod, All off, Apply) that belonged to nothing near them, no way to start the game, five bands of
+different boxes before the first mod, and text a size too big. It was drawn again as a web page first,
+`draft/index.html`, which can be clicked through with sample data. That drawing was agreed on and is
+what the window follows now; its sizes, spacing and colours are in `App.axaml`, and where the two
+differ the drawing is right. What changed:
+
+- **A game has a head** in place of the box that chose it: its picture, soft behind and sharp in
+  front, its name, one word about its state, **Play**, and "⋯" with everything else that can be done
+  with the game (folders, pictures, the mod list to copy, the advanced details, all mods off, revert).
+  The way to another game is the list at the left, where the game that shows is marked, or back to
+  the Library.
+- **One bar under the page speaks about the game's state**, and only when there is something to say:
+  what waits for Apply (counted, and named while it is three or fewer), what stands in its way (with
+  the button that puts it right: switch on the mod that is needed, or revert), what failed, what was
+  just done. It slides in under the page, so nothing on the page moves, which was the rule the old
+  line of fixed height was there to keep. **Cancel** in it puts switches, settings and versions back to
+  what is in the game (`Manager.BackToApplied`).
+- **"All off" no longer applies by itself.** It is "Switch all mods off" under "⋯": it flips the
+  switches, and the game follows with Apply like any other change, or not at all with Cancel. One way
+  for every change to reach the game was worth the second click.
+- **The fingerprints are a strip in the head**, with the box for a friend's code. What a pasted code
+  means lies over the page, under that box.
+- **The list** says under each name what the mod is, not who made it (that was the same name on every
+  line). Its Status column says only what the switch doesn't: waiting for Apply, a problem, an update,
+  or, quietly, that the mod really is in the game. What the list shows is chosen in a box, not with a
+  row of buttons.
+- **The selected mod has three tabs**: About, Settings, Files. Settings are changed there, beside the
+  list, and the page that held them is gone; what they write into the mod's file is under Files with
+  the technical details. The pane stays in view while a long list is scrolled.
+- **The bin always answers.** A mod that is in the game can't leave the list; the bin was grey then,
+  with the reason in a tip nobody saw. Now it opens a small window that says why, with the step that
+  is missing as a button.
+- **Text is 12, and 11 beside it**, on Linux and Windows (9 point, what Windows' own windows use);
+  controls are 30 high. 14 was the mockup's size and read as large in Noto Sans.
+- **The advanced details are one line each.** A folder never wraps: its middle gives way and the
+  game's own folder name stays whole (`PathText`); a click opens it.
+- A plugin's page has the way back to its game and no Play of the manager's: a plugin that starts the
+  game its own way brings its own button.
+
+How it was checked against the drawing is in `~/Modding/.Data/avalonia-from-an-html-drawing.md`.
 
 What came out of using it (2026-12-23, and the errors 2026-12-29):
 
 - **Nothing above the mod list changes height.** The first version showed "Changes not applied" as a
-  bar that appeared above the list, so the list jumped under the pointer at every switch. Now one
-  line is always there and always as high (applied, waiting to be applied, or can't be applied), and
-  under the list is only what a mod says after it was put in.
-- **Errors have one place.** That one line names what stands in the way; "Show details" opens a window with one plain
+  bar that appeared above the list, so the list jumped under the pointer at every switch. Then one
+  line was always there and always as high; since 0.6.0 it is the bar that slides in under the page.
+- **Errors have one place.** The bar under the page names what stands in the way; "Show details" opens a window with one plain
   text to read, select and copy. Problems are sorted by kind (unexpected files, other game version, something missing,
   conflict), and one problem names all the files it is about: five leftover files are one problem, not five boxes. The
   text starts with the manager's version, the game, its build and the mods, because it is made to be sent to someone who

@@ -471,6 +471,26 @@ public sealed class Manager
         return [.. wanted.Where(id => id != modId && !before.Contains(id))];
     }
 
+    /// <summary>
+    /// Forgets what the player changed since the last Apply: the mods that are in the game are on, in the version and
+    /// with the settings they have there, and every other mod is off. Settings of mods that aren't in the game stay.
+    /// </summary>
+    public void BackToApplied(GameInfo game)
+    {
+        if (game.Context is null) return;
+        var key = game.Game.Key;
+        var applied = Applied(game);
+        foreach (var mod in applied)
+        {
+            // the file that is in the game may have left the list since: then there is nothing to go back to
+            if (VersionsOf(key, mod.Id).FirstOrDefault(p => p.ContentId == mod.ContentId) is not { } inGame) continue;
+            if (ModsFor(key).FirstOrDefault(p => p.Manifest.Id == mod.Id)?.ContentId != inGame.ContentId) UseVersion(key, mod.Id, inGame.Manifest.Version.ToString());
+            foreach (var def in inGame.Manifest.Settings)
+                SetSetting(key, mod.Id, def.Id, mod.Settings.TryGetValue(def.Id, out var value) ? value : null);
+        }
+        SetEnabledIds(key, applied.Select(a => a.Id));
+    }
+
     public void SetEnabledIds(string gameKey, IEnumerable<string> ids)
     {
         GameConfig(gameKey)["enabled"] = new JsonArray([.. ids.Distinct().OrderBy(i => i, StringComparer.Ordinal).Select(i => (JsonNode)i)]);
