@@ -97,7 +97,7 @@ real ones. `gdimm-cli help` lists every command (the manager's own are there too
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 107 tests, about a second
+dotnet test tests/Gdimm.Tests     # 108 tests, about a second
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 examples/build.sh                 # the example mods as packages, in work/packages
 plugins/ats-convoy/build.sh       # the ATS plugin as a package (needs ../American Truck Sim)

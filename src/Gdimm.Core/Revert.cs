@@ -179,14 +179,18 @@ public static partial class Revert
         // Linux can have "Data/a" and "data/a" side by side; the one that is spelled like Steam's is Steam's, so that one comes first
         foreach (var file in found.OrderBy(f => steam.Files.TryGetValue(f.Rel, out var s) && s.Path == f.Rel ? 0 : 1))
         {
-            var known = mine.TryGetValue(file.Rel, out var entry);
+            // under a mod's file lies what the mod found there: that comes back when the mod goes, and it needn't be Steam's
+            var size = file.Size;
+            if (mine.TryGetValue(file.Rel, out var entry) && !entry.Customized)
+            {
+                if (entry.Original is null) continue;      // nothing was there: the file goes with the mod
+                size = entry.Original.Size;
+            }
             if (steam.Files.TryGetValue(file.Rel, out var original) && seen.Add(file.Rel))
             {
-                if (!known && !file.Link && !original.MayDiffer && original.Size != file.Size) scan.Changed.Add(new FoundFile(file.Rel, file.Size));
+                if (!file.Link && !original.MayDiffer && original.Size != size) scan.Changed.Add(new FoundFile(file.Rel, size));
             }
-            else if (known) continue;      // a mod's file: it goes when the mod does
-            else
-                (LooksLikeTheGamesOwn(file.Rel, steam, cloud) ? scan.Kept : scan.Extra).Add(new FoundFile(file.Rel, file.Size));
+            else (LooksLikeTheGamesOwn(file.Rel, steam, cloud) ? scan.Kept : scan.Extra).Add(new FoundFile(file.Rel, size));
         }
         scan.Missing.AddRange(steam.Files.Values.Where(f => !seen.Contains(f.Path) && !f.MayDiffer && !(mine.TryGetValue(f.Path, out var e) && e.Original is not null)).Select(f => f.Path).Order(StringComparer.OrdinalIgnoreCase));
         foreach (var list in new[] { scan.Extra, scan.Kept, scan.Changed }) list.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Rel, b.Rel));

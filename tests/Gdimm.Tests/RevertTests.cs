@@ -212,6 +212,34 @@ public class RevertTests
     }
 
     [Fact]
+    public void What_lay_under_a_mods_file_is_listed_before_and_moved_after()
+    {
+        using var box = new SteamBox(modFile: null);
+        box.Write("Data/a.pak", "changed by another manager");      // GDIMM takes these two for the game's own
+        box.Write("version.dll", "somebody's loader");
+        var dir = Path.Combine(box.Box.Root, "src-over");
+        Directory.CreateDirectory(Path.Combine(dir, "files", "Data"));
+        File.WriteAllText(Path.Combine(dir, "mod.json"), """
+            { "format": "gdimm-1", "id": "over", "name": "over", "version": "1.0.0", "game": { "steam_appid": 4242, "name": "Test Game", "probe": "game.exe" },
+              "install": [ { "op": "copy", "from": "files", "to": "{game}" } ] }
+            """);
+        foreach (var file in new[] { "Data/a.pak", "Data/b.pak", "version.dll", "new.dll" }) File.WriteAllText(Path.Combine(dir, "files", file), "over");
+        Package.Pack(dir, Path.Combine(box.Box.Root, "over.gdimod"));
+        box.Manager.Add(Path.Combine(box.Box.Root, "over.gdimod"));
+        box.Manager.SetEnabledIds("steam:4242", ["over"]);
+        box.Manager.Apply(box.Manager.Plan(box.Game));
+
+        var scan = box.Manager.LookForRevert(box.Game);
+        Assert.Equal(["Data/a.pak"], Names(scan.Changed));
+        Assert.Equal(["version.dll"], Names(scan.Extra));
+        var folder = box.Manager.Revert(box.Game).Folder!;
+        Assert.Equal("somebody's loader", File.ReadAllText(Path.Combine(folder, "files", "version.dll")));
+        Assert.Equal("changed by another manager", File.ReadAllText(Path.Combine(folder, "changed game files", "Data", "a.pak")));
+        Assert.Equal(box.Original.Keys.Order(StringComparer.Ordinal), box.Snapshot().Keys);
+        Assert.Equal("stock b", box.Read("Data/b.pak"));
+    }
+
+    [Fact]
     public void It_is_the_way_out_when_the_managers_records_are_broken()
     {
         using var box = new SteamBox();
