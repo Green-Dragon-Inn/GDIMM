@@ -4,7 +4,7 @@ One mod manager for all the games we mod, instead of a new Python window, shell 
 script per mod. A mod is one `.gdimod` file. A friend drops it on the window, ticks it and presses
 Apply. "All off" puts the game back exactly as it was.
 
-**This is a prototype** (0.2.0) to try the idea out. What works and what doesn't is listed under
+**This is a prototype** to try the idea out. What works and what doesn't is listed under
 [Status](#status). Why it is built this way, and the decisions still open: [docs/DESIGN.md](docs/DESIGN.md).
 
 ![The Mods page: one game's mods with their switches and states, the selected mod's details, the fingerprint, and changes waiting to be applied](docs/screenshot.png)
@@ -21,7 +21,12 @@ Apply. "All off" puts the game back exactly as it was.
   be switched on and off in any order.
 - **Checks before it changes anything**: two mods that want the same file, a mod that needs another,
   a patch made for another version of the game, a damaged download, the game still running. Apply
-  stays grey until it would work, and says why.
+  stays grey until it would work. One line says why; *Show details* opens everything as one plain
+  text, sorted by kind of problem, to copy and send to a friend who helps.
+- **Reverts a Steam game to the original**, whoever changed it: another mod manager, an install by
+  hand, this one ("⋯" on the game's tile in the Library). Steam keeps a list of the files it installed.
+  What isn't on it is moved into a folder next to the game's, from where it can be put back; the game's
+  own saves, settings and logs stay. Then Steam checks and repairs its files.
 - **Notices what happened behind its back**: Steam's "Verify integrity", a game update, an antivirus
   that deleted a mod's file. Apply puts things right.
 - **Mod settings** in the window (numbers, tick boxes, drop-downs, text, hotkeys), written into the
@@ -85,14 +90,14 @@ gdimm-cli try MyMod                   # installs it into a pretend game, removes
 a mod, which step is for what, naming the game, versions, and checking a package before it goes out.
 Every field of `mod.json` is in [docs/PACKAGE_FORMAT.md](docs/PACKAGE_FORMAT.md); `examples/` has eight
 real ones. `gdimm-cli help` lists every command (the manager's own are there too: `add`, `on`, `off`,
-`alloff`, `status`, `compare`, `option`, `versions`, `use`).
+`alloff`, `revert`, `status`, `compare`, `option`, `versions`, `use`).
 
 ## Building
 
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 95 tests, about a second
+dotnet test tests/Gdimm.Tests     # 107 tests, about a second
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 examples/build.sh                 # the example mods as packages, in work/packages
 plugins/ats-convoy/build.sh       # the ATS plugin as a package (needs ../American Truck Sim)

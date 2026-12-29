@@ -114,7 +114,7 @@ public partial class MainWindow
         void Pill(Border pill) => pills.Children.Add(pill.Margin(0, 0, 6, 4));
         var updates = _downloads.Count(d => d.Item is { } a && a.GameKey == key && d.State != "failed");
         if (game.Context is null) Pill(Ui.Pill("Not found on this PC", "crit", "warn"));
-        else if (plan is { CanApply: false }) Pill(Ui.Pill("Needs attention", "warn", "warn", plan.Blocking.First().Message));
+        else if (plan is not { CanApply: true }) Pill(Ui.Pill("Needs attention", "warn", "warn", plan is null ? "“Manage mods” says what is wrong" : PlanReport.Brief(plan)));
         else if (plan is { NothingToDo: false }) Pill(Ui.Pill("Changes not applied", "warn", "info"));
         if (updates > 0) Pill(Ui.Pill($"{updates} update{(updates == 1 ? "" : "s")}", icon: "down"));
         if (pills.Children.Count == 0) Pill(Ui.Pill("All good", "ok", "check"));
@@ -172,6 +172,11 @@ public partial class MainWindow
         menu.Items.Add(new Separator());
         if (game.Context is { } found) Item("Open game folder", "folder", () => OpenFolder(found.GameDir));
         foreach (var (label, icon, act) in WhereActions(game)) Item(label + (label.StartsWith("Find", StringComparison.Ordinal) ? "" : "…"), game.Context is null ? icon : null, act);
+        if (Manager.CanRevert(game))
+        {
+            menu.Items.Add(new Separator());
+            Item("Revert to the original game…", "undo", () => ShowRevert(game));
+        }
         var more = Ui.Btn(null, "more", tip: $"More for {game.Game.Name}");
         more.Flyout = menu;
         more.Margin = new Thickness(8, 4, 0, 0);

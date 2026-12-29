@@ -31,7 +31,11 @@ public sealed record EnabledMod(Package Package, IReadOnlyDictionary<string, str
 
 public enum Severity { Blocking, Warning }
 
-public sealed record Problem(Severity Severity, string Message, IReadOnlyList<string> ModIds);
+/// <summary>What sort of problem it is. Problems are shown by sort, in this order.</summary>
+public enum ProblemKind { UnexpectedFiles, GameFiles, Missing, Conflict, NotReady, Other }
+
+/// <param name="Files">The files it is about, when it is about files: one problem names all of them, instead of one problem for each.</param>
+public sealed record Problem(Severity Severity, string Message, IReadOnlyList<string> ModIds, ProblemKind Kind = ProblemKind.Other, IReadOnlyList<string>? Files = null);
 
 public enum ChangeKind { Add, Replace, Patch, Update, Restore, Delete, Keep, Setting }
 
@@ -70,7 +74,7 @@ public sealed class Plan
 
     public string Summary()
     {
-        if (!CanApply) return "Can't apply: " + Blocking.First().Message;
+        if (!CanApply) return "Can't apply: " + PlanReport.Brief(this);
         if (NothingToDo) return "The game matches your choices.";
         var parts = new List<string>();
         void Count(string word, params ChangeKind[] kinds)
@@ -148,8 +152,18 @@ public static class Planner
         var plan = new Plan { Context = ctx, NewApplied = [.. mods.Select(m => m.ToApplied())] };
         plan.AppliedChanged = !plan.NewApplied.Select(a => (a.Id, a.Version, a.ContentId, a.SettingsText))
             .SequenceEqual(state.Applied.Select(a => (a.Id, a.Version, a.ContentId, a.SettingsText)));
-        void Block(string message, params string[] modIds) => plan.Problems.Add(new Problem(Severity.Blocking, message, modIds));
-        void Warn(string message, params string[] modIds) => plan.Problems.Add(new Problem(Severity.Warning, message, modIds));
+        void Block(ProblemKind kind, string message, params string[] modIds) => plan.Problems.Add(new Problem(Severity.Blocking, message, modIds, kind));
+        // the same trouble with many files is one problem with a list of files
+        var bundles = new Dictionary<(ProblemKind, string, string), List<string>>();
+        void BlockFile(FileTrouble trouble, string file, params string[] modIds)
+        {
+            if (!bundles.TryGetValue((trouble.Kind, trouble.Message, string.Join(' ', modIds)), out var files))
+            {
+                bundles[(trouble.Kind, trouble.Message, string.Join(' ', modIds))] = files = [];
+                plan.Problems.Add(new Problem(Severity.Blocking, trouble.Message, modIds, trouble.Kind, files));
+            }
+            files.Add(file);
+        }
 
         // ---- do the mods fit this manager, this game and each other
         var byId = mods.ToDictionary(m => m.Id, StringComparer.Ordinal);
@@ -157,21 +171,21 @@ public static class Planner
         foreach (var mod in mods)
         {
             var m = mod.Manifest;
-            if ((sameGame?.Invoke(m.Game.Key) ?? m.Game.Key) != ctx.Game.Key) Block($"{m.Name} is for {m.Game.Name}, not for {ctx.Game.Name}.", m.Id);
-            if (m.MinManager is { } min && min > managerVersion) Block($"{m.Name} needs GDIMM {min} or newer; this is {ManagerInfo.Version}.", m.Id);
+            if ((sameGame?.Invoke(m.Game.Key) ?? m.Game.Key) != ctx.Game.Key) Block(ProblemKind.Other, $"{m.Name} is for {m.Game.Name}, not for {ctx.Game.Name}.", m.Id);
+            if (m.MinManager is { } min && min > managerVersion) Block(ProblemKind.Missing, $"{m.Name} needs GDIMM {min} or newer; this is {ManagerInfo.Version}.", m.Id);
             foreach (var requirement in m.Requires)
             {
                 if (!byId.TryGetValue(requirement.Id, out var needed))
-                    Block(knownNames is not null && knownNames.TryGetValue(requirement.Id, out var known)
+                    Block(ProblemKind.Missing, knownNames is not null && knownNames.TryGetValue(requirement.Id, out var known)
                         ? $"{m.Name} needs {known}, which is off."
                         : $"{m.Name} needs the mod '{requirement.Id}'{(requirement.Range is null ? "" : " " + requirement.Range)}, which is not in your list. Ask whoever gave you {m.Name} for it.", m.Id);
                 else if (requirement.Range is { } range && !range.Allows(needed.Manifest.Version))
-                    Block($"{m.Name} needs {needed.Manifest.Name} {range}; you have {needed.Manifest.Version}.", m.Id, needed.Id);
+                    Block(ProblemKind.Missing, $"{m.Name} needs {needed.Manifest.Name} {range}; you have {needed.Manifest.Version}.", m.Id, needed.Id);
             }
             foreach (var conflict in m.Conflicts)
-                if (byId.TryGetValue(conflict, out var other)) Block($"{m.Name} and {other.Manifest.Name} can't be on together.", m.Id, other.Id);
+                if (byId.TryGetValue(conflict, out var other)) Block(ProblemKind.Conflict, $"{m.Name} and {other.Manifest.Name} can't be on together.", m.Id, other.Id);
             if (m.Game.TestedBuilds.Count > 0 && !string.IsNullOrEmpty(ctx.BuildId) && !m.Game.TestedBuilds.Contains(ctx.BuildId))
-                Warn($"{m.Name} was tested with build {string.Join(", ", m.Game.TestedBuilds)} of the game; yours is {ctx.BuildId}. It may still work.", m.Id);
+                plan.Problems.Add(new Problem(Severity.Warning, $"{m.Name} was tested with build {string.Join(", ", m.Game.TestedBuilds)} of the game; yours is {ctx.BuildId}. It may still work.", [m.Id], ProblemKind.GameFiles));
         }
 
         // ---- what each mod wants, file by file
@@ -194,7 +208,7 @@ public static class Planner
                         {
                             if (relative.Length == 0 && copy.To.Rel.Length == 0)
                             {
-                                Block($"{mod.Manifest.Name}: the copy of the file '{copy.From}' needs a file name to copy to.", mod.Id);
+                                Block(ProblemKind.Other, $"{mod.Manifest.Name}: the copy of the file '{copy.From}' needs a file name to copy to.", mod.Id);
                                 continue;
                             }
                             ChainOf(relative.Length == 0 ? copy.To : copy.To.Combine(relative)).Steps.Add(new Put(mod, file, copy.Mode));
@@ -223,7 +237,7 @@ public static class Planner
                         {
                             if (!overrides.TryGetValue(dll, out var have)) overrides[dll] = (value, [mod.Id]);
                             else if (have.Value == value) have.Owners.Add(mod.Id);
-                            else Block($"{mod.Manifest.Name} and {byId[have.Owners[0]].Manifest.Name} want different Wine settings for {dll}.dll.", mod.Id, have.Owners[0]);
+                            else Block(ProblemKind.Conflict, $"{mod.Manifest.Name} and {byId[have.Owners[0]].Manifest.Name} want different Wine settings for {dll}.dll.", mod.Id, have.Owners[0]);
                         }
                         break;
                 }
@@ -253,7 +267,7 @@ public static class Planner
             }
             catch (GdimmException e)
             {
-                if (chain is not null) Block(e.Message, involved);
+                if (chain is not null && plan.Problems.All(p => p.Message != e.Message)) Block(ProblemKind.NotReady, e.Message, involved);
                 failedKeys.Add(key);
                 continue;
             }
@@ -285,7 +299,7 @@ public static class Planner
                 original = new InBackup(entry.Original.Sha256, entry.Original.Size);
                 if (!File.Exists(GameState.BackupFile(ctx, entry.Original.Sha256)))
                 {
-                    Block($"The saved original of {entry.Shown} is missing from the game's .gdimm folder. Use Steam's \"Verify integrity of game files\", then Apply again.", [.. entry.Owners]);
+                    BlockFile(new FileTrouble(ProblemKind.NotReady, "The originals that GDIMM saved of these files are gone from the game's .gdimm folder (let Steam verify the game's files, then Apply again)"), entry.Shown, [.. entry.Owners]);
                     failedKeys.Add(key);
                     continue;
                 }
@@ -335,12 +349,12 @@ public static class Planner
                                     if (!owners.Contains(mod.Id)) owners.Add(mod.Id);      // the same file from two mods: shared
                                     continue;
                                 }
-                                throw new Clash($"{mod.Manifest.Name} and {putBy.Manifest.Name} both install {target}, with different contents.", putBy);
+                                throw new Clash($"{mod.Manifest.Name} and {putBy.Manifest.Name} both install the same files, with different contents", putBy);
                             }
                             if (changedBy.FirstOrDefault(c => c.Id != mod.Id) is { } patcher)
-                                throw new Clash($"{mod.Manifest.Name} replaces {target}, which {patcher.Manifest.Name} changes.", patcher);
+                                throw new Clash($"{mod.Manifest.Name} replaces files that {patcher.Manifest.Name} changes", patcher);
                             if (put.Mode == CopyMode.New && entry is null && disk is not null)
-                                throw new GdimmException($"{mod.Manifest.Name} adds {target}, but the game already has a file there that GDIMM didn't put there. If another installer or mod manager did, take the mod out with that one first.");
+                                throw new FileTrouble(ProblemKind.UnexpectedFiles, $"{mod.Manifest.Name} wants to put its own files here");
                             config |= put.Mode == CopyMode.Config;
                             // a file the player may edit: theirs wins over the mod's, once it differs from what was installed
                             var keepTheirs = put.Mode == CopyMode.Config && disk is not null && (entry is null || entry.Customized);
@@ -350,14 +364,14 @@ public static class Planner
                             break;
                         case Rem:
                             if (changedBy.FirstOrDefault(c => c.Id != mod.Id) is { } user)
-                                throw new Clash($"{mod.Manifest.Name} removes {target}, which {user.Manifest.Name} changes.", user);
+                                throw new Clash($"{mod.Manifest.Name} removes files that {user.Manifest.Name} changes", user);
                             current = new Absent();
                             break;
                         case Xform { Op: ArchiveOp archive }:
                             if (current is Absent && !archive.Create && pending.Count == 0)
-                                throw new GdimmException($"{mod.Manifest.Name} changes {target}, but the game has no such file.");
+                                throw new FileTrouble(ProblemKind.GameFiles, $"{mod.Manifest.Name} changes files that the game doesn't have");
                             if (archive.Expect.Count > 0 && putBy is null && changedBy.Count == 0 && originalInfo is not null && !archive.Expect.Contains(originalInfo.Sha256))
-                                throw new GdimmException(WrongVersion(mod, target));
+                                throw WrongVersion(mod);
                             pending.Add((mod, archive));
                             break;
                         case Derived derived:
@@ -366,11 +380,11 @@ public static class Planner
                             if (!finals.TryGetValue(derived.Op.From.Key, out var from) || ShaOf(from.Content) == from.OriginalSha) break;      // that one is the game's own: so is this
                             if (from.Content is Absent) throw new GdimmException($"{mod.Manifest.Name}: {derived.Op.From} is taken away, so {target} can't be made from it.");
                             if (derivedWith == derived.Op.With) break;      // the same from another mod: once is enough
-                            if (derivedWith is not null) throw new Clash($"{mod.Manifest.Name} and {changedBy[^1].Manifest.Name} make {target} in different ways.", changedBy[^1]);
+                            if (derivedWith is not null) throw new Clash($"{mod.Manifest.Name} and {changedBy[^1].Manifest.Name} make the same files in different ways", changedBy[^1]);
                             if (changedBy.FirstOrDefault(c => c.Id != mod.Id) is { } before)
-                                throw new Clash($"{mod.Manifest.Name} makes {target} anew, which {before.Manifest.Name} changes.", before);
+                                throw new Clash($"{mod.Manifest.Name} makes files anew that {before.Manifest.Name} changes", before);
                             var maker = makers?.Invoke(derived.Op.PluginId, derived.Op.MakerName)
-                                ?? throw new GdimmException($"{mod.Manifest.Name} needs the plugin '{derived.Op.PluginId}', which is not added (or is too old to make '{derived.Op.MakerName}'). Ask whoever gave you {mod.Manifest.Name} for it.");
+                                ?? throw new FileTrouble(ProblemKind.Missing, $"{mod.Manifest.Name} needs the plugin '{derived.Op.PluginId}', which is not added (or is too old to make '{derived.Op.MakerName}'), to make files");
                             byte[] made;
                             try
                             {
@@ -389,10 +403,10 @@ public static class Planner
                         case Xform transform:
                             if (current is Absent && transform.Op is IniOp) current = new InMemory([], Hashing.Sha256([]));      // settings for a file that isn't there yet: it is made
                             if (current is Absent)
-                                throw new GdimmException($"{mod.Manifest.Name} changes {target}, but the game has no such file.");
+                                throw new FileTrouble(ProblemKind.GameFiles, $"{mod.Manifest.Name} changes files that the game doesn't have");
                             if (transform.Op is PatchOp { Expect.Count: > 0 } expecting && putBy is null && changedBy.Count == 0 && originalInfo is not null &&
                                 !expecting.Expect.Contains(originalInfo.Sha256))
-                                throw new GdimmException(WrongVersion(mod, target));
+                                throw WrongVersion(mod);
                             var input = Materialize(current, ctx);
                             byte[] output;
                             try
@@ -401,7 +415,7 @@ public static class Planner
                             }
                             catch (GdimmException e) when (changedBy.FirstOrDefault(c => c.Id != mod.Id) is { } earlier)
                             {
-                                throw new Clash($"{mod.Manifest.Name} and {earlier.Manifest.Name} can't both change {target}: {e.Message}", earlier);
+                                throw new Clash($"{mod.Manifest.Name} and {earlier.Manifest.Name} can't both change the same files", earlier, at: e is FileTrouble ? null : e.Message);
                             }
                             current = new InMemory(output, Hashing.Sha256(output));
                             patched = true;
@@ -412,13 +426,19 @@ public static class Planner
                 }
                 catch (Clash clash)
                 {
-                    Block(clash.Message, (clash.Mod ?? mod).Id, clash.Other.Id);
+                    BlockFile(clash, clash.At ?? target.ToString(), (clash.Mod ?? mod).Id, clash.Other.Id);
+                    failed = true;
+                    break;
+                }
+                catch (FileTrouble trouble)
+                {
+                    BlockFile(trouble, target.ToString(), mod.Id);
                     failed = true;
                     break;
                 }
                 catch (GdimmException e)
                 {
-                    Block(e.Message.StartsWith(mod.Manifest.Name, StringComparison.Ordinal) ? e.Message : $"{mod.Manifest.Name}: {e.Message}", mod.Id);
+                    Block(ProblemKind.GameFiles, e.Message.StartsWith(mod.Manifest.Name, StringComparison.Ordinal) ? e.Message : $"{mod.Manifest.Name}: {e.Message}", mod.Id);
                     failed = true;
                     break;
                 }
@@ -477,14 +497,20 @@ public static class Planner
         return plan;
     }
 
-    sealed class Clash(string message, EnabledMod other, EnabledMod? mod = null) : Exception(message)
+    /// <summary>Something is wrong with one file. The message says it without the file's name, so that all files with the same trouble become one problem.</summary>
+    class FileTrouble(ProblemKind kind, string message) : GdimmException(message)
+    {
+        public ProblemKind Kind { get; } = kind;
+    }
+
+    sealed class Clash(string message, EnabledMod other, EnabledMod? mod = null, string? at = null) : FileTrouble(ProblemKind.Conflict, message)
     {
         public EnabledMod Other { get; } = other;
         public EnabledMod? Mod { get; } = mod;
+        public string? At { get; } = at;
     }
 
-    static string WrongVersion(EnabledMod mod, TargetPath target) =>
-        $"{mod.Manifest.Name} was made for a different version of {target.Rel.Split('/')[^1]}. If another installer or mod manager changed the game, undo that with it first. Otherwise use Steam's \"Verify integrity of game files\"; if this message stays, the mod doesn't support your version of the game.";
+    static FileTrouble WrongVersion(EnabledMod mod) => new(ProblemKind.GameFiles, $"{mod.Manifest.Name} was made for a different version of these files");
 
     /// <summary>
     /// One archive with every enabled mod's entries in it. The same entry from two mods is fine when it is the same
@@ -526,7 +552,7 @@ public static class Planner
                 {
                     if (have.Entry.SameAs(entry) || have.Spec.Overrides.Contains(mod.Id)) continue;
                     if (!spec.Overrides.Contains(have.Mod.Id))
-                        throw new Clash($"{mod.Manifest.Name} and {have.Mod.Manifest.Name} both replace '{spec.Entry}' in {target}, with different contents.", have.Mod, mod);
+                        throw new Clash($"{mod.Manifest.Name} and {have.Mod.Manifest.Name} both replace the same files in an archive, with different contents", have.Mod, mod, $"{target}: {spec.Entry}");
                 }
                 replace[key] = (entry, mod, spec);
             }
@@ -540,7 +566,7 @@ public static class Planner
                 if (same >= 0)
                 {
                     if (add[same].Entry.SameAs(entry)) continue;
-                    throw new Clash($"{mod.Manifest.Name} and {add[same].Mod.Manifest.Name} both add '{spec.Entry}' to {target}, with different contents.", add[same].Mod, mod);
+                    throw new Clash($"{mod.Manifest.Name} and {add[same].Mod.Manifest.Name} both add the same files to an archive, with different contents", add[same].Mod, mod, $"{target}: {spec.Entry}");
                 }
                 add.Add((entry, mod));
             }
@@ -567,7 +593,7 @@ public static class Planner
                     ctx.Game.SteamAppId is null || ctx.BuildId is null
                         ? $"{byId[wanted.First().Value.Owners[0]].Manifest.Name} needs a Wine setting, and GDIMM doesn't know which Wine or Proton prefix {ctx.Game.Name} runs in. Choose it (the folder with drive_c and user.reg)."
                         : $"{byId[wanted.First().Value.Owners[0]].Manifest.Name} needs a Proton setting, and {ctx.Game.Name} has no Proton folder yet. Start the game once from Steam, close it, then Apply.",
-                    [.. wanted.SelectMany(w => w.Value.Owners).Distinct()]));
+                    [.. wanted.SelectMany(w => w.Value.Owners).Distinct()], ProblemKind.NotReady));
             return;
         }
         var now = WineReg.Read(userReg);
@@ -603,7 +629,7 @@ public static class Planner
                 var header = Delta.ReadHeader(data);
                 if (Hashing.Sha256(input) == header.TargetSha256) return input;       // already the result
                 if (input.Length != header.SourceSize || Hashing.Sha256(input) != header.SourceSha256)
-                    throw new GdimmException($"{shown} is not the version this mod was made for. Use Steam's \"Verify integrity of game files\"; if this message stays, the mod doesn't support your version of the game.");
+                    throw WrongVersion(step.Mod);
                 return Delta.Apply(input, data);
             case IniOp ini:
                 return IniEditor.Apply(input, ini.Set.Select(s => (s.Section, s.Key, Render(s.Value, step.Mod))));

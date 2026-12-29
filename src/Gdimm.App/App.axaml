@@ -411,6 +411,14 @@
       <Setter Property="MinHeight" Value="32" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
+    <!-- a long plain text to read, select and copy -->
+    <Style Selector="TextBox.raw">
+      <Setter Property="FontFamily" Value="{DynamicResource Mono}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="Padding" Value="12,10" />
+      <Setter Property="VerticalContentAlignment" Value="Top" />
+      <Setter Property="CaretBrush" Value="Transparent" />
+    </Style>
     <Style Selector="ComboBox">
       <Setter Property="MinHeight" Value="32" />
     </Style>

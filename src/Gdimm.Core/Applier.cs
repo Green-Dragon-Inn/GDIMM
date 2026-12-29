@@ -12,7 +12,7 @@ public static class Applier
     public static void Execute(Plan plan, GameState state, HashCache hashes, Action<string>? progress = null)
     {
         var ctx = plan.Context;
-        if (!plan.CanApply) throw new GdimmException(plan.Blocking.First().Message);
+        if (!plan.CanApply) throw new GdimmException(PlanReport.Brief(plan));
         if (plan.NothingToDo) return;
         var running = ctx.RunningProcesses();
         if (running.Count > 0) throw new GdimmException($"Close {ctx.Game.Name} first ({string.Join(", ", running)} is running). Its files can't be changed while it runs.");

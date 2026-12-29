@@ -336,7 +336,7 @@ project tests its mod.
 
 ```bash
 # at the end of scripts/build.sh: stage the mod's files next to its mod.json, then pack
-GDIMM=~/Modding/GDIMM/dist/GDIMM-0.4.0-linux/gdimm-cli
+GDIMM=~/Modding/GDIMM/dist/GDIMM-0.5.0-linux/gdimm-cli
 rm -rf package/files package/docs && mkdir -p package/files/BepInEx/plugins package/docs package/art
 cp ~/Modding/GDIMM/art/crime-scene-cleaner/{icon.png,banner.jpg} package/art/
 cp build/CSCoop.dll package/files/BepInEx/plugins/

@@ -709,6 +709,79 @@ public sealed class Manager
     /// <summary>What starts the game, for the system to open: Steam's own address for it. null for a game Steam doesn't run.</summary>
     public static string? PlayAddress(GameInfo game) => game.Game.SteamAppId is { } id && game.Context is { BuildId: not null } ? "steam://rungameid/" + id : null;
 
+    /// <summary>
+    /// What lets Steam check a game's files and repair them ("Verify integrity of game files"), for the system to open.
+    /// null for a game Steam doesn't run, and with a pretend Steam library: the real Steam would take it for the real game.
+    /// </summary>
+    public static string? VerifyAddress(GameInfo game) =>
+        string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GDIMM_STEAM_ROOTS")) && PlayAddress(game) is not null ? "steam://validate/" + game.Game.SteamAppId : null;
+
+    // ---- back to the game as Steam installed it
+
+    /// <summary>Whether there is a list of the game's original files to go back to: only Steam has one.</summary>
+    public static bool CanRevert(GameInfo game) => PlayAddress(game) is not null;
+
+    /// <summary>What reverting would do. Changes nothing. It also works when GDIMM's own records of the game can't be used any more.</summary>
+    public RevertScan LookForRevert(GameInfo game) => LookForRevert(game, out _);
+
+    RevertScan LookForRevert(GameInfo game, out Plan? allOff)
+    {
+        var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
+        GameState? state = null;
+        allOff = null;
+        try
+        {
+            state = State(ctx);
+            allOff = Plan(game, allOff: true);
+        }
+        catch (GdimmException) { }
+        var usable = allOff is { CanApply: true };
+        if (!usable) allOff = null;
+        return Core.Revert.Look(ctx, usable ? state : null);
+    }
+
+    /// <summary>
+    /// Takes this manager's mods out, then moves out whatever Steam didn't install. The switches stay as they are, so the mods
+    /// can be applied right after Steam has checked the game (VerifyAddress), which is the caller's to start.
+    /// </summary>
+    public RevertResult Revert(GameInfo game, Action<string>? progress = null)
+    {
+        LookForRevert(game, out var allOff);      // a missing list from Steam stops it here, before anything is changed
+        var ctx = game.Context!;
+        CheckNotRunning(ctx);
+        if (allOff is not null) Apply(allOff, progress);
+        return Core.Revert.MoveOut(LookForRevert(game), progress);
+    }
+
+    /// <summary>Puts back what an earlier Revert moved out (one of Revert.Earlier's folders).</summary>
+    public (int Back, int Stayed) PutBack(GameInfo game, string folder)
+    {
+        var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
+        CheckNotRunning(ctx);
+        if (State(ctx).Applied.Count > 0) throw new GdimmException("Mods are in the game. Take them out with \"All off\" first, then put the old files back.");
+        return Core.Revert.PutBack(ctx, folder);
+    }
+
+    static void CheckNotRunning(GameContext ctx)
+    {
+        var running = ctx.RunningProcesses();
+        if (running.Count > 0) throw new GdimmException($"Close {ctx.Game.Name} first ({string.Join(", ", running)} is running). Its files can't be changed while it runs.");
+    }
+
+    /// <summary>Everything about the game and what stands in the way, as a text to send to someone who helps.</summary>
+    public string Describe(GameInfo game, Plan? plan, string? failure = null)
+    {
+        try
+        {
+            if (game.Context is not null) State(game.Context);
+        }
+        catch (GdimmException e)
+        {
+            failure ??= e.Message;
+        }
+        return PlanReport.Full(game, Mods(game), Applied(game), plan, failure);
+    }
+
     /// <summary>A game by its key, its Steam number, or a part of its name.</summary>
     public GameInfo FindGame(string text)
     {
@@ -730,9 +803,17 @@ public sealed class Manager
 
     public GameState State(GameContext ctx) => GameState.Load(ctx, Hashes);
 
+    /// <summary>The mods in the game, to show. None when the game's records can't be read; Plan says so then.</summary>
+    public IReadOnlyList<AppliedMod> Applied(GameInfo game)
+    {
+        if (game.Context is null) return [];
+        try { return State(game.Context).Applied; }
+        catch (GdimmException) { return []; }
+    }
+
     public IReadOnlyList<ModInfo> Mods(GameInfo game)
     {
-        var applied = game.Context is null ? [] : State(game.Context).Applied;
+        var applied = Applied(game);
         var enabled = EnabledIds(game.Game.Key);
         return [.. ModsFor(game.Game.Key).Select(p => new ModInfo(p, enabled.Contains(p.Manifest.Id), applied.FirstOrDefault(a => a.Id == p.Manifest.Id), SettingsOf(game.Game.Key, p.Manifest.Id)))];
     }

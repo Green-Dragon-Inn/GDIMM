@@ -431,7 +431,7 @@ public class EngineTests
 
         original[0] ^= 1;                                                  // another version of the game
         sb.WriteBytes("game.exe", original);
-        Assert.Contains("not the version", Assert.Single(sb.PlanFor("a.mod").Blocking).Message);
+        Assert.Contains("different version", Assert.Single(sb.PlanFor("a.mod").Blocking).Message);
     }
 
     [Fact]

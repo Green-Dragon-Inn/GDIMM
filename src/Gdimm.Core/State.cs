@@ -111,7 +111,7 @@ public sealed class GameState
             }
             catch (Exception e) when (e is JsonException or NullReferenceException or InvalidOperationException or InvalidCastException or ArgumentException)
             {
-                throw new GdimmException($"{file} can't be read. It records what GDIMM changed in the game; without it, use Steam's \"Verify integrity of game files\" and delete the .gdimm folder.");
+                throw new GdimmException($"GDIMM's record of what it changed in this game can't be read ({file}). \"Revert to the original game\" puts this right. For a game that isn't from Steam: repair or reinstall it, and delete its .gdimm folder.");
             }
         }
         state.Recover(ctx, hashes);

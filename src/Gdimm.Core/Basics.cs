@@ -7,7 +7,7 @@ using System.Text.Json.Nodes;
 namespace Gdimm.Core;
 
 /// <summary>An error whose message is meant to be read by the player or the mod author as it is.</summary>
-public sealed class GdimmException(string message) : Exception(message);
+public class GdimmException(string message) : Exception(message);
 
 public static class ManagerInfo
 {
@@ -247,4 +247,11 @@ public static class AtomicFile
         var attributes = File.GetAttributes(path);
         if ((attributes & FileAttributes.ReadOnly) != 0) File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
     }
+}
+
+/// <summary>A number of bytes for people: 1.2 MB.</summary>
+public static class ByteSize
+{
+    public static string Of(long bytes) =>
+        bytes >= 1L << 30 ? $"{bytes / (double)(1L << 30):0.00} GB" : bytes >= 1 << 20 ? $"{bytes / (double)(1 << 20):0.#} MB" : $"{Math.Max(1, bytes / 1024)} KB";
 }

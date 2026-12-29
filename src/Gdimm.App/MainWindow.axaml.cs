@@ -167,8 +167,8 @@ public partial class MainWindow : Window
     }
 
     bool Pending => _plan is { CanApply: true, NothingToDo: false };
-    string? ProblemOf(string modId) => _plan?.Blocking.FirstOrDefault(p => p.ModIds.Contains(modId))?.Message;
-    IReadOnlyList<AppliedMod> AppliedNow => _game?.Context is { } ctx ? _manager.State(ctx).Applied : [];
+    Problem? ProblemOf(string modId) => _plan?.Blocking.Where(p => p.ModIds.Contains(modId)).MinBy(p => p.Kind);
+    IReadOnlyList<AppliedMod> AppliedNow => _game is null ? [] : _manager.Applied(_game);
     Available? UpdateFor(string modId) => _downloads.FirstOrDefault(d => d.Item is { Kind: "mod" } a && a.Id == modId && a.GameKey == _gameKey && d.State != "failed")?.Item;
 
     void PickGame(string key, string page = "mods")
@@ -323,7 +323,7 @@ public partial class MainWindow : Window
         else
         {
             var on = _mods.Count(m => m.Enabled);
-            var state = _game.Context is null ? "Game not found" : _applying ? "Applying…" : _plan is { CanApply: false } ? "Can't apply as it is" : Pending ? "Changes not applied" : "Applied";
+            var state = _game.Context is null ? "Game not found" : _applying ? "Applying…" : _plan is not { CanApply: true } ? "Can't be applied yet" : Pending ? "Changes not applied" : "Applied";
             StatusLeft.Text = $"{_game.Game.Name}: {on} of {_mods.Count} mods on · {state} · {Fingerprint.MultiplayerLabel} {Fingerprint.Of(AppliedNow)}";
         }
     }
@@ -536,15 +536,7 @@ public partial class MainWindow : Window
     void Play(GameInfo game)
     {
         if (Manager.PlayAddress(game) is not { } address) return;
-        try
-        {
-            Process.Start(new ProcessStartInfo(address) { UseShellExecute = true });
-            Say($"Asked Steam to start {game.Game.Name}.");
-        }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            Say("Couldn't reach Steam: " + e.Message);
-        }
+        if (OpenAddress(address)) Say($"Asked Steam to start {game.Game.Name}.");
     }
 
     void OpenFolder(string path)

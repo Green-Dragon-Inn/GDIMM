@@ -40,6 +40,7 @@ public static class Ui
         ["trash"] = "M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5",
         ["plug"] = "M6 2v3.5M10 2v3.5M4 5.5h8v2.5a4 4 0 0 1-8 0zM8 12v2.5",
         ["copy"] = "M5.8 5.8h7.7v7.7H5.8zM10.2 5.8V2.5H2.5v7.7h3.3",
+        ["undo"] = "M5.5 3L2.5 6l3 3M2.5 6h7.2a3.5 3.5 0 0 1 0 7H6",
         ["image"] = "M2 3h12v10H2zM2 11.2l3.4-3.4 2.8 2.8L10.8 8l3.2 3.2" + Circle(5.4, 5.8, 0.8),
         ["more"] = Circle(3.4, 8, 0.6) + Circle(8, 8, 0.6) + Circle(12.6, 8, 0.6),
         ["off"] = "M8 2v5.5M4.6 4.4a5 5 0 1 0 6.8 0",
@@ -286,8 +287,7 @@ public static class Ui
         return Column(0, head, content);
     }
 
-    public static string Size(long bytes) =>
-        bytes >= 1L << 30 ? $"{bytes / (double)(1L << 30):0.00} GB" : bytes >= 1 << 20 ? $"{bytes / (double)(1 << 20):0.#} MB" : $"{Math.Max(1, bytes / 1024)} KB";
+    public static string Size(long bytes) => ByteSize.Of(bytes);
 
     /// <summary>"Overlord II" → OII, "The Battle for Middle-earth II" → BME: the letters on a game's tile.</summary>
     public static string Initials(string name)

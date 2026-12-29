@@ -316,12 +316,18 @@ and the mod's details get wider with the window. Below 920 of room the details s
 below 1008 the list at the left folds to its icons. Pages of text and settings stop at 1200, where lines
 get too long to read, and stand in the middle.
 
-Three things that came out of using it (2026-12-23):
+What came out of using it (2026-12-23, and the errors 2026-12-29):
 
 - **Nothing above the mod list changes height.** The first version showed "Changes not applied" as a
   bar that appeared above the list, so the list jumped under the pointer at every switch. Now one
   line is always there and always as high (applied, waiting to be applied, or can't be applied), and
-  whatever else there is to say stands under the list.
+  under the list is only what a mod says after it was put in.
+- **Errors have one place.** That one line names what stands in the way; "Show details" opens a window with one plain
+  text to read, select and copy. Problems are sorted by kind (unexpected files, other game version, something missing,
+  conflict), and one problem names all the files it is about: five leftover files are one problem, not five boxes. The
+  text starts with the manager's version, the game, its build and the mods, because it is made to be sent to someone who
+  helps; the player's home folder is written as `~` in it. A state in which nothing was changed is amber. Red is for
+  something that was tried and failed.
 - **Text is drawn the way the desktop draws it.** The toolkit draws its own text, and left alone it
   was soft grey smoothing in a font of its own choosing, like no other program on the PC. On Linux the
   manager now reads what the desktop is set to (the `Xft` settings, else fontconfig: how strongly
@@ -478,6 +484,35 @@ a chain, in a fixed order (what a mod needs comes first, then by id); a player-s
 fixed order, and "different contents is a conflict" becomes "the later one wins, and the manager
 says which files it won". The fingerprint would then have to include the order.
 
+## Back to the original game
+
+Friends come from other mod managers and from installs by hand. "All off" can't undo those: it only knows what GDIMM did.
+
+**What is original is Steam's to say.** `depotcache/<depot>_<manifest>.manifest` in Steam's folder is the list of every file
+of a depot with its size; the game's `appmanifest` names the ones that are installed. `Depots.cs` reads them. On the PC this
+was written on, all 243 installed depots had their list. When one is missing, cut short or encrypted, or Steam is in the
+middle of an update, the revert refuses: half a list would call the game's own files foreign.
+
+What it does, in this order:
+
+1. GDIMM's own mods go out the ordinary way. The switches stay, so Apply puts them back afterwards.
+2. Everything that isn't on Steam's list is **moved, not deleted**, into `<game> (removed by GDIMM <date>)` next to the game's
+   folder: the same drive, so it takes no time and no space. "Put back" returns it, without writing over anything.
+3. Changed game files (another size than Steam's) are copied there too. They stay in the game until Steam replaces them.
+4. `steam://validate/<appid>` has Steam compare every file's contents and download what is wrong. That also finds a changed
+   file that kept its size, which GDIMM doesn't look for: reading 56 GB to find it would do Steam's work twice.
+
+**Saves stay.** Some games keep saves, settings, logs and caches in their own folder, and none of those are on Steam's list.
+They are recognized by name (`Revert.cs`: folders like `Saves`, `SavedGames`, `steam_cloud`; files like `*.sav`, `*.es3`) and
+by `steam_autocloud.vdf`, which Steam Cloud puts into the folders it keeps in step. Moving a save would be worse than leaving
+a leftover, because the cloud could take it for a deletion. In a mod loader's folder (`BepInEx`, `MelonLoader`, `Mods`)
+nothing counts as the game's own. The window lists both, what goes and what stays, before anything is done.
+
+It is also the way out when GDIMM's own records of a game are damaged: then `.gdimm` goes out with the rest.
+
+Not covered: what other mods put outside the game's folder (Documents, AppData, launch options, Wine settings), and games
+that aren't from Steam.
+
 ## Not built, with what I'd do
 
 | | |
@@ -504,8 +539,9 @@ says which files it won". The fingerprint would then have to include the order.
    so agree on the scheme early.
 5. **Mods already installed by hand.** The manager treats what it finds as the game's own. A
    hand-installed mod that is identical to the package is left alone and not tracked; one that
-   differs becomes "the original" and is restored on All off. Putting the game back to stock first
-   (Steam's Verify) is the clean start. Should the manager offer that check?
+   differs becomes "the original" and is restored on All off. *(Answered: "Revert to the original
+   game" is the clean start. See Back to the original game.)* Still open: should the manager notice
+   by itself that a game has foreign files, before the first Apply?
 6. **Is `.gdimod` the name?**
 7. *(Answered: there are two fingerprints, one for each. See Decisions.)*
 8. **Should the ATS plugin's source move to the launcher's project?** See Plugins.

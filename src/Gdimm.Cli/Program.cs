@@ -20,6 +20,10 @@ static class Program
           gdimm-cli off GAME ID...             switch mods off and apply
           gdimm-cli set GAME ID...             exactly these on, all others off
           gdimm-cli alloff GAME                back to the normal game
+          gdimm-cli revert GAME                back to the game as Steam installed it, whoever changed it: other mod managers,
+                                               installs by hand, GDIMM. Shows what it finds and asks first. Files that aren't
+                                               Steam's are moved out, not deleted; then Steam checks the game's own files
+          gdimm-cli revert GAME --put-back     put back what the last revert moved out
           gdimm-cli apply GAME                 make the game match the list again (after a game update, or Steam's Verify)
           gdimm-cli status GAME                what is in the game now, and its fingerprint
           gdimm-cli compare GAME [FILE]        compare with a friend's status (pasted, or from a file)
@@ -116,6 +120,7 @@ static class Program
                     return 0;
                 case "updates": return CheckUpdates(manager, Flag(args, "--install"));
                 case "on" or "off" or "set" or "alloff" or "apply": return Switch(manager, command, args);
+                case "revert": return RevertGame(manager, args, Flag(args, "--put-back"));
                 case "status": return Status(manager, args);
                 case "compare": return Compare(manager, args);
                 case "option": return Option(manager, args);
@@ -268,13 +273,14 @@ static class Program
     static int ApplyNow(Manager manager, GameInfo game)
     {
         var plan = manager.Plan(game);
-        foreach (var note in plan.Notes) Console.WriteLine("note: " + note);
-        foreach (var warning in plan.Warnings) Console.WriteLine("warning: " + warning.Message);
         if (!plan.CanApply)
         {
-            foreach (var problem in plan.Blocking) Console.Error.WriteLine("can't apply: " + problem.Message);
+            Console.Error.WriteLine("Can't apply. Nothing was changed.\n");
+            Console.Error.Write(PlanReport.Problems(plan));
             return 2;
         }
+        foreach (var note in plan.Notes) Console.WriteLine("note: " + note);
+        foreach (var warning in plan.Warnings) Console.WriteLine("warning: " + warning.Message);
         foreach (var change in plan.Changes) Console.WriteLine("  " + change);
         if (_dryRun)
         {
@@ -317,6 +323,53 @@ static class Program
         return 0;
     }
 
+    static int RevertGame(Manager manager, List<string> args, bool putBack)
+    {
+        Need(args, 1, "revert GAME [--put-back]");
+        var game = manager.FindGame(args[0]);
+        var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
+        bool Agreed(string question)
+        {
+            if (_yes) return true;
+            Console.Write(question + " [y/N] ");
+            return Console.ReadLine()?.Trim().ToLowerInvariant() is "y" or "yes";
+        }
+        if (putBack)
+        {
+            var folder = Revert.Earlier(ctx).FirstOrDefault() ?? throw new GdimmException($"Nothing was moved out of {game.Game.Name}.");
+            Console.WriteLine(folder);
+            if (_dryRun || !Agreed("Put these files back into the game?")) return 0;
+            var (back, stayed) = manager.PutBack(game, folder);
+            Console.WriteLine($"Put back {back} file{(back == 1 ? "" : "s")}." + (stayed > 0 ? $" {stayed} stayed in the folder: the game has files in those places again, or is another version now." : ""));
+            return 0;
+        }
+        var scan = manager.LookForRevert(game);
+        Console.Write(scan.Text());
+        Console.WriteLine();
+        if (_dryRun)
+        {
+            Console.WriteLine("Dry run: nothing was changed.");
+            return 0;
+        }
+        if (!Agreed(scan.IsClean ? "Let Steam check the game's files?" : "Go back to the original game?")) return 0;
+        var result = manager.Revert(game, step => { });
+        if (result.Folder is not null) Console.WriteLine($"Moved {result.Moved} file{(result.Moved == 1 ? "" : "s")} to {result.Folder}");
+        if (Manager.VerifyAddress(game) is { } address)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(address) { UseShellExecute = true });
+                Console.WriteLine("Asked Steam to check the game's own files. Wait until it has finished, then apply your mods.");
+            }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                Console.WriteLine($"Couldn't reach Steam ({e.Message}). In Steam: the game's Properties, Installed Files, \"Verify integrity of game files\".");
+            }
+        }
+        else Console.WriteLine("A pretend Steam library: the real Steam isn't asked to check anything.");
+        return 0;
+    }
+
     static int Status(Manager manager, List<string> args)
     {
         Need(args, 1, "status GAME");
@@ -326,8 +379,7 @@ static class Program
         if (ctx.Platform == "proton") Console.WriteLine("prefix: " + (ctx.PrefixDir ?? "not known (gdimm-cli prefix GAME DIR)"));
         Console.Write(manager.Report(game));
         var plan = manager.Plan(game);
-        foreach (var note in plan.Notes) Console.WriteLine("note: " + note);
-        foreach (var problem in plan.Problems) Console.WriteLine((problem.Severity == Severity.Blocking ? "problem: " : "warning: ") + problem.Message);
+        if (PlanReport.Problems(plan) is { Length: > 0 } problems) Console.Write((plan.CanApply ? "" : "\nCan't be applied as it is.\n") + "\n" + problems + "\n");
         if (!plan.NothingToDo && plan.CanApply) Console.WriteLine("Not applied yet: " + plan.Summary());
         var state = manager.State(ctx);
         if (state.Files.Count > 0) Console.WriteLine($"{state.Files.Count} file{(state.Files.Count == 1 ? "" : "s")} changed in the game; {state.Files.Values.Count(f => f.Original is not null)} original{(state.Files.Values.Count(f => f.Original is not null) == 1 ? "" : "s")} saved in .gdimm");
@@ -743,7 +795,7 @@ static class Program
             foreach (var warning in plan.Warnings) Console.WriteLine("warning: " + warning.Message);
             if (!plan.CanApply)
             {
-                foreach (var problem in plan.Blocking) Console.Error.WriteLine("can't apply: " + problem.Message);
+                Console.Error.Write(PlanReport.Problems(plan));
                 return 2;
             }
             Console.WriteLine("\nApply:");

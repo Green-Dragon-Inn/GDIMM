@@ -96,8 +96,8 @@ public partial class MainWindow
                 facts.Add("Game: " + ctx.GameDir + (ctx.BuildId is { Length: > 0 } b ? " · build " + b : "") +
                           (ctx.Platform == "proton" ? " · Windows game on Linux" : ctx.Platform == "linux" ? " · Linux version" : ""));
                 if (ctx.Platform == "proton") facts.Add("Wine prefix: " + (ctx.PrefixDir ?? "not known"));
-                var state = _manager.State(ctx);
-                facts.Add($"In the game: {state.Files.Count} file{(state.Files.Count == 1 ? "" : "s")} changed, {state.Files.Values.Count(f => f.Original is not null)} original{(state.Files.Values.Count(f => f.Original is not null) == 1 ? "" : "s")} kept in .gdimm");
+                if (_plan is not null && _manager.State(ctx) is var state)
+                    facts.Add($"In the game: {state.Files.Count} file{(state.Files.Count == 1 ? "" : "s")} changed, {state.Files.Values.Count(f => f.Original is not null)} original{(state.Files.Values.Count(f => f.Original is not null) == 1 ? "" : "s")} kept in .gdimm");
             }
             facts.Add("Mod files: " + _manager.ModsDir);
             left.Children.Add(new SelectableTextBlock { Text = string.Join("\n", facts), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 8, 0, 0), Opacity = 0.75 }.With(t => t.Classes.Add("mono")));
@@ -106,6 +106,7 @@ public partial class MainWindow
             if (game.Context is { } found)
             {
                 where.Children.Add(Ui.Btn("Open game folder", "folder", click: () => OpenFolder(found.GameDir)).Margin(0, 0, 8, 4));
+                if (Manager.CanRevert(game)) where.Children.Add(Ui.Btn("Revert to the original game", "undo", click: () => ShowRevert(game)).Margin(0, 0, 8, 4));
                 where.Children.Add(Ui.Btn("Copy mod list", "copy", click: async () =>
                 {
                     if (Clipboard is null) return;
@@ -259,31 +260,33 @@ public partial class MainWindow
     // ---- what the page says about the game as a whole
 
     /// <summary>
-    /// One line that is always there and always as high: applied, waiting to be applied, or can't be applied.
-    /// It changes with every switch, so it must not push the list around.
+    /// One line that is always there and always as high: applied, waiting to be applied, can't be applied, or something failed.
+    /// It changes with every switch, so it must not push the list around. This is the only place that speaks of errors;
+    /// everything about them is one click away, in a text of its own.
     /// </summary>
     Control StateRow()
     {
         (string? Tone, string Icon, string Title, string Text, Control[] Actions) state;
         if (_game is null) return new Border();
-        if (_game.Context is null)
+        Button Details() => Ui.Btn("Show details", click: ShowDetails);
+        var remarks = _plan is null ? 0 : _plan.Warnings.Count() + _plan.Notes.Count;
+        var noted = remarks == 0 ? "" : $" ({remarks} note{(remarks == 1 ? "" : "s")})";
+        if (_notice is { Bad: true } failed)
+            state = ("crit", "warn", "That didn't work", failed.Text.ReplaceLineEndings(" "), _plan is null ? [Details()] : [Details(), Ui.Btn(null, "x", "ghost", () =>
+            {
+                _notice = null;
+                _stateHost.Content = StateRow();
+            }, "Close")]);
+        else if (_game.Context is null)
             state = ("crit", "warn", $"{_game.Game.Name} was not found on this PC", _game.WhyNot, [.. WhereButtons(_game).Take(1)]);
         else if (_applying)
             state = (null, "refresh", "Applying…", "Putting your choices into the game folder.", []);
         else if (_plan is { CanApply: false })
-        {
-            var problems = _plan.Blocking.Select(p => p.Message).Distinct().ToList();
-            state = ("crit", "warn", "Can't be applied as it is", problems[0] + (problems.Count > 1 ? $"  (and {problems.Count - 1} more, under the list)" : ""),
-                _filter == "prob" ? [] : [Ui.Btn("Show them", click: () =>
-                {
-                    _filter = "prob";
-                    Render();
-                })]);
-        }
+            state = ("warn", "warn", "Can't be applied yet", PlanReport.Brief(_plan), [Details()]);
         else if (Pending)
-            state = ("warn", "info", "Changes not applied yet", "The game still has your previous setup. " + _plan!.Summary(), [Ui.Btn("Apply now", classes: "accent", click: async () => await Apply(allOff: false))]);
+            state = ("warn", "info", "Changes not applied yet", "The game still has your previous setup. " + _plan!.Summary() + noted, [.. remarks > 0 ? new[] { Details() } : [], Ui.Btn("Apply now", classes: "accent", click: async () => await Apply(allOff: false))]);
         else
-            state = ("ok", "check", "Applied", AppliedNow.Count == 0 ? "No mods are in the game: it is the vanilla game." : "The game matches your choices.", []);
+            state = ("ok", "check", "Applied", AppliedNow.Count == 0 ? "No mods are in the game: it is the vanilla game." : "The game matches your choices." + noted, remarks > 0 ? [Details()] : []);
 
         var title = Ui.Text(state.Title, "b", wrap: false);
         var text = Ui.Text(state.Text, "cap", wrap: false);
@@ -294,14 +297,14 @@ public partial class MainWindow
         return bar;
     }
 
-    /// <summary>What there is to say beyond the one line above the list. It stands under the list, where it moves nothing.</summary>
+    /// <summary>What a mod says after it was put in, and in the advanced details what Apply will do. It stands under the list, where it moves nothing.</summary>
     Control Banners()
     {
         var all = new StackPanel();
         if (_game is null) return all;
-        if (_notice is { } notice)
+        if (_notice is { Bad: false } notice)
         {
-            all.Children.Add(Ui.Info(notice.Bad ? "crit" : "ok", notice.Bad ? "warn" : "check", Ui.Text(notice.Text), Ui.Btn(null, "x", "ghost", () =>
+            all.Children.Add(Ui.Info("ok", "check", Ui.Text(notice.Text), Ui.Btn(null, "x", "ghost", () =>
             {
                 _notice = null;
                 _bannerHost.Content = Banners();
@@ -314,15 +317,12 @@ public partial class MainWindow
             return all;
         }
         if (_plan is null) return all;
-        foreach (var message in _plan.Blocking.Select(p => p.Message).Distinct()) all.Children.Add(Ui.Info("crit", "warn", Ui.Text(message)));
         if (Pending && !_applying && _adv)
         {
             var lines = _plan.Changes.Take(12).Select(c => c.ToString()).ToList();
             if (_plan.Changes.Count > 12) lines.Add($"and {_plan.Changes.Count - 12} more");
             all.Children.Add(Ui.Info(null, "info", Ui.Column(2, Ui.Text("What Apply will do"), Ui.Text(string.Join("\n", lines), "cap mono"))));
         }
-        foreach (var warning in _plan.Warnings) all.Children.Add(Ui.Info(null, "info", Ui.Text(warning.Message)));
-        foreach (var note in _plan.Notes) all.Children.Add(Ui.Info(null, "info", Ui.Text(note)));
         return all;
     }
 
@@ -331,7 +331,14 @@ public partial class MainWindow
     (string Text, string? Tone, string? Icon) StatusOf(ModInfo mod)
     {
         if (ProblemOf(mod.Id) is { } problem)
-            return (problem.Contains("needs") ? "Missing requirement" : problem.Contains("both") || problem.Contains("together") ? "Conflict" : "Can't be applied", "crit", "warn");
+            return (problem.Kind switch
+            {
+                ProblemKind.UnexpectedFiles => "Files in the way",
+                ProblemKind.GameFiles => "Other game version",
+                ProblemKind.Missing => "Missing requirement",
+                ProblemKind.Conflict => "Conflict",
+                _ => "Can't be applied",
+            }, "warn", "warn");
         if (!mod.Enabled) return mod.Applied is null ? ("Off", null, null) : ("Off after Apply", "warn", null);
         if (mod.Applied is null) return ("On after Apply", "warn", null);
         if (mod.Applied.ContentId != mod.Package.ContentId) return ($"Now {mod.Applied.Version} in the game", "warn", null);
@@ -383,7 +390,7 @@ public partial class MainWindow
             Cell(2, Ui.Text(WhoNeeds(mod.Manifest.Multiplayer), "dimoff", wrap: false));
             Cell(3, Ui.Text(mod.Manifest.Version.ToString(), "dimoff", wrap: false).With(t => ToolTip.SetTip(t, mod.Manifest.Version.ToString())));
             var (text, tone, icon) = StatusOf(mod);
-            Cell(4, Ui.Pill(text, tone, icon, ProblemOf(id)));
+            Cell(4, Ui.Pill(text, tone, icon, ProblemOf(id)?.Message));
             if (_adv)
             {
                 Cell(5, Ui.Text(Ui.Size(mod.Package.InstalledSize), "dimoff", wrap: false), right: true);
@@ -439,7 +446,6 @@ public partial class MainWindow
         if (m.Description.Length > 0) pane.Children.Add(Ui.Text(m.Description, "t2").Margin(0, 8, 0, 0));
         foreach (var change in m.Changes) pane.Children.Add(Ui.Text("•  " + change, "t2").Margin(0, 4, 0, 0));
 
-        if (ProblemOf(mod.Id) is { } problem) pane.Children.Add(Ui.Note("crit", Ui.Text(problem)));
         if (m.Version.Label is { } label && label.StartsWith("dev", StringComparison.Ordinal))
             pane.Children.Add(Ui.Note("warn", Ui.Rich(true, "A test build, not a release. ", "Friends need this exact file to get the same fingerprint.")));
         if (mod.Applied is { } inGame && inGame.ContentId != mod.Package.ContentId && mod.Enabled)

@@ -101,7 +101,9 @@ public class ArchiveTests
 
         var plan = sb.PlanFor("a.mod", "b.mod");
         Assert.False(plan.CanApply);
-        Assert.Contains("both replace 'lua/a.lua'", Assert.Single(plan.Blocking).Message);
+        var problem = Assert.Single(plan.Blocking);
+        Assert.Contains("both replace the same files", problem.Message);
+        Assert.Contains("lua/a.lua", Assert.Single(problem.Files!));
 
         sb.Apply("a.mod", "same.mod");
         Assert.Equal("from a", Unzip(File.ReadAllBytes(sb.PathOf("data/scripts.scd")))["lua/a.lua"]);
