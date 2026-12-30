@@ -13,6 +13,10 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.*" />
   </ItemGroup>
   <ItemGroup>
+    <!-- the manager's own picture, small: made from res/gdi.icon.png (magick ... -resize 128x128) -->
+    <AvaloniaResource Include="Assets/**" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../Gdimm.Core/Gdimm.Core.csproj" />
     <ProjectReference Include="../Gdimm.Plugin.Api/Gdimm.Plugin.Api.csproj" />
   </ItemGroup>

@@ -346,7 +346,8 @@ function renderNav() {
   const item = (label, ic, current, attrs, extra = '', cls = '') =>
     `<button class="nav-item ${current ? 'current' : ''} ${cls}" ${attrs} title="${esc(label)}"><i class="mark"></i><span class="nav-ic">${ic}</span><span class="nav-label">${esc(label)}</span>${extra}</button>`;
   const waiting = DOWNLOADS.filter(d => d.state !== 'failed').length;
-  let html = item('Library', icon('grid'), S.page === 'library', 'data-act="go" data-page="library"') +
+  let html = '<div class="brand" title="Green Dragon Inn Mod Manager"><span class="nav-ic"><img src="../src/Gdimm.App/Assets/icon.png" alt=""></span><span class="brand-name"><b>Green Dragon Inn</b><small>Mod Manager</small></span></div>' +
+    item('Library', icon('grid'), S.page === 'library', 'data-act="go" data-page="library"') +
     item('Mods', icon('box'), S.page === 'mods', 'data-act="go" data-page="mods"') +
     item('Downloads', icon('down'), S.page === 'downloads', 'data-act="go" data-page="downloads"', waiting ? `<span class="badge">${waiting}</span>` : '') +
     '<div class="nav-sep"></div><div class="nav-cap">Games</div>';

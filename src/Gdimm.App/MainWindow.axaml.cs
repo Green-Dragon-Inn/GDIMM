@@ -270,10 +270,36 @@ public partial class MainWindow : Window
         _fit?.Invoke(Math.Max(0, room - MainHost.Margin.Left - MainHost.Margin.Right));
     }
 
+    static Avalonia.Media.Imaging.Bitmap? _mark;
+
+    /// <summary>Whose window this is: the inn's sign and the manager's name, above the pages. Only the sign when the list is folded.</summary>
+    Control Brand()
+    {
+        _mark ??= new Avalonia.Media.Imaging.Bitmap(Avalonia.Platform.AssetLoader.Open(new Uri("avares://GDIMM/Assets/icon.png")));
+        var sign = new Image { Source = _mark, Width = 32, Height = 32, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        RenderOptions.SetBitmapInterpolationMode(sign, Avalonia.Media.Imaging.BitmapInterpolationMode.HighQuality);
+        // the sign stands in the column of the icons below it
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions(_navNarrow ? "3,37" : "3,36,*"), Height = 40, Margin = new Thickness(0, 2, 0, 6) };
+        Grid.SetColumn(sign, 1);
+        row.Children.Add(sign);
+        if (!_navNarrow)
+        {
+            var name = Ui.Column(0, Ui.Text("Green Dragon Inn", "b", wrap: false), Ui.Text("Mod Manager", "cap", wrap: false));
+            name.VerticalAlignment = VerticalAlignment.Center;
+            name.Margin = new Thickness(4, 0, 8, 0);
+            Grid.SetColumn(name, 2);
+            row.Children.Add(name);
+        }
+        ToolTip.SetTip(row, "Green Dragon Inn Mod Manager " + ManagerInfo.Shown);
+        row.Background = Brushes.Transparent;      // so the tip shows over all of it, not only over the letters
+        return row;
+    }
+
     void RenderNav()
     {
         NavTop.Children.Clear();
         NavBottom.Children.Clear();
+        NavTop.Children.Add(Brand());
         Button Item(string label, Control icon, bool current, Action click, Control? extra = null, bool sub = false, bool here = false)
         {
             // the mark has its place always: nothing moves when it shows

@@ -80,6 +80,12 @@ h1, h2, h3, p, dl, dd, ul { margin: 0; padding: 0; }
 .shell { display: grid; grid-template-columns: 240px minmax(0, 1fr); min-height: 0; }
 .nav { display: flex; flex-direction: column; min-height: 0; padding: 4px 4px 8px; }
 .nav-top { flex: 1; overflow: auto; min-height: 0; }
+.brand { display: grid; grid-template-columns: 3px 36px minmax(0, 1fr); align-items: center; height: 40px; margin: 2px 0 8px; }
+.brand .nav-ic { grid-column: 2; }
+.brand .nav-ic img { width: 32px; height: 32px; border-radius: 0; }
+.brand-name { display: grid; padding: 0 8px 0 4px; line-height: 1.3; white-space: nowrap; overflow: hidden; }
+.brand-name b { font-weight: 600; }
+.brand-name small { font-size: var(--small); color: var(--text2); }
 .nav-item {
   display: grid; grid-template-columns: 3px 36px minmax(0, 1fr) auto; align-items: center; width: 100%; height: 32px; margin-bottom: 2px;
   border: 0; border-radius: 4px; background: transparent; text-align: left; padding: 0;
@@ -435,7 +441,8 @@ button.fact:hover, button.fact:hover .ic { color: var(--text); }
 
 @media (max-width: 1007px) {
   .shell { grid-template-columns: 48px minmax(0, 1fr); }
-  .nav-label, .nav-cap, .nav .badge { display: none; }
+  .nav-label, .nav-cap, .nav .badge, .brand-name { display: none; }
+  .brand { grid-template-columns: 3px 37px; }
   .nav-item, .nav-item.sub { grid-template-columns: 3px 37px; }
   .nav-item.sub .nav-ic { padding-left: 0; }
   .page { padding: 14px 16px 24px; }
