@@ -7,8 +7,9 @@
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <InvariantGlobalization>true</InvariantGlobalization>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <!-- the manager's version: raise it with every change that is handed out. scripts/publish.sh with the tag option marks the commit -->
-    <Version>0.6.0</Version>
+    <!-- the manager's version: raise it with EVERY change, in the commit that makes the change (0.6.1 -> 0.6.2), so no two
+         builds that differ carry one number. scripts/publish.sh with the tag option marks the commit -->
+    <Version>0.6.1</Version>
     <IncludeSourceRevisionInInformationalVersion>true</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 </Project>

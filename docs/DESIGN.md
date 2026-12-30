@@ -512,7 +512,9 @@ On Windows the file of a running program can't be replaced; on Linux it can.
 
 The manager sat at 0.2.0 through a dozen changes, so "which build do you have?" had no answer. Now:
 
-- `<Version>` in `Directory.Build.props` is raised with every change that is handed out.
+- `<Version>` in `Directory.Build.props` is raised with **every change**, in the commit that makes it (since 0.6.1). It
+  used to say "every change that is handed out", and then six changes in one afternoon all went into `dist/` as 0.6.0,
+  told apart only by the commit in brackets. A spare number costs nothing; two builds under one number cost a question.
 - Every build carries the commit it was made from and shows it everywhere the version is shown:
   `0.3.0 (1a2b3c4)` in the status bar, under Settings, in `gdimm-cli version`, in `errors.log`. A
   build made from uncommitted changes says `-dirty`.

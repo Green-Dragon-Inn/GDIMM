@@ -3,7 +3,7 @@
 #   scripts/publish.sh            -> dist/GDIMM-<version>-windows/  and  dist/GDIMM-<version>-linux/
 #   scripts/publish.sh --tag      the same, and marks the commit as that version in git (tag v<version>)
 #
-# The version is <Version> in Directory.Build.props: raise it with every change that is handed out. Every build also
+# The version is <Version> in Directory.Build.props: raise it with every change, in the commit that makes it. Every build also
 # carries the commit it was made from and shows it ("0.3.0 (1a2b3c4)"), so commit before publishing: a build made from
 # changed files says "-dirty", and can't be matched to anything.
 # Each folder has GDIMM (the window) and gdimm-cli (the command line, for mod makers).
