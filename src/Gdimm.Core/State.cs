@@ -22,13 +22,18 @@ public sealed record FileEntry
     public bool Config { get; init; }
     /// <summary>The player has edited it: the mod's own copy is never put over it again.</summary>
     public bool Customized { get; init; }
+    /// <summary>
+    /// For a file that a plugin built: what it was built from, as one number. The same again means the file needn't be
+    /// built to know that it would come out the same.
+    /// </summary>
+    public string? Recipe { get; init; }
 
     public string Key => Root + ":" + Rel.ToLowerInvariant();
     public string Shown => "{" + Root + "}/" + Rel;
 
     public bool SameAs(FileEntry? other) =>
         other is not null && Root == other.Root && Rel == other.Rel && Original == other.Original && DeployedSha == other.DeployedSha &&
-        Config == other.Config && Owners.SequenceEqual(other.Owners);      // not Customized: the file itself shows that, until the manager next writes it
+        Config == other.Config && Recipe == other.Recipe && Owners.SequenceEqual(other.Owners);      // not Customized: the file itself shows that, until the manager next writes it
 
     public JsonObject ToJson() => new()
     {
@@ -36,7 +41,7 @@ public sealed record FileEntry
         ["original"] = Original is null ? null : new JsonObject { ["sha256"] = Original.Sha256, ["size"] = Original.Size },
         ["deployed"] = DeployedSha, ["size"] = DeployedSize,
         ["owners"] = new JsonArray([.. Owners.Select(o => (JsonNode)o)]),
-        ["config"] = Config, ["customized"] = Customized,
+        ["config"] = Config, ["customized"] = Customized, ["recipe"] = Recipe,
     };
 
     public static FileEntry FromJson(JsonObject o) => new()
@@ -45,7 +50,7 @@ public sealed record FileEntry
         Original = o["original"] is JsonObject orig ? new OriginalInfo(orig["sha256"]!.GetValue<string>(), orig["size"]!.GetValue<long>()) : null,
         DeployedSha = o["deployed"]!.GetValue<string>(), DeployedSize = o["size"]?.GetValue<long>() ?? 0,
         Owners = [.. (o["owners"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
-        Config = o["config"]?.GetValue<bool>() ?? false, Customized = o["customized"]?.GetValue<bool>() ?? false,
+        Config = o["config"]?.GetValue<bool>() ?? false, Customized = o["customized"]?.GetValue<bool>() ?? false, Recipe = o["recipe"]?.GetValue<string>(),
     };
 }
 
@@ -196,6 +201,13 @@ public sealed class HashCache
     }
 
     public void Forget(string path) => _known.Remove(path);
+
+    /// <summary>A file that was just written, with the hash that was worked out while writing: it needn't be read again to know it.</summary>
+    public void Remember(string path, string sha)
+    {
+        var info = new FileInfo(path);
+        if (info.Exists) _known[path] = (info.Length, info.LastWriteTimeUtc.Ticks, sha);
+    }
 }
 
 /// <summary>

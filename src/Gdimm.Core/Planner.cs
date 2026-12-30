@@ -50,6 +50,24 @@ sealed record OnDisk(string Path, string Sha, long Size) : Content;
 sealed record InBackup(string Sha, long Size) : Content;
 sealed record InPackage(Package Package, PayloadFile File) : Content;
 sealed record InMemory(byte[] Data, string Sha) : Content;
+/// <summary>
+/// A file that a plugin builds when it is applied. It isn't built to plan: what it will be is known by what it is made
+/// from (Recipe). KnownSha is the hash it had when it was last built from exactly that, so a file that is there and
+/// right is seen to be right without building it again.
+/// </summary>
+sealed record Made(BuildGroup Group, string Output, string Recipe, string? KnownSha, long KnownSize) : Content;
+
+/// <summary>Everything one plugin builds in one go: the files of all mods that give it some, and the game's files it writes from them.</summary>
+sealed class BuildGroup
+{
+    public required string PluginId { get; init; }
+    public required string Name { get; init; }
+    public required Gdimm.Plugins.IFileBuilder Builder { get; init; }
+    public required Gdimm.Plugins.BuildJob Job { get; init; }
+    public required IReadOnlyList<EnabledMod> Mods { get; init; }
+    public required IReadOnlyList<string> Writes { get; init; }
+    public required string Recipe { get; init; }
+}
 
 sealed record FileAction(string Key, string AbsPath, TargetPath Target, Content Source, FileEntry? NewEntry, OriginalInfo? BackupFirst);
 
@@ -103,6 +121,7 @@ public static class Planner
     sealed record Put(EnabledMod Mod, PayloadFile File, CopyMode Mode) : Contribution(Mod);
     sealed record Rem(EnabledMod Mod) : Contribution(Mod);
     sealed record Xform(EnabledMod Mod, Op Op) : Contribution(Mod);
+    sealed record Built(EnabledMod Mod, BuildGroup Group, string Output) : Contribution(Mod);
     sealed class Chain(TargetPath target)
     {
         public TargetPath Target = target;
@@ -146,7 +165,8 @@ public static class Planner
     /// <param name="knownNames">The names of mods that are in the list but off, so a message can say "needs GOME Mod Loader" instead of its id.</param>
     /// <param name="sameGame">Turns a game's key into the one it is kept under, for mods that name the same game differently.</param>
     public static Plan Build(GameContext ctx, GameState state, IReadOnlyList<EnabledMod> enabled, HashCache hashes, IReadOnlyDictionary<string, string>? knownNames = null,
-        Func<string, string>? sameGame = null, Func<string, string, FileMaker?>? makers = null)
+        Func<string, string>? sameGame = null, Func<string, string, FileMaker?>? makers = null,
+        Func<string, string, (Gdimm.Plugins.IFileBuilder Builder, string Build)?>? builders = null)
     {
         var mods = Order(enabled);
         var plan = new Plan { Context = ctx, NewApplied = [.. mods.Select(m => m.ToApplied())] };
@@ -191,6 +211,10 @@ public static class Planner
         // ---- what each mod wants, file by file
         var chains = new Dictionary<string, Chain>(StringComparer.Ordinal);
         var overrides = new Dictionary<string, (string Value, List<string> Owners)>(StringComparer.OrdinalIgnoreCase);
+        // what mods hand to plugins ("build" steps): by plugin and builder, each file under the name it was given
+        var given = new Dictionary<string, Dictionary<string, (string Name, PayloadFile File, EnabledMod Mod)>>(StringComparer.Ordinal);
+        var givers = new Dictionary<string, List<EnabledMod>>(StringComparer.Ordinal);
+        var sharers = new List<(string With, EnabledMod Mod)>();
         Chain ChainOf(TargetPath target)
         {
             if (!chains.TryGetValue(target.Key, out var chain)) chains[target.Key] = chain = new Chain(target);
@@ -232,6 +256,25 @@ public static class Planner
                     case DeriveOp derive:
                         ChainOf(derive.File).Steps.Add(new Derived(mod, derive));
                         break;
+                    case BuildOp build:
+                    {
+                        // the files are only collected here: what a plugin builds, it builds from all mods' files at once
+                        if (!given.TryGetValue(build.With, out var files)) given[build.With] = files = new(StringComparer.OrdinalIgnoreCase);
+                        foreach (var (file, relative) in mod.Package.Expand(build.From))
+                        {
+                            var name = relative.Length == 0 ? build.As.Length > 0 ? build.As : file.Path[(file.Path.LastIndexOf('/') + 1)..]
+                                : build.As.Length > 0 ? build.As + "/" + relative : relative;
+                            if (!files.TryGetValue(name, out var have)) files[name] = (name, file, mod);
+                            else if (have.File.Sha256 != file.Sha256 && have.Mod.Id != mod.Id)
+                                BlockFile(new Clash($"{mod.Manifest.Name} and {have.Mod.Manifest.Name} both give the plugin '{build.PluginId}' the same files, with different contents", have.Mod), name, mod.Id, have.Mod.Id);
+                            else if (have.File.Sha256 != file.Sha256)
+                                Block(ProblemKind.Other, $"{mod.Manifest.Name} gives the plugin '{build.PluginId}' two different files as '{name}'.", mod.Id);
+                            else if (have.Mod.Id != mod.Id) sharers.Add((build.With, mod));
+                        }
+                        if (!givers.TryGetValue(build.With, out var who)) givers[build.With] = who = [];
+                        if (!who.Contains(mod)) who.Add(mod);
+                        break;
+                    }
                     case DllOverrideOp dlls when ctx.Platform == "proton":
                         foreach (var (dll, value) in dlls.Dlls)
                         {
@@ -242,6 +285,69 @@ public static class Planner
                         break;
                 }
             }
+        }
+
+        // ---- what plugins build: which of the game's files each will write, from all the files it was given
+        // the game's own version of a file, whatever is in its place now: what a plugin builds from
+        Content OriginalOf(TargetPath wanted)
+        {
+            var known = state.Files.GetValueOrDefault(wanted.Key);
+            string path;
+            try { path = ctx.Resolve(known is not null ? new TargetPath(known.Root, known.Rel) : wanted); }
+            catch (GdimmException) { return new Absent(); }
+            var now = hashes.Of(path);
+            Content AsItIs() => now is null ? new Absent() : new OnDisk(path, now.Value.Sha, now.Value.Size);
+            if (known is null) return AsItIs();
+            // changed since the last Apply (Steam put its own back, a game update): what is there now is the game's own
+            if (!known.Config && (now?.Sha ?? "") != known.DeployedSha) return AsItIs();
+            if (known.Original is null) return new Absent();
+            if (now?.Sha == known.Original.Sha256) return AsItIs();
+            return File.Exists(GameState.BackupFile(ctx, known.Original.Sha256)) ? new InBackup(known.Original.Sha256, known.Original.Size) : new Absent();
+        }
+        foreach (var (with, files) in given.OrderBy(g => g.Key, StringComparer.Ordinal))
+        {
+            var (pluginId, name) = (with[..with.IndexOf('/')], with[(with.IndexOf('/') + 1)..]);
+            var who = givers[with];
+            var ids = who.Select(m => m.Id).ToArray();
+            if (plan.Problems.Any(p => p.Severity == Severity.Blocking && p.ModIds.Intersect(ids).Any())) continue;      // what is wrong with its files is already said
+            if (builders?.Invoke(pluginId, name) is not { } found)
+            {
+                Block(ProblemKind.Missing, $"{who[0].Manifest.Name} needs the plugin '{pluginId}', which is not added (or is too old to build '{name}'), to put its files into the game", ids);
+                continue;
+            }
+            var read = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Stream? OpenOriginal(string gameFile)
+            {
+                var content = OriginalOf(new TargetPath("game", PathRules.Normalize(gameFile, gameFile)));
+                read[gameFile.Replace('\\', '/')] = ShaOf(content);
+                return content switch
+                {
+                    OnDisk d => File.OpenRead(d.Path),
+                    InBackup b => File.OpenRead(GameState.BackupFile(ctx, b.Sha)),
+                    _ => null,
+                };
+            }
+            var job = new Gdimm.Plugins.BuildJob(new Gdimm.Plugins.GameFacts(ctx.Game.Name, ctx.GameDir, ctx.Platform, ctx.PrefixDir, ctx.BuildId),
+                [.. files.Values.OrderBy(f => f.Name, StringComparer.Ordinal).Select(f => new Gdimm.Plugins.GivenFile(f.Name, f.File.Size, f.File.Sha256, () => f.Mod.Package.OpenFile(f.File.Path)))],
+                OpenOriginal);
+            Gdimm.Plugins.BuildPlan planned;
+            try
+            {
+                planned = found.Builder.Plan(name, job) ?? throw new GdimmException("it didn't say which files it builds");
+                foreach (var file in planned.Reads) if (!read.ContainsKey(file)) OpenOriginal(file)?.Dispose();
+                if (planned.Writes.Count == 0) throw new GdimmException("it builds no files from these");
+                foreach (var file in planned.Writes) PathRules.Normalize(file, file);
+            }
+            catch (Exception e)
+            {
+                // what the plugin says is for the player: a game it can't work on as it is, another tool's mods in the way
+                Block(ProblemKind.Other, $"The plugin '{pluginId}' can't put these mods' files into the game: {e.Message}", ids);
+                continue;
+            }
+            var recipe = Hashing.Sha256Text(string.Join('\n',
+                [with, found.Build, .. job.Files.Select(f => f.Name + "\t" + f.Sha256), "from", .. read.Select(r => r.Key.ToLowerInvariant() + "\t" + r.Value), "to", .. planned.Writes.Select(w => w.ToLowerInvariant())]));
+            var group = new BuildGroup { PluginId = pluginId, Name = name, Builder = found.Builder, Job = job, Mods = [.. who.Concat(sharers.Where(s => s.With == with).Select(s => s.Mod)).Distinct()], Writes = planned.Writes, Recipe = recipe };
+            foreach (var file in planned.Writes) ChainOf(new TargetPath("game", PathRules.Normalize(file, file))).Steps.Add(new Built(who[0], group, file));
         }
 
         // ---- file by file: what is there, what should be there, what to do about it
@@ -329,6 +435,13 @@ public static class Planner
                 var mod = step?.Mod ?? (pending.Count > 0 ? pending[^1].Mod : null)!;
                 try
                 {
+                    // a file that a plugin builds is the plugin's alone: it doesn't exist yet while this is worked out
+                    if (step is not null && (current is Made || step is Built && (putBy is not null || changedBy.Count > 0 || pending.Count > 0)))
+                    {
+                        var other = step is Built ? putBy ?? (changedBy.Count > 0 ? changedBy[^1] : pending[^1].Mod) : (current as Made)!.Group.Mods[0];
+                        var plugin = step is Built b ? b.Group.PluginId : (current as Made)!.Group.PluginId;
+                        throw new Clash($"{(step is Built ? other : mod).Manifest.Name} changes files that the plugin '{plugin}' builds for {(step is Built ? mod : other).Manifest.Name}", other);
+                    }
                     if (pending.Count > 0 && step is not Xform { Op: ArchiveOp })
                     {
                         // every mod's entries for this archive are in: it is put together once
@@ -374,6 +487,17 @@ public static class Planner
                                 throw WrongVersion(mod);
                             pending.Add((mod, archive));
                             break;
+                        case Built built:
+                        {
+                            // this file's own number: what all of it is built from, and which of the files it is
+                            var recipe = Hashing.Sha256Text(built.Group.Recipe + "\n" + built.Output.ToLowerInvariant())[..32];
+                            var asBefore = recorded is not null && recorded.Recipe == recipe;
+                            current = new Made(built.Group, built.Output, recipe, asBefore ? recorded!.DeployedSha : null, asBefore ? recorded!.DeployedSize : 0);
+                            patched = true;
+                            changedBy.AddRange(built.Group.Mods);
+                            foreach (var giver in built.Group.Mods) if (!owners.Contains(giver.Id)) owners.Add(giver.Id);
+                            break;
+                        }
                         case Derived derived:
                         {
                             // the file it is made from: as the mods leave it, or as the game has it when no mod touches it
@@ -478,7 +602,7 @@ public static class Planner
                 Original = originalInfo,
                 DeployedSha = keptTheirs ? recorded?.DeployedSha ?? wantedSha : wantedSha,
                 DeployedSize = keptTheirs ? recorded?.DeployedSize ?? SizeOf(current) : SizeOf(current),
-                Owners = owners, Config = config, Customized = entry?.Customized ?? false,
+                Owners = owners, Config = config, Customized = entry?.Customized ?? false, Recipe = (current as Made)?.Recipe,
             };
             if (diskSha == wantedSha)
             {
@@ -644,16 +768,17 @@ public static class Planner
         InBackup b => File.ReadAllBytes(GameState.BackupFile(ctx, b.Sha)),
         InPackage p => p.Package.ReadFile(p.File.Path),
         InMemory m => m.Data,
+        Made m => throw new GdimmException($"{m.Output} is built by the plugin '{m.Group.PluginId}' when the mods are applied, so nothing else can be made from it."),
         _ => throw new InvalidOperationException(),
     };
 
     internal static string ShaOf(Content content) => content switch
     {
-        OnDisk d => d.Sha, InBackup b => b.Sha, InPackage p => p.File.Sha256, InMemory m => m.Sha, _ => "",
+        OnDisk d => d.Sha, InBackup b => b.Sha, InPackage p => p.File.Sha256, InMemory m => m.Sha, Made m => m.KnownSha ?? "to build:" + m.Recipe, _ => "",
     };
 
     internal static long SizeOf(Content content) => content switch
     {
-        OnDisk d => d.Size, InBackup b => b.Size, InPackage p => p.File.Size, InMemory m => m.Data.Length, _ => 0,
+        OnDisk d => d.Size, InBackup b => b.Size, InPackage p => p.File.Size, InMemory m => m.Data.Length, Made m => m.KnownSize, _ => 0,
     };
 }

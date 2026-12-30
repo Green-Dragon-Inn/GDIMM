@@ -32,6 +32,79 @@ public interface IFileMaker
 }
 
 /// <summary>
+/// A plugin can also put mods' files into the game in the game's own way. Some games keep their files inside big data
+/// files with an index beside them; a mod for such a game can't be copied in, it has to be written into those. A mod
+/// hands its files over with a "build" step that names the plugin and one of <see cref="Builds"/>:
+/// <c>{ "op": "build", "with": "mygame.support/pack", "from": "files/chara", "as": "chara" }</c>.
+/// Every file below "from" is given under the name "as/…". The files of all mods that are switched on come together
+/// in one <see cref="BuildJob"/>, and from them the plugin writes as many of the game's files as it needs to.
+/// The plugin's class implements this next to <see cref="IPlugin"/>.
+///
+/// The manager does the rest as for any other file: it keeps the originals of what is written over, takes everything
+/// out again with all mods off, notices a game update, and refuses two mods that give the same name with different
+/// contents. Building has to give the same files for the same job, every time.
+/// </summary>
+public interface IFileBuilder
+{
+    /// <summary>The names of what the plugin can build, as a "build" step says them after the plugin's id.</summary>
+    IReadOnlyList<string> Builds { get; }
+
+    /// <summary>
+    /// Which of the game's files will be written for this job, and which are read. Called whenever the manager works
+    /// out what Apply would do, so it has to be quick: look at names and sizes, read a header through
+    /// <see cref="BuildJob.OpenOriginal"/> if the answer depends on it, and don't open the given files.
+    /// Throw (any exception, with a sentence for the player) when it can't be done on this game as it is.
+    /// </summary>
+    /// <param name="name">One of <see cref="Builds"/>.</param>
+    BuildPlan Plan(string name, BuildJob job);
+
+    /// <summary>
+    /// Writes the files that <see cref="Plan"/> named, all of them, through <paramref name="output"/>. Called by Apply
+    /// only, and only when the job differs from the one the files in the game were built from.
+    /// Read and write as streams: a game's data file doesn't fit into memory twice.
+    /// </summary>
+    void Build(string name, BuildJob job, IBuildOutput output);
+}
+
+/// <summary>A file that a mod gives to the plugin, under the name the mod gave it.</summary>
+public sealed class GivenFile(string name, long size, string sha256, Func<Stream> open)
+{
+    /// <summary>"as" of the step, then the file's path below "from", with forward slashes.</summary>
+    public string Name { get; } = name;
+    public long Size { get; } = size;
+    /// <summary>Of its contents: the same file has the same one, whichever mod it comes from.</summary>
+    public string Sha256 { get; } = sha256;
+    /// <summary>Its contents. Close the stream when done.</summary>
+    public Stream Open() => open();
+}
+
+/// <summary>What a plugin builds from: the files of every mod that is switched on, and the game as it is without them.</summary>
+public sealed class BuildJob(GameFacts game, IReadOnlyList<GivenFile> files, Func<string, Stream?> openOriginal)
+{
+    public GameFacts Game { get; } = game;
+    /// <summary>In the order of their names. No two have the same name.</summary>
+    public IReadOnlyList<GivenFile> Files { get; } = files;
+
+    /// <summary>
+    /// One of the game's own files as the game itself has it, whatever is in its place right now: the path from the
+    /// game's folder, with forward slashes. null when the game has no such file. Name every file that is opened here
+    /// in <see cref="BuildPlan.Reads"/>, so the manager builds again when the game changes it.
+    /// </summary>
+    public Stream? OpenOriginal(string gameFile) => openOriginal(gameFile);
+}
+
+/// <param name="Writes">The game's files that Build writes: paths from the game's folder. A file the game has is kept and comes back with all mods off; one it doesn't have is removed then.</param>
+/// <param name="Reads">The game's files whose own contents the result depends on.</param>
+public sealed record BuildPlan(IReadOnlyList<string> Writes, IReadOnlyList<string> Reads);
+
+/// <summary>Where Build writes to.</summary>
+public interface IBuildOutput
+{
+    /// <summary>A new, empty file for one of <see cref="BuildPlan.Writes"/>. It can be read back and written anywhere in (it can seek). The manager puts it into the game once all are written.</summary>
+    Stream Create(string gameFile);
+}
+
+/// <summary>
 /// One page. The plugin describes what is on it (sections of texts, inputs, buttons, tables) and the manager draws it,
 /// so every plugin looks like the rest of the manager and none of them has to know how the window is made.
 /// </summary>

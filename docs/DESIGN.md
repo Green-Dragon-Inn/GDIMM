@@ -269,6 +269,25 @@ Still open: the plugin's source is in this repository and takes `Core.cs` from t
 door. It belongs with the launcher. And compiled this way the launcher's version label says
 `v0.0.0-dev`, which other players' lists show as a different build.
 
+### Games that keep their files inside data files (0.6.7)
+
+Final Fantasy XIV has no loose files to replace: everything is in data files, found through two index files, and a
+tool that mods it appends to a spare data file and writes new indexes. A friend's proposal (`~/Modding/Final
+Fantasy/docs`) showed what that needs that `derive` doesn't give: several files made from many, without holding a
+gigabyte in memory, and without doing it again every time the manager works out a plan.
+
+So there is a second thing a plugin can do for mods, `IFileBuilder`, and a step that feeds it, `build`. Mods give
+files under names; the plugin says which of the game's files it will write from all of them (`Plan`, quick, asked
+at every plan) and writes them when the mods are applied (`Build`, streams). What had to be new in the engine is one
+kind of content: a file that isn't made to plan. Every other file is built in memory while planning and known by
+its hash; a built file is known by what it is made from (the given files' hashes, the hashes of the game's own files
+the plugin reads, the plugin's build), kept as `recipe` in the file's record. The same recipe and an untouched file
+mean nothing to do, without building. Everything else is the engine as it was: the original is kept first, each file
+goes into place in one step, a game update or Steam's check is noticed, all off is exact.
+
+The plugin builds beside the game (`.gdimm/building`, the same drive) and Apply moves the files in, after the
+originals are saved. A plugin that throws while building has changed nothing.
+
 ## Updates
 
 The Downloads page needed something real behind it or it had to go. What is behind it is the

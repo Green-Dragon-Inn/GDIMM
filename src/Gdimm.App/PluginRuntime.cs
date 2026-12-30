@@ -754,6 +754,12 @@ public partial class MainWindow
             about.Children.Add(Ui.Text("Files that have to fit one of the game's own, made again whenever a mod changes that one.", "small t3"));
             about.Children.Add(Ui.Bullets(maker.Makes.Select(m => (m, false)), small: true).Margin(0, 6, 0, 0));
         }
+        if (loaded.Instance is Gdimm.Plugins.IFileBuilder builder && builder.Builds.Count > 0)
+        {
+            about.Children.Add(Ui.Sec("Builds for mods"));
+            about.Children.Add(Ui.Text("Takes the files that mods give it and puts them into the game's own data files.", "small t3"));
+            about.Children.Add(Ui.Bullets(builder.Builds.Select(b => (b, false)), small: true).Margin(0, 6, 0, 0));
+        }
         about.Children.Add(Ui.Sec("Technical details"));
         about.Children.Add(Ui.Kv(true,
             ("Plugin ID", info.Id),

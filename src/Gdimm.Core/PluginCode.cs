@@ -60,6 +60,22 @@ public static class PluginCode
         lock (Loaded) Loaded.Remove(id);
     }
 
+    /// <summary>What a "build" step asks for: the plugin's way to put mods' files into the game, with the plugin's build so a newer plugin builds anew. Null when the plugin doesn't build that.</summary>
+    public static (IFileBuilder Builder, string Build)? Builder(PluginInfo info, string name)
+    {
+        IPlugin plugin;
+        try
+        {
+            plugin = Load(info);
+        }
+        catch (GdimmException e)
+        {
+            throw new GdimmException($"the plugin {info.Name} can't be used: {e.Message}");
+        }
+        if (plugin is not IFileBuilder builder || !builder.Builds.Contains(name)) return null;
+        return (builder, info.ContentId);
+    }
+
     /// <summary>What a "derive" step asks for: the plugin's way to make the file called name. Null when the plugin doesn't make that.</summary>
     public static FileMaker? Maker(PluginInfo info, string name)
     {

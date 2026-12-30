@@ -184,6 +184,16 @@ public sealed record DeriveOp(TargetPath File, TargetPath From, string With, Con
     public string MakerName => With[(With.IndexOf('/') + 1)..];
 }
 
+/// <summary>
+/// Files that are handed to a plugin, which puts them into the game in the game's own way (into its data files, say):
+/// every file below From, under the name As/…. What becomes of them is the plugin's business: "plugin.id/name".
+/// </summary>
+public sealed record BuildOp(string From, string As, string With, Condition? When) : Op(When)
+{
+    public string PluginId => With[..With.IndexOf('/')];
+    public string BuilderName => With[(With.IndexOf('/') + 1)..];
+}
+
 /// <summary>mod.json: everything the manager knows about a mod. It is data only: a package can't run code.</summary>
 public sealed class Manifest
 {
@@ -730,6 +740,21 @@ public sealed class Manifest
                         }
                         if (file is not null && from is not null && file.Key == from.Key) Error(where + "from", "is the file itself");
                         if (file is not null && from is not null && with is not null) ops.Add(new DeriveOp(file, from, with, when));
+                        break;
+                    }
+                    case "build":
+                    {
+                        var from = Str(o, "from", where, required: true);
+                        var given = Str(o, "as", where) ?? "";
+                        var with = Str(o, "with", where, required: true);
+                        if (with is not null && !Regex.IsMatch(with, "^[a-z0-9][a-z0-9._-]{1,63}/[a-z0-9_-]{1,32}$"))
+                        {
+                            Error(where + "with", $"'{with}' must name a plugin and what it builds: plugin.id/name");
+                            with = null;
+                        }
+                        var cleanFrom = from is null ? null : Try(where + "from", () => PathRules.Normalize(from, from));
+                        var cleanAs = given.Length == 0 ? "" : Try(where + "as", () => PathRules.Normalize(given, given));
+                        if (cleanFrom is not null && cleanAs is not null && with is not null) ops.Add(new BuildOp(cleanFrom, cleanAs, with, when));
                         break;
                     }
                     case "dll-override":

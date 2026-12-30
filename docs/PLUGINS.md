@@ -37,7 +37,9 @@ myplugin/
 }
 ```
 
-The project needs one reference, to the plugin API, which the manager brings itself:
+The project needs one reference, to the plugin API, which the manager brings itself. The API is built
+for .NET 8, so a plugin can be built with the .NET 8, 9 or 10 SDK (`net8.0`, `net9.0` or `net10.0`
+as its `TargetFramework`); it runs in the manager all the same:
 
 ```xml
 <Project Sdk="Microsoft.NET.Sdk">
@@ -165,6 +167,57 @@ and a mod asks for it:
 
 [`plugins/supcom2-support`](../plugins/supcom2-support) is the whole of one: the stamp, and a page
 that checks the game.
+
+## Putting mods' files into the game's own data files
+
+Since 0.6.7. Some games keep everything inside big data files, found through an index. A mod for such
+a game is a set of files that has to be written into those, and a new index made to match. That is
+more than `derive` can do: it is several files made from many, and they are too big to hold in memory.
+A plugin does it by implementing `IFileBuilder`, and mods hand it their files with a `build` step
+(`{ "op": "build", "with": "mygame.support/pack", "from": "files", "as": "chara" }`).
+
+```csharp
+public sealed class Plugin : IPlugin, IFileBuilder
+{
+    public IReadOnlyList<string> Builds => ["pack"];
+
+    // which of the game's files will be written, and which are read. Asked often: be quick, open no given file
+    public BuildPlan Plan(string name, BuildJob job)
+    {
+        using var index = job.OpenOriginal("data/game.index") ?? throw new InvalidOperationException("The game has no data/game.index.");
+        var spare = FirstFreeDataFile(index);      // the answer may depend on what the game has
+        return new BuildPlan(Writes: [$"data/game.dat{spare}", "data/game.index"], Reads: ["data/game.index"]);
+    }
+
+    // writes them, all of them. Asked by Apply only, and only when something it is built from has changed
+    public void Build(string name, BuildJob job, IBuildOutput output)
+    {
+        using var data = output.Create(...);
+        foreach (var file in job.Files) { using var from = file.Open(); /* file.Name is what the mod called it */ }
+        using var index = output.Create("data/game.index");
+        using var original = job.OpenOriginal("data/game.index")!;
+        ...
+    }
+}
+```
+
+- **`job.Files`** are the files of every mod that is switched on, in the order of their names, each
+  name once. They are streams: copy them through, don't read them whole.
+- **`job.OpenOriginal(path)`** is the game's own version of one of its files, whatever stands in its
+  place right now, so the index a plugin reads is never one it wrote itself. Every file that is opened
+  this way goes into `Reads`: when the game changes it (an update), the manager builds again.
+- **`job.Game`** has the game's folder, for the things a plugin has to look at (another tool's files).
+- **Throw from `Plan`** when it can't be done on this game as it is, with a sentence for the player
+  ("TexTools' mods are in the game: use its Start Over first"). The mods then can't be applied, and
+  the player reads that sentence. Nothing has been touched.
+- **The same job has to give the same files**, byte for byte: no dates, no random numbers, no order
+  that depends on a dictionary. The manager doesn't build to find out whether it has to; it remembers
+  what the files in the game were built from (the given files, the files read, the plugin's build).
+- The manager does the rest: the game's own files are kept before they are written over and come
+  back with all mods off, a file the game didn't have is removed then, and what `Build` wrote goes
+  into the game only once all of it is written. A `Build` that throws has changed nothing.
+
+`tests/Gdimm.Tests/BuildTests.cs` has a small one, twenty lines, and what is promised about it.
 
 ## What a plugin should not be
 

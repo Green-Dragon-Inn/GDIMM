@@ -1252,6 +1252,7 @@ public partial class MainWindow
                 ArchiveOp { Create: true } a => $"Writes {a.File}",
                 ArchiveOp a => $"Changes {a.Replace.Count + a.Add.Count} file{(a.Replace.Count + a.Add.Count == 1 ? "" : "s")} inside {a.File}",
                 DeriveOp d => $"Makes {d.File} fit the changed {d.From.Rel.Split('/')[^1]} (the plugin {d.PluginId} does that)",
+                BuildOp b => $"Gives {mod.Package.Expand(b.From).Count()} file{(mod.Package.Expand(b.From).Count() == 1 ? "" : "s")} to the plugin {b.PluginId}, which puts them into the game's own data files",
                 _ => "",
             };
             // files are named as they lie in the game's folder

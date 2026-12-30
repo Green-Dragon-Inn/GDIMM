@@ -285,6 +285,31 @@ changed `from`. While no mod changes `from`, it stays the game's own; "All off" 
 back. Every mod that changes the archive lists the step, and it is done once. Without the plugin the
 mod can't be applied, and the message names the plugin.
 
+### build
+
+Since 0.6.7. For a game that keeps its files inside its own data files, where a mod's file can't be
+copied in but has to be written into those. The step hands files to a plugin, and the plugin puts
+them into the game:
+
+```json
+{ "op": "build", "with": "ffxiv.support/sqpack", "from": "files/chara", "as": "chara" }
+```
+
+Every file below `from` is given to the plugin under the name `as` + its path below `from`
+(`files/chara/human/face.tex` as `chara/human/face.tex`); without `as`, under its path below `from`.
+What the names mean is the plugin's business; usually they are the paths the game knows the files by.
+`with` is the plugin's id and one of the things it builds. `when` works as for every step, so an
+option of the mod can choose between two folders.
+
+The files of every mod that is switched on are built together, once, when the mods are applied. Two
+mods that give the same name are fine when it is the same file, and can't be on together when it
+isn't. Which of the game's files get written is for the plugin to say; the manager keeps the game's
+own version of each and puts it back with all mods off, like for any other step. No other step can
+work on a file that a plugin builds.
+
+The mod needs the plugin to be added (`gdimm-cli try mymod "Support 1.0.0.gdiplugin" --from GAME`
+tries both together). How a plugin builds: [PLUGINS.md](PLUGINS.md).
+
 ### dll-override
 
 ```json

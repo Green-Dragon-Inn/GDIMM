@@ -30,9 +30,48 @@ public static class Applier
                     journal.Flush();
                 }
 
-                var done = 0;
-                foreach (var action in plan.Actions)
+                // what plugins build is built first, all of it, beside the game: the game's own files are still as they were
+                // then, so the plugin reads what it was promised, and a plugin that fails has changed nothing
+                var building = Path.Combine(ctx.StateDir, "building");
+                var builtFiles = new Dictionary<(BuildGroup Group, string Output), (string Path, string Sha, long Size)>();
+                foreach (var group in plan.Actions.Select(a => a.Source).OfType<Made>().Select(m => m.Group).Distinct())
                 {
+                    progress?.Invoke($"The plugin {group.PluginId} is building {group.Writes.Count} file{(group.Writes.Count == 1 ? "" : "s")} from {group.Job.Files.Count}");
+                    if (builtFiles.Count == 0)
+                    {
+                        if (Directory.Exists(building)) Directory.Delete(building, recursive: true);
+                        Directory.CreateDirectory(building);
+                    }
+                    using var output = new BuildOutput(building, builtFiles.Count, group.Writes);
+                    try
+                    {
+                        group.Builder.Build(group.Name, group.Job, output);
+                    }
+                    catch (Exception e) when (e is not GdimmException)
+                    {
+                        output.Dispose();
+                        Directory.Delete(building, recursive: true);
+                        throw new GdimmException($"The plugin '{group.PluginId}' couldn't build the game's files: {e.Message} Nothing in the game was changed.");
+                    }
+                    output.Dispose();
+                    foreach (var file in group.Writes)
+                    {
+                        if (output.PathOf(file) is not { } made)
+                        {
+                            Directory.Delete(building, recursive: true);
+                            throw new GdimmException($"The plugin '{group.PluginId}' said it builds {file} and didn't. Nothing in the game was changed.");
+                        }
+                        builtFiles[(group, file)] = (made, Hashing.Sha256File(made), new FileInfo(made).Length);
+                    }
+                }
+
+                var done = 0;
+                foreach (var planned in plan.Actions)
+                {
+                    // a built file's hash is known only now: its record gets it before anything is written down
+                    var action = planned.Source is Made toPlace && builtFiles[(toPlace.Group, toPlace.Output)] is var ready
+                        ? planned with { NewEntry = planned.NewEntry! with { DeployedSha = ready.Sha, DeployedSize = ready.Size } }
+                        : planned;
                     progress?.Invoke($"{++done}/{plan.Actions.Count}  {action.Target}");
                     if (action.BackupFirst is { } original)
                     {
@@ -67,6 +106,11 @@ public static class Applier
                         string written;
                         switch (action.Source)
                         {
+                            case Made made:
+                                // it lies beside the game already, on the same drive: it is moved, not copied
+                                (tmp, written) = (builtFiles[(made.Group, made.Output)].Path, action.NewEntry!.DeployedSha);
+                                wanted = written;
+                                break;
                             case InMemory memory:
                                 File.WriteAllBytes(tmp, memory.Data);
                                 written = memory.Sha;
@@ -91,9 +135,11 @@ public static class Applier
                         File.Move(tmp, action.AbsPath, overwrite: true);
                     }
                     hashes.Forget(action.AbsPath);
+                    if (action.Source is Made) hashes.Remember(action.AbsPath, action.NewEntry!.DeployedSha);      // a data file is big: not read a third time to know its hash
                     if (action.NewEntry is null) state.Files.Remove(action.Key);
                     else state.Files[action.Key] = action.NewEntry;
                 }
+                if (Directory.Exists(building)) Directory.Delete(building, recursive: true);
             }
 
             foreach (var (key, entry) in plan.EntryUpdates)
@@ -197,5 +243,32 @@ public static class Applier
             output.Flush(true);
         }
         return Hex.Of(hash.GetHashAndReset());
+    }
+}
+
+/// <summary>Where a plugin writes what it builds: files beside the game, in the manager's own folder, until Apply moves them into place.</summary>
+sealed class BuildOutput(string dir, int first, IReadOnlyList<string> writes) : Gdimm.Plugins.IBuildOutput, IDisposable
+{
+    readonly Dictionary<string, string> _paths = new(StringComparer.OrdinalIgnoreCase);
+    readonly List<Stream> _open = [];
+
+    public Stream Create(string gameFile)
+    {
+        var name = gameFile.Replace('\\', '/');
+        if (!writes.Contains(name, StringComparer.OrdinalIgnoreCase)) throw new GdimmException($"it writes {gameFile}, which it didn't say it would");
+        if (_paths.ContainsKey(name)) throw new GdimmException($"it writes {gameFile} twice");
+        var path = Path.Combine(dir, (first + _paths.Count) + ".built");
+        _paths[name] = path;
+        var stream = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+        _open.Add(stream);
+        return stream;
+    }
+
+    public string? PathOf(string gameFile) => _paths.GetValueOrDefault(gameFile.Replace('\\', '/'));
+
+    public void Dispose()
+    {
+        foreach (var stream in _open) stream.Dispose();
+        _open.Clear();
     }
 }

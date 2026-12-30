@@ -717,6 +717,7 @@ static class Program
                 DllOverrideOp d => $"Proton: load the game folder's {string.Join(", ", d.Dlls.Keys.Select(k => k + ".dll"))}",
                 ArchiveOp a => $"archive {a.File}  ({(a.Create ? "made if missing; " : "")}{a.Replace.Count} entr{(a.Replace.Count == 1 ? "y" : "ies")} replaced, {a.Add.Count} added)",
                 DeriveOp d => $"derive {d.File} from {d.From}  (by the plugin {d.PluginId}: {d.MakerName})",
+                BuildOp b => $"build   the files in {b.From}{(b.As.Length > 0 ? " as " + b.As + "/…" : "")}  (by the plugin {b.PluginId}: {b.BuilderName})",
                 _ => op.ToString(),
             } + when);
         }
@@ -764,12 +765,14 @@ static class Program
             {
                 if (GameContext.MatchProbe(game.Game, from) is null) throw new GdimmException($"{from} doesn't look like {game.Game.Name}: there is no {string.Join(" or ", game.Game.Probe)} in it.");
                 var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { probe };
+                var builds = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var mod in mods)
                 {
                     foreach (var op in mod.Manifest.Install)
                     {
                         switch (op)
                         {
+                            case BuildOp b: builds.Add(b.With); break;
                             case PatchOp { File.Root: "game" } p: wanted.Add(p.File.Rel); break;
                             case DeltaOp { File.Root: "game" } d: wanted.Add(d.File.Rel); break;
                             case RemoveOp { File.Root: "game" } r: wanted.Add(r.File.Rel); break;
@@ -783,6 +786,35 @@ static class Program
                                 foreach (var (_, relative) in mod.Expand(c.From)) wanted.Add(relative.Length == 0 ? c.To.Rel : c.To.Combine(relative).Rel);
                                 break;
                         }
+                    }
+                }
+                // what a plugin builds: it says itself, looking at the real game, which of the game's files it reads and writes
+                foreach (var with in builds)
+                {
+                    var (pluginId, name) = (with[..with.IndexOf('/')], with[(with.IndexOf('/') + 1)..]);
+                    if (manager.PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId) is not { } plugin || PluginCode.Builder(plugin, name) is not { } found)
+                    {
+                        Console.WriteLine($"These mods need the plugin '{pluginId}' to be put in: name its .gdiplugin file here with the mods.");
+                        continue;
+                    }
+                    var files = mods.SelectMany(m => m.Manifest.Install.OfType<BuildOp>().Where(o => o.With == with).SelectMany(o => m.Expand(o.From).Select(f =>
+                        new Gdimm.Plugins.GivenFile(o.As.Length > 0 && f.Relative.Length > 0 ? o.As + "/" + f.Relative : f.Relative.Length > 0 ? f.Relative : o.As, f.File.Size, f.File.Sha256, () => m.OpenFile(f.File.Path)))))
+                        .DistinctBy(f => f.Name, StringComparer.OrdinalIgnoreCase).OrderBy(f => f.Name, StringComparer.Ordinal).ToList();
+                    var job = new Gdimm.Plugins.BuildJob(new Gdimm.Plugins.GameFacts(game.Game.Name, from, OperatingSystem.IsWindows() ? "windows" : "proton", null, null), files, rel =>
+                    {
+                        wanted.Add(rel);
+                        var real = GameContext.ResolveIn(from, rel);
+                        return File.Exists(real) ? File.OpenRead(real) : null;
+                    });
+                    try
+                    {
+                        var planned = found.Builder.Plan(name, job);
+                        wanted.UnionWith(planned.Reads);
+                        wanted.UnionWith(planned.Writes);
+                    }
+                    catch (Exception e)
+                    {
+                        Console.WriteLine($"The plugin '{pluginId}' says about {from}: {e.Message}");
                     }
                 }
                 var copied = 0;
@@ -801,7 +833,7 @@ static class Program
             game = manager.Game(game.Game.Key);
             var ctx = game.Context!;
             Console.WriteLine($"\nTrying {string.Join(", ", mods.Select(m => m.Label))} in a pretend {game.Game.Name}, as {ctx.Platform switch { "proton" => "the Windows game on Linux", "linux" => "the Linux version", _ => "on Windows" }}.");
-            if (from is null && mods.Any(m => m.Manifest.Install.Any(op => op is PatchOp or DeltaOp or ArchiveOp { Create: false } or DeriveOp)))
+            if (from is null && mods.Any(m => m.Manifest.Install.Any(op => op is PatchOp or DeltaOp or ArchiveOp { Create: false } or DeriveOp or BuildOp)))
                 Console.WriteLine("These mods patch files of the game. A pretend game doesn't have them: name a real game folder with --from to copy them from.");
 
             Dictionary<string, string> Snapshot() =>
