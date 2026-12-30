@@ -364,7 +364,10 @@ differ the drawing is right. What changed:
   files are changed is left: the list of what Apply would do and the mods' folder went, the first as
   noise at every switch, the second because the selected mod's folder button opens it.
 - A plugin's page has the way back to its game and no Play of the manager's: a plugin that starts the
-  game its own way brings its own button.
+  game its own way brings its own button. Beside the page (under it in a narrow window) stands what the
+  plugin is, in the same form as a mod's details: what it is for, version, game, pages, what it makes for
+  mods, and the technical details, with a button to its folder and one to reload it (since 0.6.5; it used
+  to be one line under the title).
 
 How it was checked against the drawing is in `~/Modding/.Data/avalonia-from-an-html-drawing.md`.
 

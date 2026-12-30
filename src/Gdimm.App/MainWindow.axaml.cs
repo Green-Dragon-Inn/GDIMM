@@ -297,7 +297,8 @@ public partial class MainWindow : Window
         var room = MainScroll.Bounds.Width > 0 ? MainScroll.Bounds.Width : Width - NavWide;
         var inside = Math.Max(0, room - MainHost.Margin.Left - MainHost.Margin.Right);
         // the Library's tiles and the mod list use all the width there is; lines of text and settings get no longer than is easy to read
-        MainHost.Width = _page is "library" or "mods" ? double.NaN : Math.Min(inside, ReadingWidth);
+        // a plugin's page has the plugin's details beside it, and is that much wider
+        MainHost.Width = _page is "library" or "mods" ? double.NaN : Math.Min(inside, _page == "plugin" ? ReadingWidth + 12 + PluginPaneWidest : ReadingWidth);
         _fit?.Invoke(inside);
     }
 

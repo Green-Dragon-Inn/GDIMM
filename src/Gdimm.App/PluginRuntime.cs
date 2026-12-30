@@ -675,22 +675,95 @@ public partial class MainWindow
         var pluginPage = loaded.Pages[_pluginPage];
         // the way back to the game. Starting the game is the plugin's own business: it may have a way of its own to do that
         page.Children.Add(Crumb(_game.Game.Name));
-        page.Children.Add(Ui.Text(pluginPage.Title, "h1"));
-        page.Children.Add(Ui.Text($"{_game.Game.Name} · from the plugin {info.Name} {info.Version}" + (info.Authors.Count > 0 ? " by " + string.Join(", ", info.Authors) : ""), "t2").Margin(0, 2, 0, 12));
+        page.Children.Add(Ui.Text(pluginPage.Title, "h1").Margin(0, 0, 0, 12));
         if (ReloadNote(loaded) is { } reload) page.Children.Add(reload);
+
+        // what the plugin draws, and beside it what the plugin is: the same place a mod's details have on its game's page
+        var left = new StackPanel();
         _surfaceNotice = new ContentControl { Content = PluginNotice(loaded.Host!) };
-        page.Children.Add(_surfaceNotice);
+        left.Children.Add(_surfaceNotice);
         try
         {
             var surface = new PluginSurface(loaded.Host!);
             surface.Update(pluginPage.Build());
-            page.Children.Add(surface.Root);
+            left.Children.Add(surface.Root);
             (_surface, _surfaceHost, _surfacePage) = (surface, loaded.Host, _pluginPage);
         }
         catch (Exception e)
         {
-            page.Children.Add(Ui.Info("crit", "warn", Ui.Text($"{info.Name} ran into a problem drawing this page: {e.Message}")));
+            left.Children.Add(Ui.Info("crit", "warn", Ui.Text($"{info.Name} ran into a problem drawing this page: {e.Message}")));
         }
+        var pane = Ui.Card(PluginPane(loaded), round: true);
+        pane.VerticalAlignment = VerticalAlignment.Top;
+        var split = new Grid { ColumnDefinitions = new ColumnDefinitions("*"), RowDefinitions = new RowDefinitions("Auto,Auto") };
+        split.Children.Add(left);
+        split.Children.Add(pane);
+        page.Children.Add(split);
+        // beside the page while that leaves the page the room it was made for; under it in a narrower window
+        _fit = width =>
+        {
+            var paneWidth = Math.Clamp(Math.Round(width * 0.30), 290, PluginPaneWidest);
+            var beside = width - paneWidth - 12 >= 700;
+            split.ColumnDefinitions = beside ? [new ColumnDefinition(1, GridUnitType.Star), new ColumnDefinition(paneWidth, GridUnitType.Pixel)] : [new ColumnDefinition(1, GridUnitType.Star)];
+            Grid.SetColumn(pane, beside ? 1 : 0);
+            Grid.SetRow(pane, beside ? 0 : 1);
+            left.Margin = beside ? new Thickness(0, 0, 12, 0) : default;
+            pane.Margin = beside ? default : new Thickness(0, 16, 0, 0);
+        };
         return page;
+    }
+
+    internal const double PluginPaneWidest = 340;
+
+    /// <summary>
+    /// What a plugin is, in parts with names, like the details of a mod: what it is for, its version and who made it,
+    /// and under "Technical details" what the manager knows it by. It used to be one line under the page's title.
+    /// </summary>
+    Control PluginPane(PluginRuntime.Loaded loaded)
+    {
+        var info = loaded.Info;
+        var folder = Directory.Exists(info.Location) ? info.Location : System.IO.Path.GetDirectoryName(info.Location)!;
+        var pane = new StackPanel { Margin = new Thickness(0, 14, 0, 16) };
+
+        var head = new DockPanel { Margin = new Thickness(16, 0) };
+        var buttons = Ui.Row(8,
+            Ui.Btn(null, "folder", "ghost sm", () => OpenFolder(folder), "Show the plugin's files in their folder"),
+            Ui.Btn(null, "refresh", "ghost sm", () => ReloadPlugin(info.Id), "Reload the plugin: reads its files again and starts it afresh. What was typed into its pages is lost."));
+        buttons.VerticalAlignment = VerticalAlignment.Top;
+        DockPanel.SetDock(buttons, Dock.Right);
+        head.Children.Add(buttons);
+        head.Children.Add(Ui.Column(1, Ui.Text(info.Name, "h3"), Ui.Text(info.Authors.Count > 0 ? "by " + string.Join(", ", info.Authors) : info.Id, "cap")));
+        pane.Children.Add(head);
+        var under = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Margin = new Thickness(0, 12, 0, 12) };
+        under.Classes.Add("line");
+        pane.Children.Add(under);
+
+        var about = new StackPanel { Margin = new Thickness(16, 0) };
+        if (info.Description.Length > 0) about.Children.Add(Ui.Text(info.Description, "t2"));
+        var size = info.Files.Values.Sum(f => f.Size);
+        var pages = loaded.Pages?.Count ?? 0;
+        about.Children.Add(Ui.Kv(false,
+            ("Version", info.Version.ToString()),
+            ("For", info.Game.Name),
+            ("Pages", pages == 0 ? "none" : string.Join(", ", loaded.Pages!.Select(p => p.Title))),
+            ("Needs", info.MinManager is { } min ? $"GDIMM {min} or newer" : "Any version of GDIMM"),
+            ("Size", Ui.Size(size))).Margin(0, 14, 0, 0));
+        if (loaded.Instance is Gdimm.Plugins.IFileMaker maker && maker.Makes.Count > 0)
+        {
+            about.Children.Add(Ui.Sec("Makes for mods"));
+            about.Children.Add(Ui.Text("Files that have to fit one of the game's own, made again whenever a mod changes that one.", "small t3"));
+            about.Children.Add(Ui.Bullets(maker.Makes.Select(m => (m, false)), small: true).Margin(0, 6, 0, 0));
+        }
+        about.Children.Add(Ui.Sec("Technical details"));
+        about.Children.Add(Ui.Kv(true,
+            ("Plugin ID", info.Id),
+            ("Build", info.ContentId),
+            ("Library", info.AssemblyFile),
+            ("Class", info.TypeName),
+            ("Files", info.Files.Count.ToString()),
+            ("Updates", info.Updates ?? "no address given")));
+        about.Children.Add(PathLine(folder, "Where the plugin's files are").Margin(0, 10, 0, 0));
+        pane.Children.Add(about);
+        return pane;
     }
 }
