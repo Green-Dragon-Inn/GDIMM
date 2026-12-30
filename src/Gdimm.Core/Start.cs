@@ -92,7 +92,11 @@ public static class GameStart
         }
         catch (System.ComponentModel.Win32Exception e) when (OperatingSystem.IsWindows() && e.NativeErrorCode == NeedsAdministrator)
         {
-            // it is set to run as administrator: only Windows' own shell can start it then, and it asks the player first
+            // it is set to run as administrator: only Windows' own shell can start it then, and it asks the player first.
+            // What the shell starts doesn't get our environment. A plugin that gave one counts on it (which room to join),
+            // so starting without it would look like it worked and wouldn't have.
+            if (environment is { Count: > 0 })
+                throw new GdimmException($"{Path.GetFileName(program)} is set to run as administrator, and Windows then starts it without what this page has to tell it. Take that off: right-click the file, Properties, Compatibility, “Run this program as an administrator”.");
             var asked = new ProcessStartInfo { UseShellExecute = true, FileName = start.FileName, WorkingDirectory = start.WorkingDirectory };
             foreach (var argument in start.ArgumentList) asked.ArgumentList.Add(argument);
             try

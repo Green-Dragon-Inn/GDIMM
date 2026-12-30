@@ -100,6 +100,8 @@ public sealed class PluginRuntime(MainWindow window, Manager manager)
         if (game.Context is null) yield break;
         foreach (var loaded in _loaded.Values.Where(l => manager.Canon(l.Info.Game.Key) == game.Game.Key && l.Instance is not null).ToList())
         {
+            // the game as it is known now: its folder or its Wine prefix may have been chosen since the plugin made its pages
+            loaded.Host?.Follow(game.Context);
             if (loaded.Pages is null)
             {
                 try
@@ -134,13 +136,24 @@ public sealed class PluginHost(MainWindow window, PluginRuntime.Loaded plugin, G
     /// <summary>In the middle of something: not the moment to put a newer build in its place unasked.</summary>
     public bool Busy => Working > 0 || _dialog is not null;
 
-    public GameFacts Game { get; } = new(game.Game.Name, game.GameDir, game.Platform, game.PrefixDir, game.BuildId);
+    GameContext _game = game;
+    GameFacts? _facts;
+
+    /// <summary>The game was found somewhere else, or its prefix was chosen: what the plugin asks from here on is about that.</summary>
+    internal void Follow(GameContext now)
+    {
+        if (ReferenceEquals(now, _game)) return;
+        _game = now;
+        _facts = null;
+    }
+
+    public GameFacts Game => _facts ??= new(_game.Game.Name, _game.GameDir, _game.Platform, _game.PrefixDir, _game.BuildId);
 
     public System.Diagnostics.Process Start(string program, IEnumerable<string>? arguments = null, IReadOnlyDictionary<string, string>? environment = null)
     {
         try
         {
-            return GameStart.Run(game, program, arguments, environment);
+            return GameStart.Run(_game, program, arguments, environment);
         }
         catch (GdimmException e)
         {

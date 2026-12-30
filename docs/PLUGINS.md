@@ -133,6 +133,13 @@ a plugin that was written and tried on Windows starts the game on Linux too. `Pr
 - It throws with a sentence for the player when it can't be done: the file isn't there, Wine isn't
   installed, or the player hasn't chosen the game's Wine prefix yet. Show the message as it is.
 - A plugin that uses it says `"min_manager": "0.6.8"` in its plugin.json.
+- On Windows, a program that is set to run as administrator is started through Windows itself, which
+  asks the player. It can't be given environment variables then: with a third argument the call
+  throws and says what to switch off.
+
+Read `host.Game` when it is needed and don't keep its values from the constructor: the player can
+choose another game folder or Wine prefix while the page is open, and from 0.6.9 `host.Game` and
+`host.Start` are about the game as it is known now.
 
 A plugin that needs more than this on Linux (its own choice of Proton, its own Wine settings) reads
 `host.Game.Platform` (`"proton"` for a Windows game on Linux) and `host.Game.PrefixDir`, and builds
