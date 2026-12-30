@@ -119,8 +119,8 @@ same way, or players see two games.
 
 **The game's pictures.** Add `"icon": "art/icon.png", "banner": "art/banner.jpg"` to `"game"`. Ours are
 in [`../art/`](../art), a folder per game, 128×128 and 924×348: use those, so that every mod for a game
-brings the same ones. For a game that isn't there, add it to `art/make.sh` with the address of the
-publisher's store art. Sizes and limits: [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md).
+brings the same ones. For a game that isn't there, add it to `art/make.sh`; [`art/README.md`](../art/README.md)
+says where ours come from and how to find the addresses. Sizes and limits: [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md).
 
 ## The steps, by what you are trying to do
 

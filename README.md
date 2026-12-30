@@ -130,7 +130,7 @@ dotnet run --project src/Gdimm.App
 | `plugins/supcom2-support` | Supreme Commander 2: the plugin that makes the game's `.enc` stamp, and the converter for mods made for the old SupCom 2 Mod Manager |
 | `tests/Gdimm.Tests` | each test builds a pretend game in a temporary folder |
 | `examples/` | manifests for mods we already have; their files come from `../Third-Party` |
-| `art/` | the games' icons and banners that go into our packages; `art/make.sh` makes them and says where each comes from |
+| `art/` | the games' icons and banners that go into our packages; `art/make.sh` makes them, and [`art/README.md`](art/README.md) says where each comes from and how to find them for a new game |
 | `games.json` | the ids we use for games; `gdimm-cli pack` checks mods against it |
 
 ## Status

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Makes the pictures in this folder from the publishers' own store art:  art/make.sh EMPTY-DOWNLOAD-FOLDER
+# Makes the pictures in this folder from the games' store art:  art/make.sh EMPTY-DOWNLOAD-FOLDER
+# README.md beside this says in words what each one is, and how to find the addresses for a new game.
 # Icons are 128×128 at most (never enlarged), banners 924×348 (four times Steam's small capsule, 231×87).
 # The addresses below are the record of where each picture comes from. Needs curl and ImageMagick.
 set -euo pipefail
