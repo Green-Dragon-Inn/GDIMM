@@ -27,13 +27,18 @@ public sealed record FileEntry
     /// built to know that it would come out the same.
     /// </summary>
     public string? Recipe { get; init; }
+    /// <summary>
+    /// For a file that only "ini" steps change: the keys they set, to what, and what was there before, so that a file the game has
+    /// saved since can be told apart into the player's settings and the mods'. Null for other files, and in records that older managers wrote.
+    /// </summary>
+    public IReadOnlyList<IniKey>? IniKeys { get; init; }
 
     public string Key => Root + ":" + Rel.ToLowerInvariant();
     public string Shown => "{" + Root + "}/" + Rel;
 
     public bool SameAs(FileEntry? other) =>
         other is not null && Root == other.Root && Rel == other.Rel && Original == other.Original && DeployedSha == other.DeployedSha &&
-        Config == other.Config && Recipe == other.Recipe && Owners.SequenceEqual(other.Owners);      // not Customized: the file itself shows that, until the manager next writes it
+        Config == other.Config && Recipe == other.Recipe && (IniKeys ?? []).SequenceEqual(other.IniKeys ?? []) && Owners.SequenceEqual(other.Owners);      // not Customized: the file itself shows that, until the manager next writes it
 
     public JsonObject ToJson() => new()
     {
@@ -42,6 +47,7 @@ public sealed record FileEntry
         ["deployed"] = DeployedSha, ["size"] = DeployedSize,
         ["owners"] = new JsonArray([.. Owners.Select(o => (JsonNode)o)]),
         ["config"] = Config, ["customized"] = Customized, ["recipe"] = Recipe,
+        ["ini"] = IniKeys is null ? null : new JsonArray([.. IniKeys.Select(k => (JsonNode)new JsonObject { ["section"] = k.Section, ["key"] = k.Key, ["before"] = k.Before, ["new_section"] = k.NewSection, ["set"] = k.Set })]),
     };
 
     public static FileEntry FromJson(JsonObject o) => new()
@@ -51,6 +57,7 @@ public sealed record FileEntry
         DeployedSha = o["deployed"]!.GetValue<string>(), DeployedSize = o["size"]?.GetValue<long>() ?? 0,
         Owners = [.. (o["owners"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
         Config = o["config"]?.GetValue<bool>() ?? false, Customized = o["customized"]?.GetValue<bool>() ?? false, Recipe = o["recipe"]?.GetValue<string>(),
+        IniKeys = o["ini"] is not JsonArray ini ? null : [.. ini.Select(k => new IniKey(k!["section"]!.GetValue<string>(), k["key"]!.GetValue<string>(), k["before"]?.GetValue<string>(), k["new_section"]!.GetValue<bool>(), k["set"]?.GetValue<string>()))],
     };
 }
 
@@ -151,7 +158,7 @@ public sealed class GameState
                 {
                     if (onDisk == planned.DeployedSha) Files[key] = planned;
                 }
-                else if (onDisk == (current!.Original?.Sha256 ?? "")) Files.Remove(key);
+                else if (onDisk == (o["back_to"]?.GetValue<string>() ?? current!.Original?.Sha256 ?? "")) Files.Remove(key);
             }
             catch (Exception e) when (e is JsonException or NullReferenceException or InvalidOperationException or GdimmException) { }
         }

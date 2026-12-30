@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Text;
 
 namespace Gdimm.Core;
@@ -272,10 +273,71 @@ public static class Delta
     }
 }
 
+/// <summary>A value that mods set in an .ini file, and what was there before them.</summary>
+/// <param name="Before">The value the file had without mods; null when it had no such key.</param>
+/// <param name="NewSection">The file had no such section: it goes with the last thing in it.</param>
+/// <param name="Set">The value the mods gave it, as it stands in the file; null in a record that doesn't say.</param>
+public sealed record IniKey(string Section, string Key, string? Before, bool NewSection, string? Set);
+
 /// <summary>Sets values in an .ini/.cfg file and leaves every other line, comment and the line endings as they were.</summary>
 public static class IniEditor
 {
     public static byte[] Apply(byte[] original, IEnumerable<(string Section, string Key, string Value)> changes)
+    {
+        var file = Read(original);
+        foreach (var (section, key, value) in changes) Set(file.Lines, section, key, value);
+        return Write(file);
+    }
+
+    /// <summary>What a file has under the keys that mods set, without the mods and with them. original: null when there is no such file.</summary>
+    public static List<IniKey> Compare(byte[]? original, byte[] modded, IEnumerable<(string Section, string Key)> keys)
+    {
+        var lines = original is null ? [] : Read(original).Lines;
+        var with = Read(modded).Lines;
+        var result = new List<IniKey>();
+        foreach (var (section, key) in keys)
+        {
+            if (result.Any(r => r.Section.Equals(section, StringComparison.OrdinalIgnoreCase) && r.Key.Equals(key, StringComparison.OrdinalIgnoreCase))) continue;
+            result.Add(new IniKey(section, key, ValueOf(lines, section, key), FindSection(lines, section) is null, ValueOf(with, section, key)));
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// The file as it is now, with each of these keys as it was before the mods: its old value, or gone when there was none.
+    /// A key that no longer has the value the mods gave it was changed by the player or the game: it stays as it is.
+    /// </summary>
+    /// <param name="original">The file as it was before the mods, if there is one: it tells how letters like é are to be written when none are left in the file.</param>
+    public static byte[] TakeOut(byte[] now, IReadOnlyList<IniKey> keys, byte[]? original)
+    {
+        var file = Read(now);
+        if (now.All(b => b < 0x80) && original is not null && Read(original).Encoding is UTF8Encoding { Preamble.Length: 0 } utf8) file = file with { Encoding = utf8 };
+        var lines = file.Lines;
+        foreach (var known in keys)
+        {
+            var value = ValueOf(lines, known.Section, known.Key);
+            if (known.Set is not null && value is not null && !SameValue(value, known.Set)) continue;
+            if (known.Before is not null)
+            {
+                if (known.Set is not null && value is null) continue;      // taken out by the player or the game
+                Set(lines, known.Section, known.Key, known.Before);
+                continue;
+            }
+            if (FindSection(lines, known.Section) is not { } section) continue;
+            var (start, end) = section;
+            for (int at; (at = FindKey(lines, start, end, known.Key)) >= 0; end--) lines.RemoveAt(at);
+            if (!known.NewSection || lines[start..end].Any(l => l.Trim().Length > 0)) continue;
+            // the section came with the mods and nothing else is in it: it goes, with the empty line that was put before it
+            var last = end == lines.Count;
+            lines.RemoveRange(start - 1, end - start + 1);
+            if (last && lines.Count > 0 && lines[^1].Trim().Length == 0) lines.RemoveAt(lines.Count - 1);
+        }
+        return Write(file);
+    }
+
+    sealed record IniText(List<string> Lines, Encoding Encoding, string NewLine, bool EndsWithNewLine);
+
+    static IniText Read(byte[] original)
     {
         Encoding encoding = Encoding.Latin1;      // keeps every byte of a file that has no byte-order mark
         var skip = 0;
@@ -288,56 +350,76 @@ public static class IniEditor
         var lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
         var endsWithNewline = text.EndsWith('\n');
         if (endsWithNewline || text.Length == 0) lines.RemoveAt(lines.Count - 1);
+        return new IniText(lines, encoding, newline, endsWithNewline || original.Length == 0);
+    }
 
-        foreach (var (section, key, value) in changes)
+    static byte[] Write(IniText file)
+    {
+        var result = string.Join(file.NewLine, file.Lines) + (file.EndsWithNewLine && file.Lines.Count > 0 ? file.NewLine : "");
+        return [.. file.Encoding.GetPreamble(), .. file.Encoding.GetBytes(result)];
+    }
+
+    /// <summary>The lines of a section, [Start, End), without its header; the section "" is what comes before the first header.</summary>
+    static (int Start, int End)? FindSection(List<string> lines, string section)
+    {
+        var start = 0;
+        if (section.Length > 0)
         {
-            // the lines of the section: [start, end)
-            var start = 0;
-            var found = section.Length == 0;
-            if (!found)
-            {
-                for (var i = 0; i < lines.Count; i++)
-                {
-                    var t = lines[i].Trim();
-                    if (t.StartsWith('[') && t.EndsWith(']') && t[1..^1].Trim().Equals(section, StringComparison.OrdinalIgnoreCase))
-                    {
-                        start = i + 1;
-                        found = true;
-                        break;
-                    }
-                }
-            }
-            if (!found)
-            {
-                if (lines.Count > 0 && lines[^1].Trim().Length > 0) lines.Add("");
-                lines.Add("[" + section + "]");
-                lines.Add(key + "=" + value);
-                continue;
-            }
-            var end = start;
-            while (end < lines.Count && !lines[end].TrimStart().StartsWith('[')) end++;
-
-            var set = false;
-            for (var i = start; i < end && !set; i++)
-            {
-                var line = lines[i];
-                var trimmed = line.TrimStart();
-                if (trimmed.StartsWith(';') || trimmed.StartsWith('#') || trimmed.StartsWith("//")) continue;
-                var eq = line.IndexOf('=');
-                if (eq < 0 || !line[..eq].Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) continue;
-                var afterEq = line[(eq + 1)..];
-                var padding = afterEq.Length - afterEq.TrimStart().Length;
-                lines[i] = line[..(eq + 1)] + afterEq[..padding] + value;
-                set = true;
-            }
-            if (set) continue;
-            var insertAt = end;
-            while (insertAt > start && lines[insertAt - 1].Trim().Length == 0) insertAt--;
-            lines.Insert(insertAt, key + "=" + value);
+            start = 1 + lines.FindIndex(l => l.Trim() is var t && t.StartsWith('[') && t.EndsWith(']') && t[1..^1].Trim().Equals(section, StringComparison.OrdinalIgnoreCase));
+            if (start == 0) return null;
         }
+        var end = start;
+        while (end < lines.Count && !lines[end].TrimStart().StartsWith('[')) end++;
+        return (start, end);
+    }
 
-        var result = string.Join(newline, lines) + (endsWithNewline || original.Length == 0 ? newline : "");
-        return [.. encoding.GetPreamble(), .. encoding.GetBytes(result)];
+    static string? ValueOf(List<string> lines, string section, string key) =>
+        FindSection(lines, section) is { } s && FindKey(lines, s.Start, s.End, key) is >= 0 and var at ? lines[at][(lines[at].IndexOf('=') + 1)..].TrimStart() : null;
+
+    /// <summary>A game that saves its settings may write a value it left alone in its own way: 110 as 110.000000, true as True, x as "x".</summary>
+    static bool SameValue(string a, string b)
+    {
+        (a, b) = (Bare(a), Bare(b));
+        return a.Equals(b, StringComparison.OrdinalIgnoreCase) || Number(a) is { } x && Number(b) is { } y && x == y;
+        static string Bare(string v) => v.Trim() is ['"', .., '"'] quoted ? quoted[1..^1] : v.Trim();
+        static double? Number(string v) => double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var n) ? n : null;
+    }
+
+    static int FindKey(List<string> lines, int start, int end, string key)
+    {
+        for (var i = start; i < end; i++)
+        {
+            var line = lines[i];
+            var trimmed = line.TrimStart();
+            if (trimmed.StartsWith(';') || trimmed.StartsWith('#') || trimmed.StartsWith("//")) continue;
+            var eq = line.IndexOf('=');
+            if (eq >= 0 && line[..eq].Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) return i;
+        }
+        return -1;
+    }
+
+    static void Set(List<string> lines, string section, string key, string value)
+    {
+        if (FindSection(lines, section) is not { } found)
+        {
+            if (lines.Count > 0 && lines[^1].Trim().Length > 0) lines.Add("");
+            lines.Add("[" + section + "]");
+            lines.Add(key + "=" + value);
+            return;
+        }
+        var (start, end) = found;
+        var at = FindKey(lines, start, end, key);
+        if (at >= 0)
+        {
+            var eq = lines[at].IndexOf('=');
+            var afterEq = lines[at][(eq + 1)..];
+            var padding = afterEq.Length - afterEq.TrimStart().Length;
+            lines[at] = lines[at][..(eq + 1)] + afterEq[..padding] + value;
+            return;
+        }
+        var insertAt = end;
+        while (insertAt > start && lines[insertAt - 1].Trim().Length == 0) insertAt--;
+        lines.Insert(insertAt, key + "=" + value);
     }
 
     static bool IsUtf8(byte[] data)

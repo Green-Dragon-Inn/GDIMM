@@ -83,6 +83,8 @@ public sealed class Plan
     internal Dictionary<string, FileEntry?> EntryUpdates { get; } = [];
     internal List<(string Dll, string? Value)> OverrideEdits { get; } = [];
     internal Dictionary<string, OverrideEntry> NewOverrides { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Originals that were worked out instead of found in the game, by hash: Apply stores them with the others.</summary>
+    internal Dictionary<string, byte[]> NewOriginals { get; } = [];
     internal bool AppliedChanged { get; set; }
 
     public bool CanApply => Problems.All(p => p.Severity != Severity.Blocking);
@@ -337,6 +339,30 @@ public static class Planner
             }
         }
 
+        // Steam knows the game's version: the same as at the last Apply means no update has replaced any file since
+        var sameBuild = ctx.Game.SteamAppId is not null && !string.IsNullOrEmpty(ctx.BuildId) && ctx.BuildId == state.BuildId;
+        // a file that only "ini" steps change and that the game has saved since: as it is now, with the keys that still
+        // have the mods' values as they were before the mods. Null when it isn't such a file, or when it isn't known which keys the mods had set
+        Content? WithoutIniKeys(FileEntry known, string path)
+        {
+            var steps = chains.GetValueOrDefault(known.Key)?.Steps ?? [];
+            if (!OnlyIni(steps)) return null;
+            var backup = known.Original is null ? null : GameState.BackupFile(ctx, known.Original.Sha256);
+            var before = File.Exists(backup) ? File.ReadAllBytes(backup) : null;
+            var keys = known.IniKeys;
+            if (keys is null)
+            {
+                // a record from an older manager: the mods' steps tell, if they are still the ones that made the file
+                if (steps.Count == 0 || known.Original is not null && before is null) return null;
+                var made = steps.Aggregate(before ?? [], (data, step) => Transform((Xform)step, data, known.Shown));
+                if (Hashing.Sha256(made) != known.DeployedSha) return null;
+                keys = IniKeysOf(steps, before, made);
+            }
+            var without = IniEditor.TakeOut(File.ReadAllBytes(path), keys, before);
+            if (known.Original is null && without.All(b => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')) return new Absent();      // the mods made it, and nothing else is in it
+            return new InMemory(without, Hashing.Sha256(without));
+        }
+
         // ---- what plugins build: which of the game's files each will write, from all the files it was given
         // the game's own version of a file, whatever is in its place now: what a plugin builds from
         Content OriginalOf(TargetPath wanted)
@@ -348,8 +374,12 @@ public static class Planner
             var now = hashes.Of(path);
             Content AsItIs() => now is null ? new Absent() : new OnDisk(path, now.Value.Sha, now.Value.Size);
             if (known is null) return AsItIs();
-            // changed since the last Apply (Steam put its own back, a game update): what is there now is the game's own
-            if (!known.Config && (now?.Sha ?? "") != known.DeployedSha) return AsItIs();
+            // changed since the last Apply: the same rules as below, file by file
+            if (!known.Config && (now?.Sha ?? "") != known.DeployedSha && now?.Sha != known.Original?.Sha256)
+            {
+                if (now is not null && WithoutIniKeys(known, path) is { } without) return without;
+                if (!sameBuild) return AsItIs();
+            }
             if (known.Original is null) return new Absent();
             if (now?.Sha == known.Original.Sha256) return AsItIs();
             return File.Exists(GameState.BackupFile(ctx, known.Original.Sha256)) ? new InBackup(known.Original.Sha256, known.Original.Size) : new Absent();
@@ -374,6 +404,7 @@ public static class Planner
                 {
                     OnDisk d => File.OpenRead(d.Path),
                     InBackup b => File.OpenRead(GameState.BackupFile(ctx, b.Sha)),
+                    InMemory m => new MemoryStream(m.Data, writable: false),
                     _ => null,
                 };
             }
@@ -459,6 +490,7 @@ public static class Planner
             }
             var diskSha = disk?.Sha ?? "";
             var recorded = entry;
+            InMemory? settled = null;      // the original, when it was worked out from a file the game has saved
 
             // has something else changed the file since the last Apply?
             if (entry is not null && !entry.Config && diskSha != entry.DeployedSha)
@@ -467,6 +499,16 @@ public static class Planner
                     plan.Notes.Add($"{entry.Shown} is the game's own file again (Steam's \"Verify integrity\" does that).");
                 else if (entry.Original is null && disk is null)
                     plan.Notes.Add($"{entry.Shown} is gone. Something outside GDIMM deleted it; antivirus programs do that to mod files.");
+                else if (disk is not null && WithoutIniKeys(entry, abs) is { } without)
+                {
+                    plan.Notes.Add($"{entry.Shown} was changed outside GDIMM (games save their settings like that). Those changes are kept; a value that a mod sets is the mod's for as long as the mod is on.");
+                    settled = without as InMemory;
+                    entry = entry with { Original = settled is null ? null : new OriginalInfo(settled.Sha, settled.Data.Length) };
+                }
+                else if (sameBuild)
+                    plan.Notes.Add($"{entry.Shown} was {(disk is null ? "deleted" : "changed")} outside GDIMM, and Steam hasn't updated the game since the last Apply. " +
+                        (chain is not null ? "Apply puts the mods' version back" + (entry.Original is null ? "." : "; the original that GDIMM saved is kept.")
+                        : entry.Original is null ? "The game has no such file of its own, so Apply takes it out." : "Apply puts back the original that GDIMM saved."));
                 else
                 {
                     plan.Notes.Add($"{entry.Shown} was changed outside GDIMM (a game update?). The file as it is now counts as the game's own from here on.");
@@ -479,6 +521,7 @@ public static class Planner
             if (entry is null) original = disk is null ? new Absent() : new OnDisk(abs, disk.Value.Sha, disk.Value.Size);
             else if (entry.Original is null) original = new Absent();
             else if (diskSha == entry.Original.Sha256) original = new OnDisk(abs, entry.Original.Sha256, entry.Original.Size);
+            else if (settled is not null) original = settled;
             else
             {
                 original = new InBackup(entry.Original.Sha256, entry.Original.Size);
@@ -493,6 +536,7 @@ public static class Planner
             {
                 OnDisk d => new OriginalInfo(d.Sha, d.Size),
                 InBackup b => new OriginalInfo(b.Sha, b.Size),
+                InMemory m => new OriginalInfo(m.Sha, m.Data.Length),
                 _ => null,
             };
 
@@ -729,11 +773,12 @@ public static class Planner
                     plan.Actions.Add(new FileAction(key, abs, target, original, null, null));
                     plan.Changes.Add(original is Absent
                         ? new Change(ChangeKind.Delete, recorded.Shown, "")
-                        : new Change(ChangeKind.Restore, recorded.Shown, "the game's own file"));
+                        : new Change(ChangeKind.Restore, recorded.Shown, original is InMemory ? "as it is now, without the mods' values" : "the game's own file"));
                 }
                 continue;
             }
 
+            if (original is InMemory computed) plan.NewOriginals[computed.Sha] = computed.Data;
             var keptTheirs = current is OnDisk;      // only a player-edited config gets here still on disk
             var newEntry = new FileEntry
             {
@@ -742,6 +787,7 @@ public static class Planner
                 DeployedSha = keptTheirs ? recorded?.DeployedSha ?? wantedSha : wantedSha,
                 DeployedSize = keptTheirs ? recorded?.DeployedSize ?? SizeOf(current) : SizeOf(current),
                 Owners = owners, Config = config, Customized = entry?.Customized ?? false, Recipe = (current as Made)?.Recipe,
+                IniKeys = OnlyIni(steps) ? IniKeysOf(steps, original is Absent ? null : Materialize(original, ctx), Materialize(current, ctx)) : null,
             };
             if (diskSha == wantedSha)
             {
@@ -917,6 +963,12 @@ public static class Planner
             throw Unreadable();
         }
     }
+
+    static bool OnlyIni(List<Contribution> steps) => steps.All(s => s is Xform { Op: IniOp });
+
+    /// <summary>The keys that these "ini" steps set, with what the file has there without mods and with them.</summary>
+    static List<IniKey> IniKeysOf(List<Contribution> steps, byte[]? original, byte[] modded) =>
+        IniEditor.Compare(original, modded, steps.SelectMany(s => ((IniOp)((Xform)s).Op).Set).Select(s => (s.Section, s.Key)));
 
     internal static byte[] Materialize(Content content, GameContext ctx) => content switch
     {

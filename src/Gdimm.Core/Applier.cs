@@ -22,6 +22,9 @@ public static class Applier
         {
             Directory.CreateDirectory(originals);
             if (OperatingSystem.IsWindows()) File.SetAttributes(ctx.StateDir, File.GetAttributes(ctx.StateDir) | FileAttributes.Hidden);
+            // originals that no file of the game holds as such (settings the game saved, without the mods' values): kept before any record names them
+            foreach (var (sha, data) in plan.NewOriginals)
+                if (!File.Exists(GameState.BackupFile(ctx, sha))) AtomicFile.WriteAllBytes(GameState.BackupFile(ctx, sha), data);
             using (var journal = new StreamWriter(new FileStream(GameState.JournalFile(ctx), FileMode.Append, FileAccess.Write, FileShare.Read)))
             {
                 void Log(JsonObject line)
@@ -87,7 +90,9 @@ public static class Applier
                             File.Move(backup + ".gdimm-new", backup, overwrite: true);
                         }
                     }
-                    Log(new JsonObject { ["key"] = action.Key, ["entry"] = action.NewEntry?.ToJson() });
+                    var line = new JsonObject { ["key"] = action.Key, ["entry"] = action.NewEntry?.ToJson() };
+                    if (action.NewEntry is null) line["back_to"] = Planner.ShaOf(action.Source);      // not always the original on record: see NewOriginals
+                    Log(line);
 
                     if (action.Source is Absent)
                     {
