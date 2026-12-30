@@ -396,12 +396,17 @@ public partial class MainWindow : Window
             foreach (var (plugin, index, page) in _plugins.PagesFor(game))
             {
                 var id = plugin.Id;
-                NavTop.Children.Add(Item(page.Title, Ui.Icon("plug"), _page == "plugin" && _pluginId == id && _pluginPage == index, () =>
+                // a plugin whose newer build waits to be started has a yellow sign here, too
+                var waits = _plugins.Get(id) is { } running ? WaitingWords(running) : null;
+                var sign = waits is null ? null : Ui.Icon("warn", 14, "warnc").With(i => ToolTip.SetTip(i, waits + " Reload it on its page."));
+                var item = Item(page.Title, waits is not null && _navNarrow ? Ui.Icon("warn", 16, "warnc") : Ui.Icon("plug"), _page == "plugin" && _pluginId == id && _pluginPage == index, () =>
                 {
                     _pluginId = id;
                     _pluginPage = index;
                     Go("plugin");
-                }, sub: true));
+                }, sign, sub: true);
+                if (waits is not null) ToolTip.SetTip(item, $"{page.Title}\n{waits} Reload it on its page.");
+                NavTop.Children.Add(item);
             }
         }
         NavBottom.Children.Add(Item("Settings", Ui.Icon("gear"), _page == "options", () => Go("options")));
@@ -409,6 +414,12 @@ public partial class MainWindow : Window
 
     void RenderStatus()
     {
+        // a plugin whose newer build waits to be started is named here on every page, for as long as it waits
+        var waiting = _plugins.AllWaiting;
+        StatusNote.Content = waiting.Count == 0 ? null : Ui.Row(5, Ui.Icon("warn", 12, "warnc"),
+            Ui.Text(waiting.Count == 1 ? $"{waiting[0].Info.Name} needs a reload" : $"{waiting.Count} plugins need a reload", "small warn", wrap: false)
+                .With(t => t.VerticalAlignment = VerticalAlignment.Center));
+        ToolTip.SetTip(StatusNote, waiting.Count == 0 ? null : string.Join("\n", waiting.Select(WaitingWords)));
         if (_said is not null) StatusLeft.Text = _said;
         else if (_game is null) StatusLeft.Text = "No mods yet";
         else
@@ -529,6 +540,7 @@ public partial class MainWindow : Window
         string? key = null;
         string? modId = null;
         var pluginAdded = false;
+        var plugins = new List<string>();
         foreach (var path in paths)
         {
             try
@@ -548,6 +560,17 @@ public partial class MainWindow : Window
                     key = result.GameKey;
                     modId = result.ModId ?? modId;
                     pluginAdded |= result.Plugin is not null;
+                    if (result.Plugin is { } added)
+                    {
+                        // a newer build of a plugin that is running takes its place at once, unless the old one is in the middle of something
+                        if (_plugins.Waiting(added.Id) is null) continue;
+                        if (_plugins.Busy(added.Id)) messages[^1] += " The old one is in the middle of something: reload it on its page when it is done.";
+                        else
+                        {
+                            plugins.Add(added.Id);
+                            messages[^1] += " It is running now.";
+                        }
+                    }
                 }
             }
             catch (GdimmException e)
@@ -563,6 +586,7 @@ public partial class MainWindow : Window
         }
         if (messages.Count == 0) return;
         _manager.Refresh();
+        foreach (var id in plugins) ReloadPlugin(id, say: false);
         if (pluginAdded) _plugins.Reload();
         if (key is not null) _gameKey = key;
         if (modId is not null) _sel = modId;

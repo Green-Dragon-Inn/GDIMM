@@ -250,8 +250,13 @@ The decisions in it:
   and fast typing lost the keyboard partway through a pasted code.
 - **The window is no longer trimmed.** A plugin may use any part of .NET, so the manager has to carry
   all of it: 48 MB instead of 38. The command line loads nothing and stays trimmed.
-- **Nothing is unloaded.** A new plugin works at once. A newer version of a running one is used from
-  the next start; its file is read into memory, so it can be replaced while the manager runs.
+- **Nothing is unloaded, and nothing needs a restart** (since 0.6.4; before, a newer version of a running plugin
+  was used from the next start, and the line that said so was easy to miss). A plugin's library is read into memory
+  into a room of its own (an `AssemblyLoadContext`), so its file can be replaced while the manager runs, and a newer
+  build can be read into a second room beside it. So a newer version takes the running one's place at once
+  (`PluginRuntime.Restart`): the old one is told (`Dispose`, where it has one), is asked for nothing any more, and
+  stays in memory until the manager ends. When the old one is in the middle of something it isn't replaced unasked:
+  its page then says so in yellow for as long as it is true, with "Reload plugin".
 
 The ATS plugin is the test of all this. The launcher's logic (`launcher/windows/Core.cs` in the
 American Truck Sim project, about 1,600 lines) is compiled into the plugin **unchanged**; the page

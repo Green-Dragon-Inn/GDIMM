@@ -116,9 +116,20 @@ gdimm-cli inspect "My Plugin 0.1.0.gdiplugin"
 build is labelled, and a released version number can't be used again for other contents.
 
 A friend adds the file like a mod (drops it on the window, or `gdimm-cli add`). The plugin's game then
-has its pages under it in the list on the left. A new plugin works at once; a newer version of one
-that is already running is used from the next start of the manager. Plugins are listed, and removed,
-under Settings.
+has its pages under it in the list on the left. A new plugin works at once. So does a newer version
+of one that is running: the manager starts it afresh in the old one's place, without being started
+again itself. Its pages are made again, so what was typed into them is gone. Plugins are listed, and
+removed, under Settings.
+
+When the old one is in the middle of something at that moment (a button of its is still working, a
+window of its is open), it is left alone: its page then has a yellow note with a "Reload plugin"
+button, its entry in the list a yellow sign, and the line at the bottom says so, until the player
+reloads it. The same shows when the plugin's files were changed behind the manager's back, which is
+what a plugin's maker does all day: build into the plugins folder, "Refresh games", "Reload plugin".
+
+**If your plugin keeps something going** (a timer, a thread, a file it holds open), let its class or
+a page implement `IDisposable`. `Dispose` is called on the old one when a newer one takes its place.
+Without it the old one's timer just keeps firing into nothing until the manager is closed.
 
 ## Making a file for the manager
 

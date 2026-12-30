@@ -251,21 +251,27 @@ public partial class MainWindow
             var id = plugin.Id;
             var state = _plugins.ErrorOf(id) is { } error ? "Couldn't be started: " + error : null;
             var by = plugin.Authors.Count > 0 ? " · by " + string.Join(", ", plugin.Authors) : "";
-            var row = Ui.SetRow($"{plugin.Name} {plugin.Version}", state ?? $"For {plugin.Game.Name}{by}. {plugin.Description}",
-                Ui.Btn("Remove", "trash", click: async () =>
+            // this build is installed and an older one is still running: the row says so until it is reloaded
+            var waits = _plugins.Get(id) is { } running ? WaitingWords(running) : null;
+            if (waits is not null) state ??= waits + " Reload it to use the new one.";
+            var remove = Ui.Btn("Remove", "trash", click: async () =>
                 {
                     if (!await Confirm("Remove the plugin?", $"{plugin.Name} is taken out of the manager. What it made (its saves, its settings) stays where it is.", "Remove")) return;
                     try
                     {
                         _manager.RemovePlugin(id);
-                        Say($"{plugin.Name} was removed. Its pages are gone after the manager is started again.");
+                        ReloadPlugin(id, say: false);      // it is gone at once, pages and all
+                        Say($"{plugin.Name} was removed.");
                     }
                     catch (GdimmException e)
                     {
                         Say(e.Message);
                     }
                     Render();
-                }),
+                });
+            Control controls = waits is null ? remove
+                : Ui.Row(8, Ui.Pill("Needs a reload", "warn", "warn", waits), Ui.Btn("Reload", "refresh", "accent", () => ReloadPlugin(id)), remove);
+            var row = Ui.SetRow($"{plugin.Name} {plugin.Version}", state ?? $"For {plugin.Game.Name}{by}. {plugin.Description}", controls,
                 _adv ? $"{plugin.Id} · build {plugin.ContentId} · {plugin.Location}" : null);
             page.Children.Add(row);
         }

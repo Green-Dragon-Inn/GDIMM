@@ -14,7 +14,8 @@ namespace Gdimm.App;
 
 /// <summary>
 /// Loads the plugins that were added and keeps them running. A plugin is a .NET library in its own folder; it is read
-/// into memory, so its file is free to be replaced by a newer version while the manager runs.
+/// into memory, so its file is free to be replaced by a newer version while the manager runs. The newer version is
+/// then started in the old one's place (Restart): at once when the old one is idle, else when the player says so.
 /// </summary>
 public sealed class PluginRuntime(MainWindow window, Manager manager)
 {
@@ -29,7 +30,7 @@ public sealed class PluginRuntime(MainWindow window, Manager manager)
 
     readonly Dictionary<string, Loaded> _loaded = [];
 
-    /// <summary>Takes in plugins that were added since. One that is already running keeps running as it is until the next start.</summary>
+    /// <summary>Takes in plugins that were added since. One that is already running keeps running as it is: see Restart.</summary>
     public void Reload()
     {
         foreach (var info in manager.Plugins())
@@ -49,6 +50,46 @@ public sealed class PluginRuntime(MainWindow window, Manager manager)
     }
 
     public string? ErrorOf(string id) => _loaded.GetValueOrDefault(id)?.Error;
+
+    /// <summary>
+    /// What differs between a plugin that is running and what is installed: another build of it was added since
+    /// (Newer), or it was removed. null when what runs is what is installed. The player sees it as a yellow sign
+    /// until the plugin is started afresh.
+    /// </summary>
+    public (PluginInfo? Newer, bool Removed)? Waiting(string id)
+    {
+        if (!_loaded.TryGetValue(id, out var running)) return null;
+        if (manager.Plugins().FirstOrDefault(p => p.Id == id) is not { } installed) return (null, true);
+        // the version counts too: two releases can have the same library and differ in what they say about themselves
+        return installed.ContentId != running.Info.ContentId || !installed.Version.Equals(running.Info.Version) ? (installed, false) : null;
+    }
+
+    /// <summary>The plugins that run in another build than the one installed, or run though they were removed.</summary>
+    public IReadOnlyList<Loaded> AllWaiting => [.. _loaded.Values.Where(l => Waiting(l.Info.Id) is not null)];
+
+    /// <summary>The plugin is in the middle of something: a button of its is still working, or a window of its is open.</summary>
+    public bool Busy(string id) => _loaded.GetValueOrDefault(id)?.Host?.Busy == true;
+
+    /// <summary>
+    /// Starts a plugin afresh from the files that are installed now: its pages are made again the next time its game
+    /// shows. The one that ran is told (Dispose, where it has one) and then no longer asked for anything; what it was
+    /// in the middle of ends by itself, and what the player had typed into its pages is gone. A plugin that was
+    /// removed is simply gone after this.
+    /// </summary>
+    public void Restart(string id)
+    {
+        if (_loaded.Remove(id, out var old))
+        {
+            try
+            {
+                old.Host?.CloseDialog();
+                foreach (var part in (old.Pages ?? []).Cast<object?>().Append(old.Instance).OfType<IDisposable>()) part.Dispose();
+            }
+            catch (Exception) { }      // it is on its way out: what it throws now changes nothing
+        }
+        PluginCode.Forget(id);
+        Reload();
+    }
 
     public Loaded? Get(string? id) => id is null ? null : _loaded.GetValueOrDefault(id);
 
@@ -87,6 +128,11 @@ public sealed class PluginHost(MainWindow window, PluginRuntime.Loaded plugin, G
     bool _refreshQueued;
 
     public (string Text, bool Problem)? Notice { get; set; }
+
+    /// <summary>How many of the plugin's buttons are still doing their work.</summary>
+    internal int Working;
+    /// <summary>In the middle of something: not the moment to put a newer build in its place unasked.</summary>
+    public bool Busy => Working > 0 || _dialog is not null;
 
     public GameFacts Game { get; } = new(game.Game.Name, game.GameDir, game.Platform, game.PrefixDir, game.BuildId);
     public string DataDir => dataDir;
@@ -394,6 +440,7 @@ public sealed class PluginSurface(PluginHost host, bool inDialog = false)
                 {
                     if (node.Busy) return;
                     node.Busy = true;
+                    host.Working++;
                     control.IsEnabled = false;
                     try
                     {
@@ -403,6 +450,7 @@ public sealed class PluginSurface(PluginHost host, bool inDialog = false)
                     {
                         host.Say(e.Message, problem: true);
                     }
+                    host.Working--;
                     node.Busy = false;
                     control.IsEnabled = ((Gdimm.Plugins.Button)node.Model).Enabled;
                 };
@@ -534,6 +582,53 @@ public partial class MainWindow
     ContentControl? _surfaceNotice;
     int _surfacePage;
 
+    /// <summary>In words, what differs between a plugin that runs and what is installed: for its page, the Settings, and the line at the bottom.</summary>
+    string? WaitingWords(PluginRuntime.Loaded loaded) => _plugins.Waiting(loaded.Info.Id) switch
+    {
+        null => null,
+        { Removed: true } => $"{loaded.Info.Name} was removed, but it is still running.",
+        { Newer: { } newer } when newer.Version.Equals(loaded.Info.Version) => $"Another build of {loaded.Info.Name} {newer.Version} is installed, but the old one is still running.",
+        { Newer: { } newer } => $"{loaded.Info.Name} {newer.Version} is installed, but {loaded.Info.Version} is still running.",
+        _ => null,
+    };
+
+    /// <summary>
+    /// Puts the installed build of a plugin in the running one's place, without the manager being started again.
+    /// What the plugin makes for mods (a "derive" step) can come out differently then, so the game is looked at again.
+    /// </summary>
+    internal void ReloadPlugin(string id, bool say = true)
+    {
+        var name = _plugins.Get(id)?.Info.Name ?? id;
+        _plugins.Restart(id);
+        var now = _plugins.Get(id);
+        if (_pluginId == id)
+        {
+            _pluginPage = 0;
+            if (now is null && _page == "plugin") _page = "mods";      // it was removed: its pages are gone, its game is still there
+        }
+        LoadGame();
+        Render();
+        if (!say) return;
+        Say(now is null ? $"{name} is gone." : now.Error is { } error ? $"{name} couldn't be started: {error}" : $"{name} {now.Info.Version} is running now.");
+    }
+
+    /// <summary>
+    /// A newer build of a plugin is installed and the old one still runs. Normally that never shows: the new one is
+    /// started as soon as it is added. It shows when the old one was in the middle of something then, or when the files
+    /// were changed behind the manager's back. The line that says so when a file is added is gone in a moment, so the
+    /// plugin's page says it for as long as it is true, in yellow, with the button that puts it right. It can't be
+    /// closed: closing it wouldn't make it less true.
+    /// </summary>
+    Control? ReloadNote(PluginRuntime.Loaded loaded)
+    {
+        if (WaitingWords(loaded) is not { } words) return null;
+        var id = loaded.Info.Id;
+        var removed = _plugins.Waiting(id) is { Removed: true };
+        var text = Ui.Column(0, Ui.Text(words, "b"),
+            Ui.Text(removed ? "Until its pages are closed, they are still here." : "Until it is reloaded, this page is the old one's. Reloading starts the plugin afresh: what was typed into its pages is lost.", "cap"));
+        return Ui.Info("warn", "warn", text, Ui.Btn(removed ? "Close its pages" : "Reload plugin", removed ? "x" : "refresh", "accent", () => ReloadPlugin(id)));
+    }
+
     Control? PluginNotice(PluginHost host) => host.Notice is not { } notice
         ? null
         : Ui.Info(notice.Problem ? "crit" : "ok", notice.Problem ? "warn" : "check", Ui.Text(notice.Text), Ui.Btn(null, "x", "ghost", () =>
@@ -582,6 +677,7 @@ public partial class MainWindow
         page.Children.Add(Crumb(_game.Game.Name));
         page.Children.Add(Ui.Text(pluginPage.Title, "h1"));
         page.Children.Add(Ui.Text($"{_game.Game.Name} · from the plugin {info.Name} {info.Version}" + (info.Authors.Count > 0 ? " by " + string.Join(", ", info.Authors) : ""), "t2").Margin(0, 2, 0, 12));
+        if (ReloadNote(loaded) is { } reload) page.Children.Add(reload);
         _surfaceNotice = new ContentControl { Content = PluginNotice(loaded.Host!) };
         page.Children.Add(_surfaceNotice);
         try

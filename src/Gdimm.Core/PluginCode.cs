@@ -7,7 +7,10 @@ namespace Gdimm.Core;
 /// <summary>
 /// Loads what a plugin brings: its library, and the class in it that is the plugin. The window needs it for the plugin's
 /// pages, and both the window and the command line need it when a mod's "derive" step asks a plugin to make a file.
-/// A plugin is loaded once and stays as it is until the program is started again.
+/// A plugin is loaded once and stays as it is, until Forget: then the next Load reads its files again, which is how a
+/// newer build of a plugin starts to run without the program being started again. Each load has a room of its own
+/// (an AssemblyLoadContext), so the new build's library stands beside the old one's; the old one is not unloaded, it
+/// is only no longer asked for anything, and takes its few hundred KB with it when the program ends.
 /// </summary>
 public static class PluginCode
 {
@@ -49,6 +52,12 @@ public static class PluginCode
             }
             return known.Instance ?? throw new GdimmException(known.Error!);
         }
+    }
+
+    /// <summary>Forgets a plugin that was loaded (or that couldn't be), so that the next Load reads what is installed now.</summary>
+    public static void Forget(string id)
+    {
+        lock (Loaded) Loaded.Remove(id);
     }
 
     /// <summary>What a "derive" step asks for: the plugin's way to make the file called name. Null when the plugin doesn't make that.</summary>

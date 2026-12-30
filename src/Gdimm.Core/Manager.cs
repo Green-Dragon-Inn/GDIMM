@@ -256,9 +256,9 @@ public sealed class Manager
         string message;
         if (existing is null) message = $"Added the plugin {plugin.Label} for {plugin.Game.Name}.";
         else if (existing.ContentId == plugin.ContentId && existing.Version.Equals(plugin.Version)) return new AddResult($"{plugin.Label} is already there.", plugin.Game.Key, null, existing);
-        else if (plugin.Version > existing.Version) message = $"Updated the plugin {plugin.Name}: {existing.Version} → {plugin.Version}. The new one is used from the next start of the manager.";
-        else if (plugin.Version.Equals(existing.Version)) message = $"Replaced the plugin {plugin.Label} with another build of the same version number ({existing.ContentId} → {plugin.ContentId}). It is used from the next start of the manager.";
-        else message = $"Went back from the plugin {plugin.Name} {existing.Version} to {plugin.Version}. It is used from the next start of the manager.";
+        else if (plugin.Version > existing.Version) message = $"Updated the plugin {plugin.Name}: {existing.Version} → {plugin.Version}.";
+        else if (plugin.Version.Equals(existing.Version)) message = $"Replaced the plugin {plugin.Label} with another build of the same version number ({existing.ContentId} → {plugin.ContentId}).";
+        else message = $"Went back from the plugin {plugin.Name} {existing.Version} to {plugin.Version}.";
         Directory.CreateDirectory(PluginsDir);
         var installed = plugin.InstallInto(PluginsDir);
         Refresh();
