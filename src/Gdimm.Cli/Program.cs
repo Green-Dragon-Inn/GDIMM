@@ -669,14 +669,15 @@ static class Program
         if (bump is not null)
         {
             var text = File.ReadAllText(manifestFile);
-            var old = PluginInfo.Open(dir).Version;
+            var old = PluginInfo.Open(dir, making: true).Version;
             var next = old.Bump(bump);
             var pattern = new Regex("(\"version\"\\s*:\\s*\")" + Regex.Escape(old.ToString()) + "\"");
             if (!pattern.IsMatch(text)) throw new GdimmException($"Couldn't find \"version\": \"{old}\" in plugin.json to raise it.");
             File.WriteAllText(manifestFile, pattern.Replace(text, "${1}" + next + "\"", 1));
             Console.WriteLine($"Version: {old} → {next}");
         }
-        var source = PluginInfo.Open(dir);
+        var source = PluginInfo.Open(dir, making: true);
+        PluginCode.CheckLibrary(source);
         var hint = CheckGame(source.Game);
         if (source.Version.Label is not null && release) throw new GdimmException($"{source.Version} has a label; a release is a plain version like 1.2.0.");
         var ledger = File.Exists(LedgerFile(dir)) ? JsonNode.Parse(File.ReadAllText(LedgerFile(dir))) as JsonObject ?? [] : [];
@@ -715,7 +716,8 @@ static class Program
         Need(args, 1, "inspect FILE|DIR");
         if (PluginInfo.IsPluginFile(args[0]))
         {
-            var plugin = PluginInfo.Open(args[0]);
+            var plugin = PluginInfo.Open(args[0], making: Directory.Exists(args[0]));
+            if (plugin.IsFolder) PluginCode.CheckLibrary(plugin);
             Console.WriteLine($"plugin {plugin.Name} {plugin.Version}   id {plugin.Id}   build {plugin.ContentId}");
             Console.WriteLine($"for {plugin.Game.Name} ({plugin.Game.Key})");
             if (plugin.Authors.Count > 0) Console.WriteLine("by " + string.Join(", ", plugin.Authors));
@@ -796,9 +798,20 @@ static class Program
             foreach (var file in args)
             {
                 // a folder is packed first, as a test build
-                var packed = Directory.Exists(file) ? Package.Pack(file, Path.Combine(root, Guid.NewGuid().ToString("N")[..6] + ManagerInfo.PackageExtension)).Location : file;
+                var name = Path.Combine(root, Guid.NewGuid().ToString("N")[..6]);
+                var packed = !Directory.Exists(file) ? file
+                    : PluginInfo.IsPluginFile(file) && !Package.LooksLikePackage(file) ? PackedPlugin(file, name + ManagerInfo.PluginExtension)
+                    : Package.Pack(file, name + ManagerInfo.PackageExtension).Location;
                 foreach (var result in manager.Add(packed)) Console.WriteLine(result.Message);
             }
+            static string PackedPlugin(string folder, string to)
+            {
+                var plugin = PluginInfo.Pack(folder, to);
+                PluginCode.CheckLibrary(plugin);
+                return plugin.Location;
+            }
+            foreach (var plugin in manager.Plugins())
+                if (PluginCode.CheckNames(plugin) is { } wrong) Console.WriteLine("warning: " + wrong);
             var games = manager.Games();
             if (games.Count != 1) throw new GdimmException($"These mods are for {games.Count} games ({string.Join(", ", games.Select(g => g.Game.Name))}); try one game's mods at a time.");
             var game = games[0];
@@ -849,19 +862,19 @@ static class Program
                         .DistinctBy(f => f.Name, StringComparer.OrdinalIgnoreCase).OrderBy(f => f.Name, StringComparer.Ordinal).ToList();
                     var job = new Gdimm.Plugins.BuildJob(new Gdimm.Plugins.GameFacts(game.Game.Name, from, OperatingSystem.IsWindows() ? "windows" : "proton", null, null), files, rel =>
                     {
-                        wanted.Add(rel);
+                        wanted.Add(rel = PathRules.Normalize(rel, rel));      // copied from the real game below: it may not lead out of it
                         var real = GameContext.ResolveIn(from, rel);
                         return File.Exists(real) ? File.OpenRead(real) : null;
                     });
                     try
                     {
-                        var planned = found.Builder.Plan(name, job);
-                        wanted.UnionWith(planned.Reads);
-                        wanted.UnionWith(planned.Writes);
+                        // an answer that breaks a rule is said below, when the manager plans
+                        if (found.Builder.Plan(name, job) is { Reads: not null, Writes: not null } planned)
+                            wanted.UnionWith(planned.Reads.Concat(planned.Writes).Select(f => PathRules.Normalize(f, f)));
                     }
                     catch (Exception e)
                     {
-                        Console.WriteLine($"The plugin '{pluginId}' says about {from}: {e.Message}");
+                        Console.WriteLine($"The plugin {plugin.Name} says about {from}: {e.Message}");
                     }
                 }
                 var copied = 0;
@@ -910,11 +923,31 @@ static class Program
             var again = manager.Plan(manager.Game(game.Game.Key));
             if (!again.NothingToDo) Console.WriteLine("PROBLEM: right after Apply there is still something to apply: " + string.Join(", ", again.Changes));
 
-            manager.SetEnabledIds(game.Game.Key, []);
-            manager.Apply(manager.Plan(manager.Game(game.Game.Key)));
+            void Switch(IEnumerable<string> ids)
+            {
+                manager.SetEnabledIds(game.Game.Key, ids);
+                manager.Apply(manager.Plan(manager.Game(game.Game.Key)));
+            }
+            // a plugin has to build the same files from the same job, every time: all is taken out, built once more and compared
+            var varies = false;
+            if (mods.Any(m => m.Manifest.Install.Any(op => op is BuildOp)))
+            {
+                Dictionary<string, string> InGame() => Snapshot().Where(f => !f.Key.StartsWith("game/.gdimm/", StringComparison.Ordinal)).ToDictionary();
+                var first = InGame();
+                Switch([]);
+                Switch(mods.Select(m => m.Manifest.Id));
+                var second = InGame();
+                foreach (var file in first.Keys.Union(second.Keys).Where(k => first.GetValueOrDefault(k) != second.GetValueOrDefault(k)).OrderBy(k => k))
+                {
+                    varies = true;
+                    Console.WriteLine($"PROBLEM: built twice from the same files, {file} came out different. A plugin's Build must always give the same: no dates, no random numbers.");
+                }
+            }
+
+            Switch([]);
             var after = Snapshot();
             var differences = before.Keys.Union(after.Keys).Where(k => before.GetValueOrDefault(k) != after.GetValueOrDefault(k)).OrderBy(k => k).ToList();
-            if (differences.Count == 0 && again.NothingToDo)
+            if (differences.Count == 0 && again.NothingToDo && !varies)
             {
                 Console.WriteLine("\nAll off: the pretend game and its prefix are exactly as they were. OK.");
                 return 0;

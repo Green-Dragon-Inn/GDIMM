@@ -61,6 +61,8 @@ sealed record Made(BuildGroup Group, string Output, string Recipe, string? Known
 sealed class BuildGroup
 {
     public required string PluginId { get; init; }
+    /// <summary>The plugin as a message names it.</summary>
+    public required string PluginName { get; init; }
     public required string Name { get; init; }
     public required Gdimm.Plugins.IFileBuilder Builder { get; init; }
     public required Gdimm.Plugins.BuildJob Job { get; init; }
@@ -474,10 +476,15 @@ public static class Planner
                 Block(ProblemKind.Missing, $"{who[0].Manifest.Name} needs the plugin '{pluginId}', which is not added (or is too old to build '{name}'), to put its files into the game", ids);
                 continue;
             }
+            var pluginName = plugins?.Invoke(pluginId)?.Name ?? $"'{pluginId}'";
             var read = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string>? reads = null;      // what Plan named in Reads, once it has answered: from then on nothing else can be opened
             Stream? OpenOriginal(string gameFile)
             {
-                var content = OriginalOf(new TargetPath("game", PathRules.Normalize(gameFile, gameFile)));
+                var clean = PathRules.Normalize(gameFile, gameFile);
+                if (reads is not null && !reads.Contains(clean))
+                    throw new GdimmException($"its Build opens the game's {gameFile}, which its Plan didn't name in Reads, so a game update to that file would go unnoticed. The author has to add it to Reads");
+                var content = OriginalOf(new TargetPath("game", clean));
                 read[gameFile.Replace('\\', '/')] = ShaOf(content);
                 return content switch
                 {
@@ -490,24 +497,28 @@ public static class Planner
             var job = new Gdimm.Plugins.BuildJob(new Gdimm.Plugins.GameFacts(ctx.Game.Name, ctx.GameDir, ctx.Platform, ctx.PrefixDir, ctx.BuildId),
                 [.. files.Values.OrderBy(f => f.Name, StringComparer.Ordinal).Select(f => new Gdimm.Plugins.GivenFile(f.Name, f.File.Size, f.File.Sha256, () => f.Mod.Package.OpenFile(f.File.Path)))],
                 OpenOriginal);
-            Gdimm.Plugins.BuildPlan planned;
+            List<string> writes;
             try
             {
-                planned = found.Builder.Plan(name, job) ?? throw new GdimmException("it didn't say which files it builds");
+                var planned = found.Builder.Plan(name, job);
+                if (planned?.Writes is null || planned.Reads is null) throw new GdimmException("its Plan didn't say which files it writes and which it reads");
                 foreach (var file in planned.Reads) if (!read.ContainsKey(file)) OpenOriginal(file)?.Dispose();
-                if (planned.Writes.Count == 0) throw new GdimmException("it builds no files from these");
-                foreach (var file in planned.Writes) PathRules.Normalize(file, file);
+                if (planned.Writes.Count == 0) throw new GdimmException("its Plan names no file in Writes, so these mods' files would go nowhere");
+                writes = [.. planned.Writes.Select(file => PathRules.Normalize(file, file))];
+                if (writes.Contains("")) throw new GdimmException("its Plan names an empty path in Writes");
+                if (writes.GroupBy(w => w, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1) is { } twice) throw new GdimmException($"its Plan names {twice.Key} twice in Writes");
+                reads = new(planned.Reads.Select(file => PathRules.Normalize(file, file)), StringComparer.OrdinalIgnoreCase);
             }
             catch (Exception e)
             {
                 // what the plugin says is for the player: a game it can't work on as it is, another tool's mods in the way
-                Block(ProblemKind.Other, $"The plugin '{pluginId}' can't put these mods' files into the game: {e.Message}", ids);
+                Block(ProblemKind.Other, e is GdimmException ? BuildOutput.Mistake(pluginName, e.Message) : $"The plugin {pluginName} can't put these mods' files into the game: {e.Message}", ids);
                 continue;
             }
             var recipe = Hashing.Sha256Text(string.Join('\n',
-                [with, found.Build, .. job.Files.Select(f => f.Name + "\t" + f.Sha256), "from", .. read.Select(r => r.Key.ToLowerInvariant() + "\t" + r.Value), "to", .. planned.Writes.Select(w => w.ToLowerInvariant())]));
-            var group = new BuildGroup { PluginId = pluginId, Name = name, Builder = found.Builder, Job = job, Mods = [.. who.Concat(sharers.Where(s => s.With == with).Select(s => s.Mod)).Distinct()], Writes = planned.Writes, Recipe = recipe };
-            foreach (var file in planned.Writes) ChainOf(new TargetPath("game", PathRules.Normalize(file, file))).Steps.Add(new Built(who[0], group, file));
+                [with, found.Build, .. job.Files.Select(f => f.Name + "\t" + f.Sha256), "from", .. read.Select(r => r.Key.ToLowerInvariant() + "\t" + r.Value), "to", .. writes.Select(w => w.ToLowerInvariant())]));
+            var group = new BuildGroup { PluginId = pluginId, PluginName = pluginName, Name = name, Builder = found.Builder, Job = job, Mods = [.. who.Concat(sharers.Where(s => s.With == with).Select(s => s.Mod)).Distinct()], Writes = writes, Recipe = recipe };
+            foreach (var file in writes) ChainOf(new TargetPath("game", file)).Steps.Add(new Built(who[0], group, file));
         }
 
         // ---- file by file: what is there, what should be there, what to do about it

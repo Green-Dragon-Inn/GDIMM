@@ -39,7 +39,7 @@ public static class Applier
                 var builtFiles = new Dictionary<(BuildGroup Group, string Output), (string Path, string Sha, long Size)>();
                 foreach (var group in plan.Actions.Select(a => a.Source).OfType<Made>().Select(m => m.Group).Distinct())
                 {
-                    progress?.Invoke($"The plugin {group.PluginId} is building {group.Writes.Count} file{(group.Writes.Count == 1 ? "" : "s")} from {group.Job.Files.Count}");
+                    progress?.Invoke($"The plugin {group.PluginName} is building {group.Writes.Count} file{(group.Writes.Count == 1 ? "" : "s")} from {group.Job.Files.Count}");
                     if (builtFiles.Count == 0)
                     {
                         if (Directory.Exists(building)) Directory.Delete(building, recursive: true);
@@ -50,11 +50,11 @@ public static class Applier
                     {
                         group.Builder.Build(group.Name, group.Job, output);
                     }
-                    catch (Exception e) when (e is not GdimmException)
+                    catch (Exception e)
                     {
                         output.Dispose();
                         Directory.Delete(building, recursive: true);
-                        throw new GdimmException($"The plugin '{group.PluginId}' couldn't build the game's files: {e.Message} Nothing in the game was changed.");
+                        throw new GdimmException((e is GdimmException ? BuildOutput.Mistake(group.PluginName, e.Message) : $"The plugin {group.PluginName} couldn't build the game's files: {e.Message}") + " Nothing in the game was changed.");
                     }
                     output.Dispose();
                     foreach (var file in group.Writes)
@@ -62,7 +62,7 @@ public static class Applier
                         if (output.PathOf(file) is not { } made)
                         {
                             Directory.Delete(building, recursive: true);
-                            throw new GdimmException($"The plugin '{group.PluginId}' said it builds {file} and didn't. Nothing in the game was changed.");
+                            throw new GdimmException(BuildOutput.Mistake(group.PluginName, $"its Plan names {file} in Writes, but its Build didn't write it") + " Nothing in the game was changed.");
                         }
                         builtFiles[(group, file)] = (made, Hashing.Sha256File(made), new FileInfo(made).Length);
                     }
@@ -254,14 +254,17 @@ public static class Applier
 /// <summary>Where a plugin writes what it builds: files beside the game, in the manager's own folder, until Apply moves them into place.</summary>
 sealed class BuildOutput(string dir, int first, IReadOnlyList<string> writes) : Gdimm.Plugins.IBuildOutput, IDisposable
 {
+    /// <summary>A plugin broke a rule of building: whose mistake it is and which rule, in a sentence a player can pass on.</summary>
+    internal static string Mistake(string plugin, string rule) => $"The plugin {plugin} has a mistake that its author has to fix: {rule}.";
+
     readonly Dictionary<string, string> _paths = new(StringComparer.OrdinalIgnoreCase);
     readonly List<Stream> _open = [];
 
     public Stream Create(string gameFile)
     {
-        var name = gameFile.Replace('\\', '/');
-        if (!writes.Contains(name, StringComparer.OrdinalIgnoreCase)) throw new GdimmException($"it writes {gameFile}, which it didn't say it would");
-        if (_paths.ContainsKey(name)) throw new GdimmException($"it writes {gameFile} twice");
+        var name = PathRules.Normalize(gameFile, gameFile);
+        if (!writes.Contains(name, StringComparer.OrdinalIgnoreCase)) throw new GdimmException($"its Build writes {gameFile}, which its Plan didn't name in Writes");
+        if (_paths.ContainsKey(name)) throw new GdimmException($"its Build creates {gameFile} twice");
         var path = Path.Combine(dir, (first + _paths.Count) + ".built");
         _paths[name] = path;
         var stream = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None);
@@ -269,7 +272,7 @@ sealed class BuildOutput(string dir, int first, IReadOnlyList<string> writes) : 
         return stream;
     }
 
-    public string? PathOf(string gameFile) => _paths.GetValueOrDefault(gameFile.Replace('\\', '/'));
+    public string? PathOf(string gameFile) => _paths.GetValueOrDefault(gameFile);
 
     public void Dispose()
     {

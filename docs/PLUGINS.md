@@ -155,6 +155,10 @@ gdimm-cli pack dist --release          # the file for friends
 gdimm-cli inspect "My Plugin 0.1.0.gdiplugin"
 ```
 
+`pack` refuses a plugin.json with a key it doesn't know, a `type` that isn't a plugin in the `assembly`,
+and a `min_manager` that is older than what the plugin uses (`host.Start`, `IFileBuilder`). It reads the
+library for that and doesn't run it.
+
 `plugins/ats-convoy/build.sh` does exactly this. The version rules are the same as for mods: a test
 build is labelled, and a released version number can't be used again for other contents.
 
@@ -245,8 +249,10 @@ public sealed class Plugin : IPlugin, IFileBuilder
 - **`job.Files`** are the files of every mod that is switched on, in the order of their names, each
   name once. They are streams: copy them through, don't read them whole.
 - **`job.OpenOriginal(path)`** is the game's own version of one of its files, whatever stands in its
-  place right now, so the index a plugin reads is never one it wrote itself. Every file that is opened
-  this way goes into `Reads`: when the game changes it (an update), the manager builds again.
+  place right now, so the index a plugin reads is never one it wrote itself. Every file that `Build`
+  opens this way has to be in `Reads`: when the game changes it (an update), the manager builds again.
+  This is enforced: while `Plan` runs any file can be opened, but in `Build`, `OpenOriginal` throws for a
+  file that `Plan` didn't name in `Reads`, and the mods aren't applied.
 - **`job.Game`** has the game's folder, for the things a plugin has to look at (another tool's files).
 - **Throw from `Plan`** when it can't be done on this game as it is, with a sentence for the player
   ("TexTools' mods are in the game: use its Start Over first"). The mods then can't be applied, and
@@ -254,9 +260,14 @@ public sealed class Plugin : IPlugin, IFileBuilder
 - **The same job has to give the same files**, byte for byte: no dates, no random numbers, no order
   that depends on a dictionary. The manager doesn't build to find out whether it has to; it remembers
   what the files in the game were built from (the given files, the files read, the plugin's build).
+  `gdimm-cli try` with the mod and the plugin builds twice and says which file came out different.
 - The manager does the rest: the game's own files are kept before they are written over and come
   back with all mods off, a file the game didn't have is removed then, and what `Build` wrote goes
   into the game only once all of it is written. A `Build` that throws has changed nothing.
+
+When a plugin breaks one of these rules (it writes a file it didn't name in `Writes`, leaves one out,
+opens one that isn't in `Reads`), the mods aren't applied and the player reads the plugin's name and
+which rule it was, to pass on to you.
 
 `tests/Gdimm.Tests/BuildTests.cs` has a small one, twenty lines, and what is promised about it.
 

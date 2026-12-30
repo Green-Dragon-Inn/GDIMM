@@ -222,12 +222,13 @@ public sealed class Manifest
 
     public static readonly Regex IdPattern = new(@"^[a-z0-9][a-z0-9._-]{1,63}$");
 
-    public static Manifest Parse(string json, string shownAs)
+    /// <param name="making">for whoever makes the mod: a key the format doesn't know is a mistake, not something to leave alone</param>
+    public static Manifest Parse(string json, string shownAs, bool making = false)
     {
         JsonNode? node;
         try
         {
-            node = JsonNode.Parse(json, documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            node = JsonNode.Parse(json, documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true, AllowDuplicateProperties = !making });
         }
         catch (JsonException e)
         {
@@ -236,6 +237,7 @@ public sealed class Manifest
         if (node is not JsonObject root) throw new GdimmException($"{shownAs}: expected a JSON object");
         var reader = new Reader();
         var manifest = reader.Read(root);
+        if (making && reader.FormatIs(root, ManagerInfo.Format)) KnownKeys.Check(root, plugin: false, reader.Error);
         if (reader.Errors.Count > 0)
             throw new GdimmException($"{shownAs} has {(reader.Errors.Count == 1 ? "a problem" : reader.Errors.Count + " problems")}:\n  " + string.Join("\n  ", reader.Errors));
         return manifest!;
@@ -246,6 +248,8 @@ public sealed class Manifest
         public readonly List<string> Errors = [];
 
         public void Error(string where, string what) => Errors.Add($"{where}: {what}");
+
+        public bool FormatIs(JsonObject root, string format) => root["format"] is JsonValue v && v.TryGetValue<string>(out var said) && said == format;
 
         public string? Str(JsonObject o, string key, string where, bool required = false)
         {
@@ -545,7 +549,7 @@ public sealed class Manifest
                         else Error(where + "when.setting", "must be an object like { \"windowed\": true }");
                         break;
                     default:
-                        Error(where + "when." + pair.Key, "unknown condition (known: platform, setting)");
+                        Error(where + "when." + pair.Key, "unknown condition (known: platform, setting)." + KnownKeys.Suggest(pair.Key, ["platform", "setting"]));
                         break;
                 }
             }
@@ -779,7 +783,7 @@ public sealed class Manifest
                         break;
                     }
                     case var other:
-                        Error(where + "op", $"'{other}' is not a step this manager knows (copy, remove, patch, delta, ini, archive, derive, dll-override)");
+                        Error(where + "op", $"'{other}' is not a step this manager knows (copy, remove, patch, delta, ini, archive, derive, build, dll-override)");
                         break;
                 }
             }

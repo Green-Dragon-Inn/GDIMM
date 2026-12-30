@@ -65,6 +65,7 @@ public sealed class Package
         CopyOp copy => path == copy.From || path.StartsWith(copy.From + "/", StringComparison.Ordinal),
         DeltaOp delta => path == delta.Patch,
         ArchiveOp archive => archive.Replace.Concat(archive.Add).Any(e => e.From == path),
+        BuildOp build => path == build.From || path.StartsWith(build.From + "/", StringComparison.Ordinal),
         _ => false,
     });
 
@@ -80,7 +81,7 @@ public sealed class Package
         {
             var manifestPath = Path.Combine(path, "mod.json");
             if (!File.Exists(manifestPath)) throw new GdimmException($"{shown}: there is no mod.json in this folder");
-            var manifest = Manifest.Parse(File.ReadAllText(manifestPath), shown + "/mod.json");
+            var manifest = Manifest.Parse(File.ReadAllText(manifestPath), shown + "/mod.json", making: true);
             var files = new Dictionary<string, PayloadFile>(StringComparer.Ordinal);
             foreach (var file in PayloadOf(path))
             {
@@ -191,7 +192,59 @@ public sealed class Package
         }
         foreach (var doc in Manifest.Docs)
             if (!Files.ContainsKey(doc.File)) problems.Add($"the document '{doc.File}' is not in the package");
+        if (IsFolder) problems.AddRange(MakersMistakes());
         if (problems.Count > 0) throw new GdimmException($"{Label}: " + string.Join("; ", problems));
+    }
+
+    /// <summary>
+    /// What only the maker of a mod is told, because the mod can be read all the same: steps that would quietly do nothing.
+    /// A folder is a mod that is being made; a finished package that has one of these stays as usable as it was.
+    /// </summary>
+    IEnumerable<string> MakersMistakes()
+    {
+        foreach (var op in Manifest.Install)
+        {
+            if (op is BuildOp build && !Expand(build.From).Any()) yield return $"a build step names '{build.From}', which is not in the package";
+            if (op is CopyOp { To.Rel: "" } copy && Files.ContainsKey(copy.From)) yield return $"the copy of the file '{copy.From}' needs a file name to copy to, like {copy.To}{copy.From[(copy.From.LastIndexOf('/') + 1)..]}";
+            foreach (var (id, value) in op.When?.Settings ?? new Dictionary<string, string>())
+            {
+                // steps compare with the value as it is stored: anything else is never true
+                var def = Manifest.Settings.First(s => s.Id == id);
+                if (def.Check(value) is { } wrong) yield return $"a step's \"when\" waits for a value that the setting '{id}' never has ({wrong})";
+                else if (def.Normalize(value) != value) yield return $"a step's \"when\" compares the setting '{id}' with '{value}': write the key's code there, \"{def.Normalize(value)}\"";
+            }
+        }
+        foreach (var id in Manifest.Requires.Select(r => r.Id).Concat(Manifest.Conflicts))
+            if (!Manifest.IdPattern.IsMatch(id)) yield return $"requires or conflicts names '{id}', which can't be the id of a mod (2-64 of a-z 0-9 . _ -)";
+        if (Manifest.Conflicts.Contains(Manifest.Id)) yield return "conflicts names the mod itself, so it could never be switched on";
+    }
+
+    /// <summary>Files of the package that a step can't use as they are. Applying says so too, but then it is a player who reads it.</summary>
+    void CheckContents()
+    {
+        foreach (var op in Manifest.Install)
+        {
+            try
+            {
+                if (op is DeltaOp delta) Delta.ReadHeader(ReadFile(delta.Patch));
+                if (op is ArchiveOp archive)
+                    foreach (var entry in archive.Replace.Concat(archive.Add).Where(e => e.Deflated && e.From is not null)) ZipEdit.Inflate(ReadFile(entry.From!), $"'{entry.From}'");
+            }
+            catch (GdimmException e)
+            {
+                throw new GdimmException($"{Label}: {(op is DeltaOp d ? $"'{d.Patch}' is " : "")}{e.Message}");
+            }
+        }
+        // one mod's build steps that are always done, giving one name twice: the plugin can only get one of the files
+        var given = new Dictionary<string, PayloadFile>(StringComparer.OrdinalIgnoreCase);
+        foreach (var build in Manifest.Install.OfType<BuildOp>().Where(b => b.When is null))
+            foreach (var (file, relative) in Expand(build.From))
+            {
+                var name = string.Join('/', new[] { build.As, relative }.Where(p => p.Length > 0));
+                if (name.Length == 0) name = file.Path[(file.Path.LastIndexOf('/') + 1)..];
+                if (!given.TryAdd(build.With + "\n" + name, file) && given[build.With + "\n" + name] is var other && other.Sha256 != file.Sha256)
+                    throw new GdimmException($"{Label}: '{other.Path}' and '{file.Path}' are different files, and both are given to the plugin '{build.PluginId}' as '{name}'. Rename or remove one.");
+            }
     }
 
     PayloadFile? Find(string path) => Files.GetValueOrDefault(path) ?? Art.Values.FirstOrDefault(p => p.Path == path);
@@ -258,6 +311,7 @@ public sealed class Package
     {
         var source = Open(folder);
         ArtRules.CheckForPacking(source.Label, source.Manifest.Game, path => source.Find(path) is null ? null : source.ReadFile(path));
+        source.CheckContents();
         // Windows has one name for Data/Readme.txt and data/readme.txt. A mod that installs both would lose one there,
         // and the manager on Linux follows the same rule, so nobody would see it happen.
         var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

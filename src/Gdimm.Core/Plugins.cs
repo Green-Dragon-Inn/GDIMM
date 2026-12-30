@@ -57,12 +57,12 @@ public sealed class PluginInfo
     public static bool IsPluginFile(string path) =>
         path.EndsWith(ManagerInfo.PluginExtension, StringComparison.OrdinalIgnoreCase) || (Directory.Exists(path) && File.Exists(Path.Combine(path, "plugin.json")));
 
-    static PluginInfo Parse(string json, string shown, string location, Dictionary<string, PayloadFile> files)
+    static PluginInfo Parse(string json, string shown, string location, Dictionary<string, PayloadFile> files, bool making = false)
     {
         JsonObject root;
         try
         {
-            root = JsonNode.Parse(json, documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) as JsonObject
+            root = JsonNode.Parse(json, documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true, AllowDuplicateProperties = !making }) as JsonObject
                    ?? throw new GdimmException($"{shown}: expected a JSON object");
         }
         catch (JsonException e)
@@ -85,6 +85,11 @@ public sealed class PluginInfo
         var type = reader.Str(root, "type", "", required: true);
         var cleanAssembly = assembly is null ? null : reader.Try("assembly", () => PathRules.Normalize(assembly, assembly));
         if (cleanAssembly is not null && !files.ContainsKey(cleanAssembly)) reader.Error("assembly", $"'{cleanAssembly}' is not in the plugin");
+        if (making)
+        {
+            KnownKeys.Check(root, plugin: true, reader.Error);
+            if (reader.Str(root, "updates", "") is { } feed && !Uri.TryCreate(feed, UriKind.Absolute, out _)) reader.Error("updates", "must be the full address of a feed file, like https://example.org/mods/feed.json");
+        }
         if (reader.Errors.Count > 0)
             throw new GdimmException($"{shown} has {(reader.Errors.Count == 1 ? "a problem" : reader.Errors.Count + " problems")}:\n  " + string.Join("\n  ", reader.Errors));
 
@@ -99,7 +104,8 @@ public sealed class PluginInfo
         };
     }
 
-    public static PluginInfo Open(string path)
+    /// <param name="making">for whoever makes the plugin: a key the format doesn't know is a mistake. An added plugin is a folder too, so the folder alone doesn't say it</param>
+    public static PluginInfo Open(string path, bool making = false)
     {
         var shown = Path.GetFileName(path.TrimEnd('/', '\\'));
         var files = new Dictionary<string, PayloadFile>(StringComparer.Ordinal);
@@ -111,9 +117,10 @@ public sealed class PluginInfo
             {
                 var rel = Path.GetRelativePath(path, full).Replace('\\', '/');
                 if (rel is "plugin.json" or "index.json" || rel.Split('/').Any(p => p.StartsWith('.')) || rel.EndsWith(ManagerInfo.PluginExtension, StringComparison.OrdinalIgnoreCase)) continue;
+                if (making) PathRules.Normalize(rel, rel);      // a name that can't be unpacked everywhere is said now, not when a friend adds the plugin
                 files[rel] = new PayloadFile(rel, new FileInfo(full).Length, Hashing.Sha256File(full));
             }
-            return Parse(File.ReadAllText(manifest), shown + "/plugin.json", Path.GetFullPath(path), files);
+            return Parse(File.ReadAllText(manifest), shown + "/plugin.json", Path.GetFullPath(path), files, making);
         }
         if (!File.Exists(path)) throw new GdimmException($"{path}: no such file");
         try
@@ -139,7 +146,7 @@ public sealed class PluginInfo
     /// <summary>Makes the .gdiplugin from a folder with plugin.json and the built library. The same folder gives the same file.</summary>
     public static PluginInfo Pack(string folder, string outputFile, Func<JsonObject, bool>? stamp = null)
     {
-        var source = Open(folder);
+        var source = Open(folder, making: true);
         ArtRules.CheckForPacking(source.Label, source.Game, path => source.Files.ContainsKey(path) ? source.ReadFile(path) : null);
         var manifestBytes = File.ReadAllBytes(Path.Combine(folder, "plugin.json"));
         if (stamp is not null)

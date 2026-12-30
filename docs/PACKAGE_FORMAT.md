@@ -54,6 +54,12 @@ A package can't run anything. The manager carries out the steps, records what it
 Comments and trailing commas are allowed. Every problem in a `mod.json` is reported at once, with
 where it is (`install[2].to: …`).
 
+A key that isn't in this document is a mistake when you make the mod: `gdimm-cli pack`, and `try` and
+`inspect` on a folder, refuse it and suggest the nearest one (`'wen' is not something a copy step can
+have. Did you mean 'when'?`). So notes of your own go into comments, not into keys. A finished
+package isn't checked for this: one made for a newer manager can still be read, and `min_manager` is
+what keeps an older manager from using a mod that needs something new.
+
 The probe also tells the manager what kind of game it is on Linux: an `.exe` means the Windows game
 under Wine or Proton, anything else the game's own Linux version.
 
@@ -323,6 +329,7 @@ them into the game:
 
 Every file below `from` is given to the plugin under the name `as` + its path below `from`
 (`files/chara/human/face.tex` as `chara/human/face.tex`); without `as`, under its path below `from`.
+`pack` refuses a `from` that isn't in the package, and two different files given under one name.
 What the names mean is the plugin's business; usually they are the paths the game knows the files by.
 `with` is the plugin's id and one of the things it builds. `when` works as for every step, so an
 option of the mod can choose between two folders.
