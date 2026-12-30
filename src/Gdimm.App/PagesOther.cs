@@ -178,6 +178,30 @@ public partial class MainWindow
 
     // ---- Settings: the manager's own
 
+    /// <summary>Lets go of every mod's older versions that are over the limit, after asking.</summary>
+    async Task CleanUpVersions()
+    {
+        try
+        {
+            var scan = _manager.LookForOlder();
+            if (scan.Going.Count == 0)
+            {
+                Say("Nothing to clean up: no older versions are over the limit.");
+                return;
+            }
+            var lines = scan.Lines();
+            var shown = string.Join("\n", lines.Take(10)) + (lines.Count > 10 ? $"\nand {lines.Count - 10} more mods" : "");
+            if (!await Confirm("Clean up older versions?", $"{scan.Summary()}, will be deleted from this PC. Nothing in your games changes.\n\n{shown}", "Delete")) return;
+            Say(_manager.CleanUp(scan).Message());
+            LoadGame();
+        }
+        catch (GdimmException e)
+        {
+            _notice = new(e.Message, true);
+        }
+        Render();
+    }
+
     Control PageOptions()
     {
         var page = new StackPanel();
@@ -242,6 +266,18 @@ public partial class MainWindow
         page.Children.Add(Ui.SetRow("Advanced details", "Show file paths, build IDs and sizes, across the app. Leave off for a simpler view.", Ui.Switch(_adv, SetAdvanced)));
         page.Children.Add(Ui.SetRow("Check for updates on start", "Looks for newer versions of your mods each time the manager opens. Only mods that name an address for their updates are asked about.",
             Ui.Switch(_manager.Option("check_updates", "true") == "true", on => _manager.SetOption("check_updates", on ? "true" : "false"))));
+
+        page.Children.Add(Ui.SetRow("Older versions of mods", "How much room each mod's older versions may take. The version in use, the newest, the one before it and the ones you pinned are always kept.",
+            Ui.Combo([.. OlderVersions.Limits.Select(l => l.Label)], OlderVersions.Limits.ToList().IndexOf(_manager.VersionLimit), i =>
+            {
+                _manager.SetVersionLimit(OlderVersions.Limits[i]);
+                Render();
+            }, 200)));
+        var older = _manager.LookForOlder();
+        var over = older.Going.Count > 0 ? $"{older.Summary()}, {(older.Going.Count == 1 ? "is" : "are")} over the limit." : older.Older.Count > 0 ? "All of it is within the limit." : "";
+        if (older.LeftAlone.Count > 0) over = $"{over} What is in {string.Join(", ", older.LeftAlone)} can't be told right now, so those versions all stay.".Trim();
+        page.Children.Add(Ui.SetRow("Room for older versions", $"Older versions take {(older.Older.Count == 0 ? "no room" : Ui.Size(older.Room))} now. {over}".Trim(),
+            Ui.Btn("Clean up now", "trash", click: async () => await CleanUpVersions())));
 
         page.Children.Add(Ui.Text("Plugins", "h2"));
         page.Children.Add(Ui.Text("A plugin adds pages of tools to one game: what a mod can't do, because a mod is only a list of file changes. A plugin is a program and can do anything you can, so add only those whose maker you know.", "cap").Margin(0, 0, 0, 8));

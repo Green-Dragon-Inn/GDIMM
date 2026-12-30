@@ -257,7 +257,7 @@ public sealed class Manager
 
     /// <summary>
     /// The mods, each in the version that is in use: the one the player chose (adding a file chooses it), else the newest.
-    /// Older and newer versions stay in the list, so going back after a bad update is a choice, not a hunt for the old file.
+    /// Older and newer versions stay in the list (as long as there is room: OlderVersions), so going back after a bad update is a choice, not a hunt for the old file.
     /// </summary>
     public IReadOnlyList<Package> Library()
     {
@@ -266,18 +266,18 @@ public sealed class Manager
         foreach (var group in AllVersions().GroupBy(p => Canon(p.Manifest.Game.Key) + "/" + p.Manifest.Id))
         {
             var wanted = (GameConfig(group.First().Manifest.Game.Key)["use"] as JsonObject)?[group.First().Manifest.Id]?.GetValue<string>();
-            inUse.Add(group.FirstOrDefault(p => p.Manifest.Version.ToString() == wanted) ?? group.OrderByDescending(p => p.Manifest.Version).First());
+            inUse.Add(group.FirstOrDefault(p => p.Manifest.Version.ToString() == wanted) ?? OlderVersions.NewestFirst(group).First());
         }
         return _library = [.. inUse.OrderBy(p => p.Manifest.Name, StringComparer.OrdinalIgnoreCase)];
     }
 
     /// <summary>All the versions of a mod that are in the list, newest first.</summary>
     public IReadOnlyList<Package> VersionsOf(string gameKey, string modId) =>
-        [.. AllVersions().Where(p => Canon(p.Manifest.Game.Key) == Canon(gameKey) && p.Manifest.Id == modId).OrderByDescending(p => p.Manifest.Version)];
+        [.. OlderVersions.NewestFirst(AllVersions().Where(p => Canon(p.Manifest.Game.Key) == Canon(gameKey) && p.Manifest.Id == modId))];
 
     /// <summary>Each mod in its newest version, whatever is in use: what an update is compared with.</summary>
     public IReadOnlyList<Package> NewestOfEach() =>
-        [.. AllVersions().GroupBy(p => Canon(p.Manifest.Game.Key) + "/" + p.Manifest.Id).Select(g => g.OrderByDescending(p => p.Manifest.Version).First())];
+        [.. AllVersions().GroupBy(p => Canon(p.Manifest.Game.Key) + "/" + p.Manifest.Id).Select(g => OlderVersions.NewestFirst(g).First())];
 
     /// <summary>Chooses the version of a mod to use. It goes into the game with the next Apply, like any other change.</summary>
     public void UseVersion(string gameKey, string modId, string version)
@@ -290,6 +290,115 @@ public sealed class Manager
         SaveConfig();
         _library = null;
     }
+
+    // ---- older versions: how many of them stay (the rule is in OlderVersions)
+
+    /// <summary>How much room each mod's older versions may take.</summary>
+    public OlderVersions.Limit VersionLimit => OlderVersions.Limits.FirstOrDefault(l => l.Id == Option("older_versions", "")) ?? OlderVersions.Default;
+
+    public void SetVersionLimit(OlderVersions.Limit limit) => SetOption("older_versions", limit.Id);
+
+    /// <summary>For the tests: a limit in bytes, so a test needs no big files.</summary>
+    internal long? TestLimit { get; set; }
+    long? LimitBytes => TestLimit ?? VersionLimit.Bytes;
+
+    /// <summary>The versions of a mod that the player pinned: no limit lets them go.</summary>
+    public IReadOnlyList<ModVersion> Pinned(string gameKey, string modId) =>
+        [.. ((GameConfig(gameKey)["keep"] as JsonObject)?[modId] as JsonArray ?? []).Select(n => ModVersion.Parse(n!.GetValue<string>()))];
+
+    public void SetPinned(string gameKey, string modId, string version, bool on)
+    {
+        var versions = VersionsOf(gameKey, modId);
+        if (versions.Count == 0) throw new GdimmException($"There is no mod '{modId}' in the list.");
+        if (versions.All(p => p.Manifest.Version.ToString() != version))
+            throw new GdimmException($"There is no version {version} of {versions[0].Manifest.Name} in the list. It has: {string.Join(", ", versions.Select(p => p.Manifest.Version))}.");
+        var pins = Pinned(gameKey, modId).Where(v => !v.Equals(ModVersion.Parse(version))).ToList();
+        if (on) pins.Add(ModVersion.Parse(version));
+        var game = GameConfig(gameKey);
+        if (game["keep"] is not JsonObject keep) game["keep"] = keep = new JsonObject();
+        if (pins.Count == 0) keep.Remove(modId);
+        else keep[modId] = new JsonArray([.. pins.Select(v => (JsonNode)v.ToString())]);
+        SaveConfig();
+    }
+
+    /// <summary>What is in the game; null when that can't be known now (the game isn't found, or its records can't be read).</summary>
+    IReadOnlyList<AppliedMod>? AppliedIfKnown(GameInfo game)
+    {
+        if (game.Context is null) return null;
+        try { return State(game.Context).Applied; }
+        catch (GdimmException) { return null; }
+    }
+
+    /// <summary>Every version of a mod, newest first, with why it stays, or that there is no room for it.</summary>
+    public IReadOnlyList<KeptVersion> JudgeVersions(GameInfo game, string modId) => Judge(game.Game.Key, modId, AppliedIfKnown(game));
+
+    /// <param name="applied">null: not known, and then nothing goes, because it could be the one in the game</param>
+    IReadOnlyList<KeptVersion> Judge(string gameKey, string modId, IReadOnlyList<AppliedMod>? applied) =>
+        OlderVersions.Judge(VersionsOf(gameKey, modId), ModsFor(gameKey).FirstOrDefault(p => p.Manifest.Id == modId)?.Manifest.Version,
+            applied?.FirstOrDefault(a => a.Id == modId)?.ContentId, Pinned(gameKey, modId), applied is null ? null : LimitBytes);
+
+    /// <summary>The older versions there are of all mods, or of one game's, and which of them a clean-up would let go. Changes nothing.</summary>
+    public CleanUpScan LookForOlder(string? gameKey = null)
+    {
+        var older = new List<KeptVersion>();
+        var leftAlone = new List<string>();
+        foreach (var game in Games().Where(g => gameKey is null || g.Game.Key == Canon(gameKey)))
+        {
+            var several = ModsFor(game.Game.Key).Where(p => VersionsOf(game.Game.Key, p.Manifest.Id).Count > 2).ToList();
+            if (several.Count == 0) continue;
+            var applied = AppliedIfKnown(game);
+            var found = several.SelectMany(p => Judge(game.Game.Key, p.Manifest.Id, applied)).Where(v => v.Older).ToList();
+            if (applied is null && found.Count > 0) leftAlone.Add(game.Game.Name);
+            older.AddRange(found);
+        }
+        return new CleanUpScan(older, leftAlone);
+    }
+
+    /// <summary>Lets go of what the scan said would go, except what has come into use since.</summary>
+    public LetGo CleanUp(CleanUpScan scan)
+    {
+        if (_applying) throw new GdimmException("Mods are being applied. Clean up when that is done.");
+        var still = LookForOlder().Going.Select(v => v.Package.Location).ToHashSet();
+        return Delete(scan.Going.Where(v => still.Contains(v.Package.Location)));
+    }
+
+    /// <summary>After a version of a mod was added. Whatever goes wrong here, the version is added.</summary>
+    LetGo MakeRoom(string gameKey, string modId)
+    {
+        if (_applying) return new LetGo([], []);
+        try
+        {
+            // the game is only looked for when there may be something to let go
+            if (!Judge(gameKey, modId, []).Any(v => v.Goes)) return new LetGo([], []);
+            return Delete(JudgeVersions(Game(gameKey), modId).Where(v => v.Goes));
+        }
+        catch (Exception e) when (e is GdimmException or IOException or UnauthorizedAccessException)
+        {
+            return new LetGo([], []);
+        }
+    }
+
+    LetGo Delete(IEnumerable<KeptVersion> going)
+    {
+        var (gone, failed) = (new List<KeptVersion>(), new List<KeptVersion>());
+        foreach (var version in going.Reverse())      // oldest first
+        {
+            try
+            {
+                File.Delete(version.Package.Location);
+                gone.Add(version);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                failed.Add(version);
+            }
+        }
+        if (gone.Count > 0) Refresh();
+        return new LetGo(gone, failed);
+    }
+
+    /// <summary>Mods are going into a game right now: no version's file is taken away under it.</summary>
+    volatile bool _applying;
 
     public void Refresh()
     {
@@ -455,7 +564,7 @@ public sealed class Manager
         var key = Canon(m.Game.Key);
         var inUse = ModsFor(key).FirstOrDefault(p => p.Manifest.Id == m.Id);
         var sameNumber = VersionsOf(key, m.Id).FirstOrDefault(p => p.Manifest.Version.Equals(m.Version));
-        string message;
+        string message, kept = "";
         if (sameNumber is not null && sameNumber.ContentId == package.ContentId)
         {
             // this very file is here already; adding it again says "this is the one I want"
@@ -471,8 +580,9 @@ public sealed class Manager
         if (inUse is null) message = $"Added {package.Label} for {m.Game.Name}.";
         else if (sameNumber is not null)
             message = $"Replaced {package.Label} with another build of the same version number ({sameNumber.ContentId} → {package.ContentId}). Whoever made it forgot to raise the version: check that your friends have this same file.";
-        else if (m.Version > inUse.Manifest.Version) message = $"Updated {m.Name}: {inUse.Manifest.Version} → {m.Version}. {inUse.Manifest.Version} is kept, in case you want to go back.";
-        else message = $"Went back from {m.Name} {inUse.Manifest.Version} to {m.Version}. {inUse.Manifest.Version} is kept.";
+        else if (m.Version > inUse.Manifest.Version) message = $"Updated {m.Name}: {inUse.Manifest.Version} → {m.Version}.";
+        else message = $"Went back from {m.Name} {inUse.Manifest.Version} to {m.Version}.";
+        if (inUse is not null && sameNumber is null) kept = m.Version > inUse.Manifest.Version ? $" {inUse.Manifest.Version} is kept, in case you want to go back." : $" {inUse.Manifest.Version} is kept.";
 
         var dir = Path.Combine(ModsDir, SafeName(m.Game.Key.Replace(':', '-') + " " + m.Game.Name));
         Directory.CreateDirectory(dir);
@@ -483,7 +593,10 @@ public sealed class Manager
         Refresh();
         // the file someone adds is the one they mean to use, whether it is newer or older than what was there
         UseVersion(key, m.Id, m.Version.ToString());
-        results.Add(new AddResult(message, key, m.Id));
+        var letGo = MakeRoom(key, m.Id);
+        if (letGo.Gone.All(v => !v.Package.Manifest.Version.Equals(inUse?.Manifest.Version))) message += kept;
+        if (letGo.Message() is { Length: > 0 } said) message += $" {said} Settings has the limit for older versions.";
+        results.Add(new AddResult(message, Canon(key), m.Id));      // looking for the game can find that it is another one's twin
         return results;
     }
 
@@ -503,7 +616,11 @@ public sealed class Manager
             throw new GdimmException(version is null || versions.Count == 1
                 ? $"{versions[0].Manifest.Name} is still in the game. Switch it off and press Apply first."
                 : $"{versions[0].Manifest.Name} {version} is the one in the game. Choose another version (or switch the mod off) and press Apply first.");
-        foreach (var package in going) File.Delete(package.Location);
+        foreach (var package in going)
+        {
+            File.Delete(package.Location);
+            SetPinned(gameKey, modId, package.Manifest.Version.ToString(), false);
+        }
         if (going.Count == versions.Count) SetEnabled(gameKey, modId, false);
         (GameConfig(gameKey)["use"] as JsonObject)?.Remove(modId);      // back to the newest of what is left
         SaveConfig();
@@ -748,6 +865,19 @@ public sealed class Manager
                 foreach (var pair in settings.ToList())
                     if (merged[pair.Key] is null) merged[pair.Key] = pair.Value?.DeepClone();
             }
+            // the versions in use and the pinned ones: an older version that is neither can be let go
+            if (from["use"] is JsonObject use)
+            {
+                if (to["use"] is not JsonObject merged) to["use"] = merged = new JsonObject();
+                foreach (var pair in use.ToList())
+                    if (merged[pair.Key] is null) merged[pair.Key] = pair.Value?.DeepClone();
+            }
+            if (from["keep"] is JsonObject keepFrom)
+            {
+                if (to["keep"] is not JsonObject merged) to["keep"] = merged = new JsonObject();
+                foreach (var pair in keepFrom.ToList())
+                    merged[pair.Key] = new JsonArray([.. (merged[pair.Key] as JsonArray ?? []).Concat(pair.Value as JsonArray ?? []).Select(n => n!.GetValue<string>()).Distinct().Select(v => (JsonNode)v)]);
+            }
             foreach (var key in new[] { "dir", "prefix", "icon", "banner" })
                 if (to[key] is null && from[key] is not null) to[key] = from[key]!.DeepClone();
             games.Remove(gone);
@@ -987,7 +1117,9 @@ public sealed class Manager
     public void Apply(Plan plan, Action<string>? progress = null)
     {
         var state = State(plan.Context);
-        Applier.Execute(plan, state, Hashes, progress);
+        _applying = true;
+        try { Applier.Execute(plan, state, Hashes, progress); }
+        finally { _applying = false; }
     }
 
     public string Report(GameInfo game)

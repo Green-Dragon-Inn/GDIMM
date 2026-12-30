@@ -929,7 +929,7 @@ public partial class MainWindow
         if (mod.Applied is { } inGame && inGame.ContentId != mod.Package.ContentId && mod.Enabled)
             about.Children.Add(Ui.Note("warn", Ui.Text($"The game still has {inGame.Version}. Apply puts this one in.", "small")));
 
-        // every version that was ever added is kept: going back after a bad update is choosing it here
+        // the versions that were added are kept: going back after a bad update is choosing it here
         var versions = _manager.VersionsOf(key, mod.Id);
         Control version = new SelectableTextBlock { Text = m.Version.ToString(), TextWrapping = TextWrapping.Wrap };
         if (versions.Count > 1)
@@ -943,7 +943,7 @@ public partial class MainWindow
                 Say($"{m.Name} {versions[i].Manifest.Version} is the version in use." + (mod.Enabled ? " Apply puts it in the game." : ""));
             });
             choose.Classes.Add("sm");
-            ToolTip.SetTip(choose, $"{versions.Count} versions are kept. Adding a file never throws another away.");
+            ToolTip.SetTip(choose, $"{versions.Count} versions are on this PC. Which of them stay is under “Versions” below.");
             version = choose;
         }
         Control needs;
@@ -995,7 +995,42 @@ public partial class MainWindow
                 }).Margin(0, i == 0 ? 0 : 5, 0, 0));
             }
         }
+        if (versions.Count > 1) AddVersions(about, mod);
         return about;
+    }
+
+    /// <summary>The mod's versions on this PC: what each takes, why it stays, and a pin for those that are to stay whatever the limit says.</summary>
+    void AddVersions(StackPanel about, ModInfo mod)
+    {
+        var game = _game!;
+        about.Children.Add(Ui.Sec("Versions"));
+        var limit = _manager.VersionLimit;
+        about.Children.Add(Ui.Text("The one in use, the newest, the one before it and pinned ones are always kept. " +
+            (limit.Bytes is null ? "Older ones are kept too, as Settings says." : limit.Bytes == 0 ? "Older ones go when a new one is added, as Settings says." : $"Older ones may take {limit.Label} together; Settings has that limit."), "small t3").Margin(0, 0, 0, 6));
+        foreach (var version in _manager.JudgeVersions(game, mod.Id))
+        {
+            var pinned = version.Why.Contains("pinned");
+            var pin = Ui.Btn(pinned ? "Unpin" : "Pin", classes: "sm", click: () =>
+            {
+                try
+                {
+                    _manager.SetPinned(game.Game.Key, mod.Id, version.Version, !pinned);
+                    Say(pinned ? $"{mod.Manifest.Name} {version.Version} is not pinned any more." : $"{mod.Manifest.Name} {version.Version} is kept until you remove it.");
+                }
+                catch (GdimmException e)
+                {
+                    _notice = new(e.Message, true);
+                }
+                Dispatcher.UIThread.Post(RefreshMods);
+            }, tip: pinned ? "Let the limit for older versions decide about it again" : "Keep this version, whatever the limit for older versions is");
+            pin.VerticalAlignment = VerticalAlignment.Center;
+            var why = version.Older ? version.Goes ? "older, over the limit" : "older" : string.Join(", ", version.Why);
+            var line = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+            line.Children.Add(Ui.Column(0, Ui.Text(version.Version, wrap: false), Ui.Text($"{Ui.Size(version.Size)} · {why}", pinned ? "small accent" : "small t3", wrap: false)).With(c => c.VerticalAlignment = VerticalAlignment.Center));
+            Grid.SetColumn(pin, 1);
+            line.Children.Add(pin);
+            about.Children.Add(new Border { Child = line }.With(b => b.Classes.Add("setting")));
+        }
     }
 
     /// <summary>The mod's options, saved as they are changed; the game gets them with the next Apply.</summary>

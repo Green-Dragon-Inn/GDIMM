@@ -446,7 +446,9 @@ them): the feed must name them as they end up. This hasn't been tried yet.
   `"build": { "commit": "…", "dirty": false }`; `gdimm-cli inspect` shows it.
 - The same folder always packs to the same file, byte for byte.
 
-What a player's manager does with versions: it keeps every version of a mod that was added. The file
+What a player's manager does with versions: it keeps the versions of a mod that were added. The one in
+use, the newest, the one before it and the ones the player pinned always stay; older ones stay while
+together they are within the limit in the manager's Settings (500 MB for each mod at first). The file
 added last is the version in use, whether it is newer or older than what was there, and any kept
 version can be chosen again under "Version" in the mod's details (`gdimm-cli versions`, `gdimm-cli use`). The
 game gets the chosen version with the next Apply. One version number is one file: a second build with

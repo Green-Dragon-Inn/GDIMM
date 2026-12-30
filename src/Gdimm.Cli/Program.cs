@@ -30,8 +30,12 @@ static class Program
           gdimm-cli status GAME                what is in the game now, and its fingerprint
           gdimm-cli compare GAME [FILE]        compare with a friend's status (pasted, or from a file)
           gdimm-cli option GAME ID [NAME [VALUE]]   a mod's settings; VALUE "default" resets one
-          gdimm-cli versions GAME ID           the versions of a mod you have; adding a file never throws one away
+          gdimm-cli versions GAME ID           the versions of a mod you have, their size, and which are kept and why
           gdimm-cli use GAME ID VERSION        go back (or forward) to another version of a mod, and apply
+          gdimm-cli keep GAME ID VERSION [off]   pin a version: it is kept whatever the limit for older versions; "off" unpins it
+          gdimm-cli limit [none|250MB|500MB|1GB|5GB|all]   how much room each mod's older versions may take. The version in
+                                               use, the newest, the one before it and pinned ones are always kept
+          gdimm-cli cleanup [GAME]             delete the older versions that are over the limit now. Shows them and asks first
           gdimm-cli remove GAME ID [VERSION]   take a mod out of the list: all of it, or one version
           gdimm-cli folder GAME [DIR|auto]     say where a game is, when Steam doesn't know it
           gdimm-cli same GAME GAME             two entries are one game under different ids: show their mods together
@@ -137,10 +141,13 @@ static class Program
                     var game = manager.FindGame(args[0]);
                     var versions = manager.VersionsOf(game.Game.Key, args[1]);
                     if (versions.Count == 0) throw new GdimmException($"There is no mod '{args[1]}' for {game.Game.Name}.");
-                    var used = manager.ModsFor(game.Game.Key).First(p => p.Manifest.Id == args[1]);
-                    var inGame = game.Context is null ? null : manager.State(game.Context).Applied.FirstOrDefault(a => a.Id == args[1])?.ContentId;
-                    foreach (var v in versions)
-                        Console.WriteLine($"  {(v == used ? "*" : " ")} {v.Manifest.Version,-24} build {v.ContentId}{(v.ContentId == inGame ? "   in the game" : "")}");
+                    var judged = manager.JudgeVersions(game, args[1]);
+                    foreach (var v in judged)
+                        Console.WriteLine($"  {(v.Why.Contains("in use") ? "*" : " ")} {v.Version,-24} build {v.Package.ContentId}  {ByteSize.Of(v.Size),9}   {(v.Older ? "older" + (v.Goes ? ", over the limit" : "") : "kept: " + string.Join(", ", v.Why))}");
+                    var limit = manager.VersionLimit;
+                    var older = judged.Where(v => v.Older).ToList();
+                    Console.WriteLine($"Older versions: {(older.Count == 0 ? "none" : ByteSize.Of(older.Sum(v => v.Size)))}. The limit for a mod: {(limit.Bytes is null ? "none, everything is kept" : limit.Bytes == 0 ? "no older versions" : limit.Label)} (gdimm-cli limit).");
+                    if (judged.Any(v => v.Goes)) Console.WriteLine("Those over the limit go when a version of this mod is added, or with: gdimm-cli cleanup " + args[0]);
                     Console.WriteLine("* = the version in use. Another one: gdimm-cli use " + args[0] + " " + args[1] + " VERSION");
                     return 0;
                 }
@@ -152,6 +159,22 @@ static class Program
                     Console.WriteLine($"Using {args[1]} {args[2]}.");
                     return game.Context is null ? 0 : ApplyNow(manager, manager.Game(game.Game.Key));
                 }
+                case "keep":
+                {
+                    Need(args, 3, "keep GAME ID VERSION [off]");
+                    if (args.Count > 3 && args[3] != "off") throw new GdimmException("usage: gdimm-cli keep GAME ID VERSION [off]");
+                    var on = args.Count == 3;
+                    manager.SetPinned(manager.FindGame(args[0]).Game.Key, args[1], args[2], on);
+                    Console.WriteLine(on ? $"{args[1]} {args[2]} is pinned: it is kept until you remove it." : $"{args[1]} {args[2]} is not pinned any more.");
+                    return 0;
+                }
+                case "limit":
+                    if (args.Count > 0)
+                        manager.SetVersionLimit(OlderVersions.Limits.FirstOrDefault(l => l.Id.Equals(string.Concat(args), StringComparison.OrdinalIgnoreCase))
+                            ?? throw new GdimmException($"The limit is one of: {string.Join(", ", OlderVersions.Limits.Select(l => l.Id))}."));
+                    Console.WriteLine($"Each mod's older versions may take: {manager.VersionLimit.Label}");
+                    return 0;
+                case "cleanup": return CleanUp(manager, args);
                 case "folder": return Folder(manager, args);
                 case "same":
                 {
@@ -325,17 +348,39 @@ static class Program
         return 0;
     }
 
+    static bool Agreed(string question)
+    {
+        if (_yes) return true;
+        Console.Write(question + " [y/N] ");
+        return Console.ReadLine()?.Trim().ToLowerInvariant() is "y" or "yes";
+    }
+
+    static int CleanUp(Manager manager, List<string> args)
+    {
+        var scan = manager.LookForOlder(args.Count > 0 ? manager.FindGame(args[0]).Game.Key : null);
+        Console.WriteLine($"Older versions take {(scan.Older.Count == 0 ? "no room" : ByteSize.Of(scan.Room))}. The limit for each mod: {manager.VersionLimit.Label}");
+        foreach (var name in scan.LeftAlone) Console.WriteLine($"note: what is in {name} can't be told right now, so its mods' versions all stay.");
+        if (scan.Going.Count == 0)
+        {
+            Console.WriteLine("Nothing to clean up.");
+            return 0;
+        }
+        foreach (var line in scan.Lines()) Console.WriteLine("  " + line);
+        if (_dryRun)
+        {
+            Console.WriteLine($"{scan.Summary()} (dry run: nothing was changed)");
+            return 0;
+        }
+        if (!Agreed($"Delete {scan.Summary()}?")) return 0;
+        Console.WriteLine(manager.CleanUp(scan).Message());
+        return 0;
+    }
+
     static int RevertGame(Manager manager, List<string> args, bool putBack, bool verify)
     {
         Need(args, 1, "revert GAME [--verify] [--put-back]");
         var game = manager.FindGame(args[0]);
         var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
-        bool Agreed(string question)
-        {
-            if (_yes) return true;
-            Console.Write(question + " [y/N] ");
-            return Console.ReadLine()?.Trim().ToLowerInvariant() is "y" or "yes";
-        }
         if (putBack)
         {
             var folder = Revert.Earlier(ctx).FirstOrDefault() ?? throw new GdimmException($"Nothing was moved out of {game.Game.Name}.");
