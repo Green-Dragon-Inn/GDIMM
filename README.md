@@ -100,8 +100,10 @@ real ones. `gdimm-cli help` lists every command (the manager's own are there too
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 108 tests, about a second
+dotnet test tests/Gdimm.Tests     # 109 tests, about a second
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
+scripts/modkit.sh                 # after publish: a zip for a mod maker on Windows, the two programs with the guides,
+                                  # the examples, the games' pictures and the plugin API (docs/MODKIT.md is its README)
 examples/build.sh                 # the example mods as packages, in work/packages
 plugins/ats-convoy/build.sh       # the ATS plugin as a package (needs ../American Truck Sim)
 plugins/supcom2-support/build.sh  # the Supreme Commander 2 plugin; its README says how the 13 mods are converted
