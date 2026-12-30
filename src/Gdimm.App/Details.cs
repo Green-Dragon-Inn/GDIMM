@@ -62,6 +62,17 @@ public partial class MainWindow
         return window;
     }
 
+    /// <summary>A text that is too long for a line, or worth copying: what went wrong where there is no game to describe with it.</summary>
+    void ShowText(string title, string words)
+    {
+        var text = RawText(PlanReport.Tidy($"GDIMM {ManagerInfo.Shown}\n\n{words}"));
+        var close = Ui.Btn("Close", classes: "accent");
+        var window = TextWindow(title, null, text, [], CopyAll(() => text.Text ?? ""), close);
+        (window.Width, window.Height) = (640, 320);
+        close.Click += (_, _) => window.Close();
+        window.ShowDialog(this);
+    }
+
     /// <summary>What stands in the way of the current game's mods, or what just went wrong, as one text for whoever helps.</summary>
     void ShowDetails()
     {

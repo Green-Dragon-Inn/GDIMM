@@ -112,8 +112,6 @@ public partial class MainWindow
             Ui.Btn("Add from file", "add", click: async () => await PickFiles()),
             Ui.Btn("Open downloads folder", "folder", click: () => OpenFolder(_manager.DownloadsDir)),
         ]));
-        if (_notice is { } notice && _page == "downloads")
-            page.Children.Add(Ui.Info(notice.Bad ? "crit" : "ok", notice.Bad ? "warn" : "check", Ui.Text(notice.Text)));
 
         var feeds = _manager.Library().Count(p => p.Manifest.Updates is not null) + _manager.Plugins().Count(p => p.Updates is not null);
         var all = _manager.Library().Count + _manager.Plugins().Count;

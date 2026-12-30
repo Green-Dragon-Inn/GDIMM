@@ -49,7 +49,6 @@ public partial class MainWindow
             empty.Children.Add(Ui.Text("Mods", "h1"));
             empty.Children.Add(Ui.Text("You have no mods yet. A mod is one .gdimod file; the manager finds the game it is for by itself.", "t2").Margin(0, 4, 0, 14));
             empty.Children.Add(Ui.Btn("Add mod", "add", "accent", async () => await PickFiles()).With(b => b.HorizontalAlignment = HorizontalAlignment.Left));
-            if (_notice is { } first) empty.Children.Add(Ui.Info(first.Bad ? "crit" : "ok", first.Bad ? "warn" : "check", Ui.Text(first.Text)).Margin(0, 14, 0, 0));
             return empty;
         }
         var game = _game;
@@ -449,22 +448,24 @@ public partial class MainWindow
         _mods.Where(m => m.Enabled).SelectMany(m => m.Manifest.Requires).Select(r => _mods.FirstOrDefault(x => x.Id == r.Id)).FirstOrDefault(x => x is { Enabled: false });
 
     /// <summary>
-    /// Slides in under a game's page when there is something to say: changes that wait, what stands in their way,
-    /// what just went wrong, or what was just done. With nothing to say it is away, and takes no room.
+    /// Slides in under the page when there is something to say. On a game's page: changes that wait, what stands in
+    /// their way, what just went wrong, or what was just done. On every other page: what was just done there or went
+    /// wrong there, like a file that couldn't be added. It can always be closed, and it stays on the page it belongs to.
+    /// With nothing to say it is away, and takes no room.
     /// </summary>
     void RenderBar()
     {
         Control? content = null;
         string? tone = null;
         _barStep = null;
+        Button Closes() => Ui.Btn(null, "x", "ghost", () =>
+        {
+            _notice = null;
+            RenderBar();
+        }, "Close");
         if (_page == "mods" && _game is { } game)
         {
             Button ShowsDetails() => Ui.Btn("Show details", click: ShowDetails);
-            Button Closes() => Ui.Btn(null, "x", "ghost", () =>
-            {
-                _notice = null;
-                RenderBar();
-            }, "Close");
             var waiting = Waiting();
             Control[] Cancels() => waiting.Count > 0 && game.Context is not null
                 ? [Ui.Btn("Cancel", classes: "ghost", click: CancelChanges, tip: "Puts your switches and settings back to what is in the game")]
@@ -519,6 +520,17 @@ public partial class MainWindow
             {
                 content = BarLine(Ui.Icon("check", 16, "okc"), done.Title.Length > 0 ? done.Title : "Done", done.Text.ReplaceLineEndings("  ·  "), out _, Closes());
             }
+        }
+        else if (_notice is { Bad: true } wrong)
+        {
+            // no game to speak of here: the whole of what went wrong is one click away, as a text to read and copy
+            content = BarLine(Ui.Icon("warn", 16, "critc"), wrong.Title.Length > 0 ? wrong.Title : "That didn't work", wrong.Text.ReplaceLineEndings("  ·  "), out _,
+                Ui.Btn("Show details", click: () => ShowText("What went wrong", wrong.Text)), Closes());
+            tone = "crit";
+        }
+        else if (_notice is { Bad: false } said)
+        {
+            content = BarLine(Ui.Icon("check", 16, "okc"), said.Title.Length > 0 ? said.Title : "Done", said.Text.ReplaceLineEndings("  ·  "), out _, Closes());
         }
         if (content is not null) ApplyBarHost.Content = content;      // while it slides away it keeps what it said
         ApplyBar.Classes.Set("warn", tone == "warn");
@@ -992,7 +1004,6 @@ public partial class MainWindow
         var written = WrittenBy(m);
         var keys = m.Settings.Where(d => d.Type == SettingType.Key).ToList();
         var settings = new StackPanel();
-        if (_notice is { Bad: true } notice) settings.Children.Add(Ui.Note("crit", Ui.Text(notice.Text, "small")).Margin(0, 0, 0, 10));
 
         string? section = null;
         var sections = m.Settings.Any(d => d.Section.Length > 0);

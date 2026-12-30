@@ -205,12 +205,19 @@ public partial class MainWindow : Window
 
     // ---- going from page to page
 
-    void Go(string page)
+    /// <param name="say">something to say on the page that is gone to, about what brought the player there</param>
+    void Go(string page, Notice? say = null)
     {
         var changed = page != _page;
         _page = page;
-        // what was just done belongs to the page it was done on
-        if (changed && _notice is { Bad: false } && page != "mods") _notice = null;
+        if (changed)
+        {
+            // what was said belongs to the page it was said on: it doesn't follow the player to another one, good or bad
+            _notice = null;
+            // a game whose records can't be read says so again where its mods are shown
+            if (page == "mods") LoadGame();
+        }
+        if (say is not null) _notice = say;
         Render();
         // a new page starts at its top (Render puts the old position back, for when the same page is drawn again)
         if (changed) Dispatcher.UIThread.Post(() => MainScroll.Offset = default, DispatcherPriority.Loaded);
@@ -223,7 +230,6 @@ public partial class MainWindow : Window
         RenderNav();
         var offset = MainScroll.Offset;
         // the Library's tiles and the mod list use all the width there is; lines of text and settings get no longer than is easy to read
-        MainHost.MaxWidth = _page is "library" or "mods" ? double.PositiveInfinity : ReadingWidth;
         MainHost.HorizontalAlignment = _page is "library" or "mods" ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
         _fit = null;
         _shownGame = null;
@@ -267,7 +273,10 @@ public partial class MainWindow : Window
         }
         // before the window is on screen nothing has a size yet: go by the one it is going to have
         var room = MainScroll.Bounds.Width > 0 ? MainScroll.Bounds.Width : Width - NavWide;
-        _fit?.Invoke(Math.Max(0, room - MainHost.Margin.Left - MainHost.Margin.Right));
+        var inside = Math.Max(0, room - MainHost.Margin.Left - MainHost.Margin.Right);
+        // the Library's tiles and the mod list use all the width there is; lines of text and settings get no longer than is easy to read
+        MainHost.Width = _page is "library" or "mods" ? double.NaN : Math.Min(inside, ReadingWidth);
+        _fit?.Invoke(inside);
     }
 
     static Avalonia.Media.Imaging.Bitmap? _mark;
@@ -535,10 +544,10 @@ public partial class MainWindow : Window
         if (pluginAdded) _plugins.Reload();
         if (key is not null) _gameKey = key;
         if (modId is not null) _sel = modId;
-        _notice = new(string.Join("\n", messages), bad, "Added");
         LoadGame();
         _downloads.RemoveAll(d => d.Item is { } a && a.Kind == "mod" && _manager.Library().Any(p => p.Manifest.Id == a.Id && p.Manifest.Version >= a.Version));
-        Go(modId is not null ? "mods" : _page);
+        // what was added, or why not, is said on the page the player ends up on: in the bar under it, which can be closed
+        Go(modId is not null ? "mods" : _page, new(string.Join("\n", messages), bad, bad ? "Not added" : "Added"));
         Say(messages[^1]);
     }
 
