@@ -65,11 +65,25 @@ in order. It never patches a patched file. That is why mods can be switched in a
 mods can patch one exe, and why "All off" is byte-exact. It's also why a mod update needs no
 uninstall logic: files the new version doesn't have simply aren't wanted any more.
 
-**What is on disk that the manager didn't put there is the game's.** If a managed file changes
-behind the manager's back, it compares: is it the saved original (Steam verified the files)? Then the
-mod is simply put back. Is it something new (a game update)? Then *that* is the original now, and
-"All off" restores it, not the old one. Is it gone? Then something deleted it, and the manager says
-that antivirus programs do that.
+**What changed behind the manager's back is sorted by what it can be** (0.7.0). If a managed file is
+no longer what the manager put there, the first of these that fits decides. Is it the saved original
+(Steam verified the files)? Then the mod is simply put back. Do only `ini` steps change it? Then the
+game has saved its settings, and it is sorted key by key: the record knows which keys the mods set,
+to what, and what was there before. A key that still has the mods' value is the mods', and goes back
+to what was there before them. A key with another value, or one that is gone, was changed by the
+player, the game or an update, and is theirs from here on. The original becomes the file worked out
+like that, so the player's changes stay after "All off"; while the mods are on, Apply sets the mods'
+values again. A value the game only wrote in its own way (110 as 110.000000) still counts as the
+mods'. Anything else is something new (a game update): *that* is the original now, and "All off"
+restores it, not the old one. Is it gone, and the game never had it? Then something deleted it, and
+the manager says that antivirus programs do that.
+
+Two limits of this, known. A file that a mod replaced whole and that the game then wrote over is
+taken for the game's own, with the mod's content in it. And for a while 0.7.0 was going to say "a
+Steam game whose build number hasn't changed wasn't updated, so the saved original stays": that was
+taken out before it shipped, because a game can patch itself under an unchanged build number (Final
+Fantasy XIV's own launcher does), and then the patched file would have been thrown away. Between
+keeping a mod's leftovers and losing a game's file, the manager keeps.
 
 **The record lives in the game folder**, so it survives the manager being moved, updated, or run
 from a second copy on the Desktop. The mod files and the ticks live with the user.
@@ -106,6 +120,17 @@ see open questions.
 mods marked `"multiplayer": "everyone"`. Version numbers, names and local-only mods are not in it.
 So it can't be fooled by two different files that both say 1.5.0, and a UI mod doesn't make it
 differ. The Windows and Linux builds give the same fingerprint for the same mods (checked).
+
+**Equal codes mean equal files** (0.7.0). The mods and their settings alone don't decide what ends up
+in the game, so three more things count. For a mod with `derive` or `build` steps, the build id of
+each plugin it uses. For an archive entry with `only_if_crc`, whether it was left out. And a "local"
+mod counts in the multiplayer code when it changes a file that an "everyone" mod puts or changes, or
+that such a mod's file is made from; bringing the identical file or value doesn't count. A mod with
+none of these gives the same code as before. The facts are written into state.json at Apply
+(`plugins`, `left_out`, `changes_files_of`); a record from before keeps its old code until the next
+Apply, which then only refreshes the record. The report lists them under each mod, so comparing two
+lists can name the reason ("different version of the plugin X"). One thing it doesn't even out: a
+local mod with a step for one system only counts on that system, because there the files do differ.
 
 **There are two fingerprints** (2026-12-29, the answer to an open question here). *Fingerprint
 (Multiplayer)* is the one above: a mismatch means "you can't play together". *Fingerprint (All Mods)*
@@ -298,6 +323,37 @@ program for Linux beside them. And there was nothing a plugin could call, so eac
 Wine, Proton and prefixes: `IPluginHost.Start` does it (`GameStart` in the engine). A prefix that Proton made is run
 by that Proton, any other by wine; without a prefix it doesn't guess (wine's own default would be somebody else's
 prefix), it says where to choose one.
+
+### What an Apply leaves when it goes wrong, and which prefix it was in (0.7.0)
+
+A file that replaces another keeps its permissions on Linux, and an original's own are recorded with
+it; a `copy` step can say `"executable": true`. Before the first write, Apply goes through its files
+in order and works out the most room each drive needs (a new file is whole beside the old one before
+the old one goes), so a full drive is a sentence beforehand, and never a reason that mods can't be
+taken out. After a cut, recovery also removes what was half done: temporary files, the `building`
+folder, and folders with nothing in them yet; while an Apply holds the journal open, nobody else
+recovers from it. What is in memory is hashed while it is written, and a difference from the plan
+stops before the game's file is touched.
+
+The state and the journal name the Wine prefix they are about, because `{documents}` is another
+folder in another prefix. With a different prefix, planning stops until the mods are out of the old
+one. If the old one isn't there any more, the new one is looked at: when it holds what is on record
+(a file the manager put there, one of its Wine settings), it is the same prefix in another place, a
+library that was renamed or mounted elsewhere, and nothing changes; when it doesn't, the old one was
+wiped and what was recorded of it is dropped, with a note. DLL overrides belong to the prefix, not to
+a game: `.gdimm-overrides.json` in the prefix lists which games want each one and what was there
+before the first did, so a game and its expansion can share a prefix, and the setting goes back when
+the last one lets go. A game without its `.gdimm` folder wants nothing.
+
+### Strict with the maker, lenient with the package (0.7.0)
+
+Whoever makes a mod or plugin is told about every key the format doesn't know, and about steps that
+could never do anything: `pack` refuses them, and so do `try` and `inspect` on a folder. A finished
+package is read as before, unknown keys ignored, because a newer manager may have made it;
+`min_manager` guards new features. What can be said comes from one table (KnownKeys.cs): a new key
+is one word in it. For building plugins the same idea holds at run time: `Plan` is a promise, `Build`
+can only write what is in `Writes` and open what is in `Reads`, and a broken promise is reported with
+the plugin's name and the rule, before anything in the game is changed.
 
 ## Updates
 
@@ -526,7 +582,7 @@ was refused. That made the two things that actually happen awkward. A release wi
 meant finding the old file again and removing the new one first; and several builds of a mod under
 test (Crime Scene Cleaner's co-op, say) couldn't stand side by side.
 
-So every version that is added is kept, and one of them is the version in use.
+So the versions that are added are kept, and one of them is the version in use.
 
 - **What is added is what is used.** Dropping a file means "this one", so it becomes the version in
   use whether it is newer or older. The message says which way it went and that the other is kept.
@@ -542,6 +598,17 @@ So every version that is added is kept, and one of them is the version in use.
 - Updates are offered against the newest version a player has, not the one in use: someone who went
   back to 0.5.0 on purpose isn't told about 0.5.1 again.
 - Plugins have one version at a time: the one added last.
+
+**Older versions have a limit** (0.7.0). Keeping every version for ever is too much when one is
+310 MB. The version in use, the one in the game, the newest, the one before it (one step back is
+always possible) and every pinned one always stay. The others are "older versions": for each mod
+they stay while together they are within the limit in Settings (500 MB at first; from "None" to
+"Keep everything"), and the oldest go first. This runs only when a version of that mod is added, or
+with "Clean up now", which asks; never at start-up and never during Apply, so a new limit deletes
+nothing by itself. When what is in the game can't be known (the game isn't found, its records can't
+be read), nothing is let go. Test builds of one number are ordered by their file's date, because
+their label is a hash. Pinning a version is the way around the limit for testing
+(`gdimm-cli keep`). A version that is let go is deleted, as one that is removed by hand always was.
 
 ## When the manager itself fails
 
@@ -579,12 +646,33 @@ The manager sat at 0.2.0 through a dozen changes, so "which build do you have?" 
 
 ## Mod order
 
-There is none today: two mods that change the same file differently can't both be on, except where
-one declares that its archive entry `overrides` the other's. If an order is wanted later, it is a
-contained change. The planner already applies the mods' steps to each file as
-a chain, in a fixed order (what a mod needs comes first, then by id); a player-set order replaces that
-fixed order, and "different contents is a conflict" becomes "the later one wins, and the manager
-says which files it won". The fingerprint would then have to include the order.
+There is none that the player sets: two mods that change the same thing differently can't both be
+on, except where one declares that its archive entry `overrides` the other's.
+
+**The mods' ids don't decide whether two mods work together** (0.7.0; before, they did in a few
+cases, silently). A file's steps are tried in the order of the mods first (what a mod needs comes
+before it, then by id). When that is refused they are tried by kind: what puts, removes or makes the
+whole file, then deltas, then patches, ini values and archive entries; and last with the mods that
+bring a delta after the others, for a delta that was made from another mod's patched file. A mod's
+own steps never change places around its own whole-file step. The first order that works is used;
+what a refused order had noted is forgotten with it. When none works, the player is told that two
+mods can't be on together if the mods' own order showed that, and otherwise what is wrong with the
+order by kind. Whatever would be settled by the order alone is a conflict: two contents for one
+file, a copy against a remove, two values for one ini key. The one exception is an ini value of a
+mod that `requires` the other: its author declared the order, so its value is used and the plan has
+a note. `expect` is always about the game's own file, so it is checked for every patch until a step
+has replaced the whole file.
+
+**If the player is to choose, it will be a ranking, not pairs.** "Let A win over B", kept per pair,
+was the first idea. It doesn't hold up with three mods: every new one means another question, three
+pairs can go in a circle, and when the winner is taken out the two that are left were never decided.
+A ranking has none of that: one list per game of the mods that have been in a conflict; for anything
+contested, the highest enabled mod that brings it wins, and when it goes the next one does, with a
+note. Mods that aren't in the list stay refused on conflict, so the default stays safe. Only the
+order of mods that really contest something goes into the fingerprint, so codes without a contest
+stay what they are. What a ranking can't say is "A wins this file and B that one": that is a small
+mod of its own that declares `overrides`, the author's word and not the player's. Not built yet;
+Final Fantasy XIV's texture packs are the first that will want it.
 
 ## Back to the original game
 

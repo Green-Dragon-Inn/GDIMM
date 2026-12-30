@@ -14,6 +14,7 @@ public static class Applier
         {
             while (!Directory.Exists(folder)) folder = Path.GetDirectoryName(folder) ?? throw new DirectoryNotFoundException();
             var drive = new DriveInfo(folder);
+            if (drive.TotalSize <= 0) return null;      // some network and FUSE folders say nothing: not known, so not checked
             var free = drive.AvailableFreeSpace;
             // Linux doesn't say which drive a folder is on; two folders where the same is free of the same are on one
             return (OperatingSystem.IsWindows() ? drive.Name : $"{drive.TotalSize}/{free}", free);

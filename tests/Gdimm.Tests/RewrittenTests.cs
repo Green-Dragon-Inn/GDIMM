@@ -267,28 +267,48 @@ public class RewrittenTests
         File.WriteAllText(file, root.ToJsonString());
     }
 
+    // A game from Steam can patch itself with its own launcher: Steam's build number stays, and the files are new all the
+    // same. So an unchanged build number says nothing about a changed file, and the file as it is now is the game's own.
     [Fact]
-    public void Without_a_game_update_a_replaced_file_that_the_game_wrote_over_keeps_its_original()
+    public void A_Steam_game_that_patched_itself_keeps_its_new_file()
     {
         using var game = new SteamGame("1");
-        game.Write("options.dat", "original options");
-        game.Add("a.mod", ("files/options.dat", "modded options"), ("files/extra.dat", "extra"));
+        game.Write("data.index", "index v1");
+        game.Add("a.mod", ("files/data.index", "modded index"));
         game.Apply("a.mod");
-        game.Write("options.dat", "saved by the game");
-        game.Write("extra.dat", "saved by the game too");
+        game.Write("data.index", "index v2");
 
         var plan = game.Plan("a.mod");
-        Assert.Equal(2, plan.Notes.Count(n => n.Contains("Steam hasn't updated the game")));
+        Assert.Contains(plan.Notes, n => n.Contains("counts as the game's own"));
         game.Box.Manager.Apply(plan);
-        Assert.Equal("modded options", game.Read("options.dat"));
-        Assert.Equal("extra", game.Read("extra.dat"));
-
-        game.Write("options.dat", "saved by the game");
-        game.Write("extra.dat", "saved by the game too");
+        Assert.Equal("modded index", game.Read("data.index"));
         game.Apply();
-        Assert.Equal("original options", game.Read("options.dat"));
-        Assert.False(File.Exists(Path.Combine(game.Dir, "extra.dat")));
+        Assert.Equal("index v2", game.Read("data.index"));
         Assert.False(Directory.Exists(Path.Combine(game.Dir, ".gdimm")));
+    }
+
+    [Fact]
+    public void An_older_record_with_its_mods_off_is_planned_without_reading_the_saved_original()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root") return;
+        using var sb = new Sandbox();
+        sb.Write("opt.ini", "[Video]\nFov=90\n");
+        sb.AddMod("a.mod", "1.0.0", Fov);
+        sb.Apply("a.mod");
+        ForgetKeys(sb);
+        sb.Write("opt.ini", "[Video]\nFov=110\nVolume=9\n");
+        var saved = Directory.GetFiles(sb.PathOf(".gdimm/originals")).Single();
+        File.SetUnixFileMode(saved, UnixFileMode.None);
+        try
+        {
+            // nothing says which keys were the mods', so the file is the game's as it is: the rule for every other file
+            var plan = sb.PlanFor();
+            Assert.Contains(plan.Notes, n => n.Contains("counts as the game's own"));
+        }
+        finally
+        {
+            File.SetUnixFileMode(saved, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
     }
 
     [Theory]

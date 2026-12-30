@@ -138,7 +138,7 @@ a plugin that was written and tried on Windows starts the game on Linux too. `Pr
   throws and says what to switch off.
 
 Read `host.Game` when it is needed and don't keep its values from the constructor: the player can
-choose another game folder or Wine prefix while the page is open, and from 0.6.9 `host.Game` and
+choose another game folder or Wine prefix while the page is open, and from 0.6.9 on `host.Game` and
 `host.Start` are about the game as it is known now.
 
 A plugin that needs more than this on Linux (its own choice of Proton, its own Wine settings) reads

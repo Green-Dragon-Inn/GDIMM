@@ -281,4 +281,48 @@ public class OrderTests
         sb.AddMod("a.mod", "1.0.0", "[" + Derive("a.sum", "b.sum") + "," + Derive("b.sum", "a.sum") + "]");
         Assert.Contains("itself made from them", Refused(sb, "a.mod").Message);
     }
+    // ---- what a refused order leaves behind, and what is said when none works
+
+    [Fact]
+    public void Two_mods_that_cant_be_on_together_are_named_as_that_whatever_another_order_says()
+    {
+        using var sb = new Sandbox();
+        sb.WriteBytes("game.exe", [1, 2, 3, 4]);
+        var stock = Hashing.Sha256([1, 2, 3, 4]);
+        sb.AddMod("a.patch", "1.0.0", Patch(0, "01", "09", stock));
+        sb.AddMod("b.whole", "1.0.0", """[ { "op": "copy", "from": "files", "to": "{game}" } ]""", Sandbox.Files(("files/game.exe", "another program")));
+        var problem = Refused(sb, "a.patch", "b.whole");
+        Assert.Equal(ProblemKind.Conflict, problem.Kind);
+        Assert.Contains("a.patch", problem.ModIds);
+        Assert.Contains("b.whole", problem.ModIds);
+    }
+
+    [Fact]
+    public void A_part_left_out_in_an_order_that_was_refused_is_not_on_record()
+    {
+        using var sb = new Sandbox();
+        static byte[] Zip(params (string Name, string Text)[] entries)
+        {
+            using var stream = new MemoryStream();
+            using (var zip = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+                foreach (var (name, text) in entries)
+                {
+                    using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+                    writer.Write(text);
+                }
+            return stream.ToArray();
+        }
+        var theirs = Zip(("a.txt", "the other mod's a"));
+        var crc = ZipEdit.Index(theirs).Single().Crc.ToString("x8");
+        sb.WriteBytes("data.zip", Zip(("a.txt", "the game's a")));
+        // t.arch comes first by its id and finds the game's archive, which isn't the one it is for: its part is left out.
+        // Then t.put brings the whole archive, which is refused after a change; by kind, t.put comes first and the part goes in
+        sb.AddMod("t.arch", "1.0.0", $$"""[ { "op": "archive", "file": "{game}/data.zip", "replace": [ { "entry": "a.txt", "from": "a.txt", "only_if_crc": "{{crc}}" } ] } ]""",
+            Sandbox.Files(("a.txt", "changed a")));
+        sb.AddMod("t.put", "1.0.0", """[ { "op": "copy", "from": "files", "to": "{game}" } ]""", new Dictionary<string, byte[]> { ["files/data.zip"] = theirs });
+        var plan = sb.PlanFor("t.arch", "t.put");
+        Assert.True(plan.CanApply);
+        sb.Manager.Apply(plan);
+        Assert.All(sb.State.Applied, mod => Assert.Empty(mod.LeftOut));
+    }
 }

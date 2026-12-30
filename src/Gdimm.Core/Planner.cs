@@ -422,28 +422,38 @@ public static class Planner
             }
         }
 
-        // Steam knows the game's version: the same as at the last Apply means no update has replaced any file since
-        var sameBuild = ctx.Game.SteamAppId is not null && !string.IsNullOrEmpty(ctx.BuildId) && ctx.BuildId == state.BuildId;
         // a file that only "ini" steps change and that the game has saved since: as it is now, with the keys that still
         // have the mods' values as they were before the mods. Null when it isn't such a file, or when it isn't known which keys the mods had set
         Content? WithoutIniKeys(FileEntry known, string path)
         {
             var steps = chains.GetValueOrDefault(known.Key)?.Steps ?? [];
             if (!OnlyIni(steps)) return null;
-            var backup = known.Original is null ? null : GameState.BackupFile(ctx, known.Original.Sha256);
-            var before = File.Exists(backup) ? File.ReadAllBytes(backup) : null;
             var keys = known.IniKeys;
-            if (keys is null)
+            if (keys is null && steps.Count == 0) return null;      // an older record with its mods off: nothing says which keys were theirs
+            // settings files are small. Whatever is bigger than this is no settings file, and is not read to find out
+            const long MostForSettings = 16 * 1024 * 1024;
+            if ((known.Original?.Size ?? 0) > MostForSettings || known.DeployedSize > MostForSettings) return null;
+            try
             {
-                // a record from an older manager: the mods' steps tell, if they are still the ones that made the file
-                if (steps.Count == 0 || known.Original is not null && before is null) return null;
-                var made = steps.Aggregate(before ?? [], (data, step) => Transform((Xform)step, data, known.Shown));
-                if (Hashing.Sha256(made) != known.DeployedSha) return null;
-                keys = IniKeysOf(steps, before, made);
+                if (new FileInfo(path).Length > MostForSettings) return null;
+                var backup = known.Original is null ? null : GameState.BackupFile(ctx, known.Original.Sha256);
+                var before = File.Exists(backup) ? File.ReadAllBytes(backup) : null;
+                if (keys is null)
+                {
+                    // a record from an older manager: the mods' steps tell, if they are still the ones that made the file
+                    if (known.Original is not null && before is null) return null;
+                    var made = steps.Aggregate(before ?? [], (data, step) => Transform((Xform)step, data, known.Shown));
+                    if (Hashing.Sha256(made) != known.DeployedSha) return null;
+                    keys = IniKeysOf(steps, before, made);
+                }
+                var without = IniEditor.TakeOut(File.ReadAllBytes(path), keys, before);
+                if (known.Original is null && without.All(b => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')) return new Absent();      // the mods made it, and nothing else is in it
+                return new InMemory(without, Hashing.Sha256(without));
             }
-            var without = IniEditor.TakeOut(File.ReadAllBytes(path), keys, before);
-            if (known.Original is null && without.All(b => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')) return new Absent();      // the mods made it, and nothing else is in it
-            return new InMemory(without, Hashing.Sha256(without));
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or GdimmException)
+            {
+                return null;      // it can't be read as settings: the rules for any other file decide
+            }
         }
 
         // ---- what plugins build: which of the game's files each will write, from all the files it was given
@@ -461,7 +471,7 @@ public static class Planner
             if (!known.Config && (now?.Sha ?? "") != known.DeployedSha && now?.Sha != known.Original?.Sha256)
             {
                 if (now is not null && WithoutIniKeys(known, path) is { } without) return without;
-                if (!sameBuild) return AsItIs();
+                return AsItIs();
             }
             if (known.Original is null) return new Absent();
             if (now?.Sha == known.Original.Sha256) return AsItIs();
@@ -597,10 +607,6 @@ public static class Planner
                     settled = without as InMemory;
                     entry = entry with { Original = settled is null ? null : new OriginalInfo(settled.Sha, settled.Data.Length) };
                 }
-                else if (sameBuild)
-                    plan.Notes.Add($"{entry.Shown} was {(disk is null ? "deleted" : "changed")} outside GDIMM, and Steam hasn't updated the game since the last Apply. " +
-                        (chain is not null ? "Apply puts the mods' version back" + (entry.Original is null ? "." : "; the original that GDIMM saved is kept.")
-                        : entry.Original is null ? "The game has no such file of its own, so Apply takes it out." : "Apply puts back the original that GDIMM saved."));
                 else
                 {
                     plan.Notes.Add($"{entry.Shown} was changed outside GDIMM (a game update?). The file as it is now counts as the game's own from here on.");
@@ -640,7 +646,10 @@ public static class Planner
             foreach (var other in new[] { byKind, ByKind(steps, deltasLast: true) })
                 if (!other.SequenceEqual(steps) && !orders.Any(o => o.SequenceEqual(other))) orders.Enqueue(other);
             Action? refusal = null;      // what is said when no order works: what is wrong with the one by kind
+            var refusedByClash = false;
+            Action? clashAtFirst = null; // unless the mods' own order showed two mods that can't be on together: that is the reason then
             var notesBefore = plan.Notes.Count;
+            var leftOutBefore = plan.LeftOut.Count;
         again:;
             var current = original;
             var owners = new List<string>();
@@ -655,10 +664,11 @@ public static class Planner
             var failed = false;
             string? derivedWith = null;
             var pending = new List<(EnabledMod Mod, ArchiveOp Op)>();
-            void Refuse(Action say)
+            void Refuse(Action say, bool clash = false)
             {
                 failed = true;
-                if (refusal is null || steps.SequenceEqual(byKind)) refusal = say;
+                if (refusal is null && clash) clashAtFirst = say;
+                if (refusal is null || steps.SequenceEqual(byKind)) (refusal, refusedByClash) = (say, clash);
             }
             for (var s = 0; s <= steps.Count; s++)
             {
@@ -808,7 +818,7 @@ public static class Planner
                 }
                 catch (Clash clash)
                 {
-                    Refuse(() => BlockFile(clash, clash.At ?? target.ToString(), (clash.Mod ?? mod).Id, clash.Other.Id));
+                    Refuse(() => BlockFile(clash, clash.At ?? target.ToString(), (clash.Mod ?? mod).Id, clash.Other.Id), clash: true);
                     break;
                 }
                 catch (FileTrouble trouble)
@@ -838,12 +848,14 @@ public static class Planner
             if (failed)
             {
                 plan.Notes.RemoveRange(notesBefore, plan.Notes.Count - notesBefore);
+                plan.LeftOut.RemoveRange(leftOutBefore, plan.LeftOut.Count - leftOutBefore);
                 if (orders.TryDequeue(out var next))
                 {
                     steps = next;
                     goto again;
                 }
-                refusal!();
+                // "these two can't be on together" says more than what went wrong with another order of the same two
+                (clashAtFirst is not null && !refusedByClash ? clashAtFirst : refusal!)();
                 failedKeys.Add(key);
                 continue;
             }

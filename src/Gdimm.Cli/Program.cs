@@ -286,9 +286,9 @@ static class Program
         {
             code = ApplyNow(manager, game);
         }
-        catch (GdimmException)
+        catch
         {
-            manager.SetEnabledIds(key, before);      // a refused change leaves the list as it was
+            manager.SetEnabledIds(key, before);      // a refused change leaves the list as it was, and so does one that went wrong
             throw;
         }
         if (code != 0 || _dryRun) manager.SetEnabledIds(key, before);

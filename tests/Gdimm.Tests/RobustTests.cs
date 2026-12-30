@@ -222,6 +222,31 @@ public class RobustTests
     const string InPrefix = """[ { "op": "copy", "from": "files/a.ini", "to": "{documents}/Game/a.ini" }, { "op": "copy", "from": "files/a.dll", "to": "{game}/a.dll" }, { "op": "dll-override", "dlls": { "msvcr71": "native" } } ]""";
 
     [Fact]
+    public void A_prefix_that_was_moved_with_everything_in_it_is_still_the_prefix()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var sb = new Sandbox();
+        Environment.SetEnvironmentVariable("GDIMM_PREFIX", null);
+        var p1 = NewPrefix(sb, "p1");
+        var moved = Path.Combine(sb.Root, "moved");
+        sb.AddMod("a.mod", "1.0.0", InPrefix, Sandbox.Files(("files/a.ini", "x"), ("files/a.dll", "a")));
+        var game = sb.Game.Game;
+        sb.Manager.SetChosenPrefix(game, p1);
+        sb.Apply("a.mod");
+
+        // the library was renamed, or its drive is mounted somewhere else now
+        Directory.Move(p1, moved);
+        sb.Manager.SetChosenPrefix(game, moved);
+        var plan = sb.PlanFor("a.mod");
+        Assert.Empty(plan.Problems);
+        Assert.DoesNotContain(plan.Notes, n => n.Contains(p1));
+        sb.Apply();
+        Assert.False(File.Exists(Path.Combine(moved, "drive_c", "users", "steamuser", "Documents", "Game", "a.ini")));
+        Assert.Empty(WineReg.Read(Path.Combine(moved, "user.reg")));
+        Assert.False(sb.Exists(".gdimm"));
+    }
+
+    [Fact]
     public void Another_prefix_waits_until_the_mods_are_out_of_the_old_one_or_the_old_one_is_gone()
     {
         if (OperatingSystem.IsWindows()) return;

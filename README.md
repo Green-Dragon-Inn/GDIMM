@@ -96,14 +96,14 @@ gdimm-cli try MyMod                   # installs it into a pretend game, removes
 a mod, which step is for what, naming the game, versions, and checking a package before it goes out.
 Every field of `mod.json` is in [docs/PACKAGE_FORMAT.md](docs/PACKAGE_FORMAT.md); `examples/` has eight
 real ones. `gdimm-cli help` lists every command (the manager's own are there too: `add`, `on`, `off`,
-`alloff`, `revert`, `status`, `compare`, `option`, `versions`, `use`).
+`alloff`, `revert`, `status`, `compare`, `option`, `versions`, `use`, `keep`, `limit`, `cleanup`).
 
 ## Building
 
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 135 tests, about a second
+dotnet test tests/Gdimm.Tests     # 249 tests, a few seconds
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 scripts/modkit.sh                 # after publish: a zip for a mod maker on Windows, the two programs with the guides,
                                   # the examples, the games' pictures and the plugin API (docs/MODKIT.md is its README)

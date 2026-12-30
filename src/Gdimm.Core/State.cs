@@ -77,7 +77,7 @@ public sealed record AppliedMod(string Id, string Name, string Version, string C
     /// <summary>The settings that differ from the mod's defaults, as "a=1;b=x" (values escaped like in a web address, so the text has no spaces).</summary>
     public string SettingsText => string.Join(';', Settings.OrderBy(s => s.Key, StringComparer.Ordinal).Select(s => s.Key + "=" + Uri.EscapeDataString(s.Value)));
 
-    // What a record from before 0.6.9 doesn't have: it is read as "none", and the next Apply writes it down.
+    // What a record from before 0.7.0 doesn't have: it is read as "none", and the next Apply writes it down.
     /// <summary>The plugins its "derive" and "build" steps use, by id.</summary>
     public IReadOnlyList<UsedPlugin> Plugins { get; init; } = [];
     /// <summary>The parts of it that were left out because the game's own file is another version (only_if_crc): "{game}/data/a.scd:lua/a.lua".</summary>
@@ -179,11 +179,37 @@ public sealed class GameState
             OtherPrefix = Prefix;
             return;
         }
+        if (used && StillHolds(ctx))
+        {
+            Prefix = ctx.PrefixDir;      // the prefix was moved with what is in it (a library renamed, a drive mounted elsewhere): the records are true of it
+            return;
+        }
         if (used) LostPrefix = Prefix;
         foreach (var file in Files.Values.Where(f => InPrefix(f.Root)).ToList()) Files.Remove(file.Key);
         Overrides.Clear();
         CreatedDirs.RemoveAll(d => InPrefix(d[..d.IndexOf(':')]));
         Prefix = ctx.PrefixDir;
+    }
+
+    /// <summary>Whether the prefix the game has now holds what is on record: a file the manager put there, or one of its Wine settings.</summary>
+    bool StillHolds(GameContext ctx)
+    {
+        if (ctx.PrefixDir is null) return false;
+        try
+        {
+            foreach (var file in Files.Values.Where(f => InPrefix(f.Root) && f.DeployedSha.Length > 0))
+            {
+                var path = ctx.Resolve(new TargetPath(file.Root, file.Rel));
+                if (File.Exists(path) && new FileInfo(path).Length == file.DeployedSize && Hashing.Sha256File(path) == file.DeployedSha) return true;
+            }
+            if (Overrides.Count == 0) return false;
+            var now = WineReg.Read(Path.Combine(ctx.PrefixDir, "user.reg"));
+            return Overrides.Values.Any(o => now.GetValueOrDefault(o.Dll) == o.Value);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or GdimmException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

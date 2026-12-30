@@ -39,7 +39,7 @@ A package can't run anything. The manager carries out the steps, records what it
                                 // "host": only the host    "local" (default): only your own game.
                                 // A local mod that changes a file of an "everyone" mod counts, too
   "requires": [ { "id": "gome.loader", "version": ">=1.0" } ],   // or just "gome.loader"
-  "requires_plugins": [ { "id": "ffxiv.support", "version": ">=1.2" } ],   // since 0.6.9; or just "ffxiv.support". See below
+  "requires_plugins": [ { "id": "ffxiv.support", "version": ">=1.2" } ],   // since 0.7.0; or just "ffxiv.support". See below
   "conflicts": ["some.other.mod"],
   "min_manager": "0.1",
 
@@ -70,7 +70,7 @@ will do. When the mod needs a certain version (the plugin learned something new,
 wrong files), say so in `requires_plugins`, written like `requires`: a plugin's id, or
 `{ "id": …, "version": … }` with a range like `">=1.2"`. While the plugin is missing or another
 version, the mod can't be applied, and the message names the plugin and the version it needs. A
-manager from before 0.6.9 doesn't know the field and ignores it, so add `"min_manager": "0.6.9"`.
+manager from before 0.7.0 doesn't know the field and ignores it, so add `"min_manager": "0.7.0"`.
 
 ### Naming the game the way we agreed
 
@@ -197,7 +197,8 @@ So one mod can change a file that another one brings, whatever their ids are.
 
 `"executable": true` is for a program or script that has to be run on Linux: everything the step copies
 gets the permission to run. On Windows it does nothing. A file that replaces one of the game's keeps
-the permissions that one had, so this is only needed for files the game doesn't have.
+the permissions that one had, so this is only needed for files the game doesn't have. A manager from
+before 0.7.0 ignores it: a mod that needs it says `"min_manager": "0.7.0"`.
 
 The same file from two mods (same path, same contents) is shared: it stays while either mod is on.
 Different contents for one path is a conflict, and Apply refuses.
