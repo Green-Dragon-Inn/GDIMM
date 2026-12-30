@@ -20,7 +20,7 @@ static class KnownKeys
         ["a document"] = "title file",
         ["a setting"] = "id label type default min max choices note true false write section",
         ["a choice"] = "value label",
-        ["a copy step"] = "op when from to mode",
+        ["a copy step"] = "op when from to mode executable",
         ["a remove step"] = "op when file",
         ["a patch step"] = "op when file expect bytes find",
         ["an entry of bytes"] = "offset old new name",

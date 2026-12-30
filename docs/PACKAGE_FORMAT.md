@@ -195,6 +195,10 @@ So one mod can change a file that another one brings, whatever their ids are.
 | `config` | A file the player may edit. It is installed if missing. Once the player has changed it, an update of the mod doesn't overwrite it and removing the mod leaves it there. A file that was there before the mod is never touched. |
 | `new` | The game must not have a file there already. |
 
+`"executable": true` is for a program or script that has to be run on Linux: everything the step copies
+gets the permission to run. On Windows it does nothing. A file that replaces one of the game's keeps
+the permissions that one had, so this is only needed for files the game doesn't have.
+
 The same file from two mods (same path, same contents) is shared: it stays while either mod is on.
 Different contents for one path is a conflict, and Apply refuses.
 
@@ -351,7 +355,8 @@ tries both together). How a plugin builds: [PLUGINS.md](PLUGINS.md).
 
 Only does something for a Windows game on Linux. Wine prefers its own `winhttp.dll`, `version.dll`,
 `dinput8.dll`, … over the one a mod put in the game folder, unless told otherwise. This sets that in
-the game's Proton prefix, and "All off" puts back what was there. Write the name without `.dll`.
+the game's Proton prefix, and "All off" puts back what was there. When two games share a prefix (a game
+and its expansion), it stays until neither needs it. Write the name without `.dll`.
 
 ### when
 

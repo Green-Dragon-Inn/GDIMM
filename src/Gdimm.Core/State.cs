@@ -4,7 +4,14 @@ using System.Text.Json.Nodes;
 
 namespace Gdimm.Core;
 
-public sealed record OriginalInfo(string Sha256, long Size);
+public sealed record OriginalInfo(string Sha256, long Size)
+{
+    /// <summary>On Linux: the file's permissions, so a program that is put back can be run again. The Applier fills it in; a plan doesn't know it, so it doesn't count when two are compared.</summary>
+    public UnixFileMode? Mode { get; init; }
+
+    public bool Equals(OriginalInfo? other) => other is not null && Sha256 == other.Sha256 && Size == other.Size;
+    public override int GetHashCode() => HashCode.Combine(Sha256, Size);
+}
 
 /// <summary>One file in the game that the manager has changed, and what was there before.</summary>
 public sealed record FileEntry
@@ -43,7 +50,7 @@ public sealed record FileEntry
     public JsonObject ToJson() => new()
     {
         ["root"] = Root, ["rel"] = Rel,
-        ["original"] = Original is null ? null : new JsonObject { ["sha256"] = Original.Sha256, ["size"] = Original.Size },
+        ["original"] = Original is null ? null : new JsonObject { ["sha256"] = Original.Sha256, ["size"] = Original.Size, ["mode"] = (int?)Original.Mode },
         ["deployed"] = DeployedSha, ["size"] = DeployedSize,
         ["owners"] = new JsonArray([.. Owners.Select(o => (JsonNode)o)]),
         ["config"] = Config, ["customized"] = Customized, ["recipe"] = Recipe,
@@ -53,7 +60,7 @@ public sealed record FileEntry
     public static FileEntry FromJson(JsonObject o) => new()
     {
         Root = o["root"]!.GetValue<string>(), Rel = o["rel"]!.GetValue<string>(),
-        Original = o["original"] is JsonObject orig ? new OriginalInfo(orig["sha256"]!.GetValue<string>(), orig["size"]!.GetValue<long>()) : null,
+        Original = o["original"] is JsonObject orig ? new OriginalInfo(orig["sha256"]!.GetValue<string>(), orig["size"]!.GetValue<long>()) { Mode = (UnixFileMode?)orig["mode"]?.GetValue<int>() } : null,
         DeployedSha = o["deployed"]!.GetValue<string>(), DeployedSize = o["size"]?.GetValue<long>() ?? 0,
         Owners = [.. (o["owners"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
         Config = o["config"]?.GetValue<bool>() ?? false, Customized = o["customized"]?.GetValue<bool>() ?? false, Recipe = o["recipe"]?.GetValue<string>(),
@@ -95,6 +102,12 @@ public sealed class GameState
     public Dictionary<string, OverrideEntry> Overrides { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> CreatedDirs { get; } = [];
     public string? BuildId { get; set; }
+    /// <summary>The Wine prefix the mods were applied in. null: there was none, or an older GDIMM wrote this and didn't say.</summary>
+    public string? Prefix { get; set; }
+    /// <summary>The game was given another prefix, and the one its mods are in still exists.</summary>
+    public string? OtherPrefix { get; private set; }
+    /// <summary>The game was given another prefix, and the one its mods were in is gone: what was recorded of it is dropped.</summary>
+    public string? LostPrefix { get; private set; }
 
     public bool IsEmpty => Files.Count == 0 && Applied.Count == 0 && Overrides.Count == 0 && CreatedDirs.Count == 0;
 
@@ -139,6 +152,7 @@ public sealed class GameState
                 }
                 foreach (var item in root["created_dirs"] as JsonArray ?? []) state.CreatedDirs.Add(item!.GetValue<string>());
                 state.BuildId = root["build_id"]?.GetValue<string>();
+                state.Prefix = root["prefix"]?.GetValue<string>();
             }
             catch (Exception e) when (e is JsonException or NullReferenceException or InvalidOperationException or InvalidCastException or ArgumentException)
             {
@@ -146,25 +160,70 @@ public sealed class GameState
             }
         }
         state.Recover(ctx, hashes);
+        state.CheckPrefix(ctx);
         return state;
+    }
+
+    static bool InPrefix(string root) => root is "documents" or "appdata" or "localappdata" or "locallow";
+
+    /// <summary>
+    /// Files are on record by the folder's name ({documents}), and with another prefix that is another folder. So a
+    /// record from another prefix is either still true there (OtherPrefix) or about nothing any more (LostPrefix).
+    /// </summary>
+    void CheckPrefix(GameContext ctx)
+    {
+        if (Prefix is null || Folders.Same(Prefix, ctx.PrefixDir)) return;
+        var used = Overrides.Count > 0 || Files.Values.Any(f => InPrefix(f.Root));
+        if (used && (Directory.Exists(Path.Combine(Prefix, "drive_c")) || File.Exists(Path.Combine(Prefix, "user.reg"))))
+        {
+            OtherPrefix = Prefix;
+            return;
+        }
+        if (used) LostPrefix = Prefix;
+        foreach (var file in Files.Values.Where(f => InPrefix(f.Root)).ToList()) Files.Remove(file.Key);
+        Overrides.Clear();
+        CreatedDirs.RemoveAll(d => InPrefix(d[..d.IndexOf(':')]));
+        Prefix = ctx.PrefixDir;
     }
 
     /// <summary>
     /// An Apply that was cut short (a crash, the power) leaves its journal: each line says what one file was about to become.
     /// Files are replaced in one step, so each is either still the old one or completely the new one, and the file itself says which.
+    /// What it was still writing (temporary files, a plugin's output, folders with nothing in them yet) is removed.
     /// </summary>
     void Recover(GameContext ctx, HashCache hashes)
     {
         var journal = JournalFile(ctx);
         if (!File.Exists(journal)) return;
-        foreach (var line in File.ReadAllLines(journal))
+        string[] lines;
+        try
+        {
+            using var reader = new StreamReader(new FileStream(journal, FileMode.Open, FileAccess.Read, FileShare.None));
+            lines = reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        }
+        catch (IOException)
+        {
+            return;      // an Apply has it open: it is being done right now, not cut short
+        }
+        var stateDir = ctx.StateDir;
+        var unclear = false;
+        var made = new List<string>();
+        foreach (var line in lines)
         {
             try
             {
                 if (JsonNode.Parse(line) is not JsonObject o) continue;
+                if (o["prefix"] is JsonValue prefix)
+                {
+                    // the game may have been given another prefix since: these files are in the one from then
+                    Prefix = prefix.GetValue<string>();
+                    ctx = new GameContext(ctx.Game, ctx.GameDir, ctx.Platform, Prefix, ctx.BuildId);
+                    continue;
+                }
                 if (o["created_dir"] is JsonValue dir)
                 {
-                    if (!CreatedDirs.Contains(dir.GetValue<string>())) CreatedDirs.Add(dir.GetValue<string>());
+                    made.Add(dir.GetValue<string>());
+                    if (!CreatedDirs.Contains(made[^1])) CreatedDirs.Add(made[^1]);
                     continue;
                 }
                 var key = o["key"]!.GetValue<string>();
@@ -172,17 +231,67 @@ public sealed class GameState
                 var current = Files.GetValueOrDefault(key);
                 var target = planned ?? current;
                 if (target is null) continue;
-                var onDisk = hashes.Of(ctx.Resolve(new TargetPath(target.Root, target.Rel)))?.Sha ?? "";
+                var path = ctx.Resolve(new TargetPath(target.Root, target.Rel));
+                Discard(path + ".gdimm-new");
+                var onDisk = hashes.Of(path)?.Sha ?? "";
                 if (planned is not null)
                 {
                     if (onDisk == planned.DeployedSha) Files[key] = planned;
                 }
                 else if (onDisk == (o["back_to"]?.GetValue<string>() ?? current!.Original?.Sha256 ?? "")) Files.Remove(key);
             }
-            catch (Exception e) when (e is JsonException or NullReferenceException or InvalidOperationException or GdimmException) { }
+            catch (Exception e) when (e is JsonException or NullReferenceException or InvalidOperationException or GdimmException)
+            {
+                unclear |= e is GdimmException;
+            }
+        }
+        RemoveUnfinished(ctx);
+        RemoveEmptyDirs(ctx, made);
+        if (IsEmpty && !unclear)
+        {
+            Directory.Delete(stateDir, recursive: true);      // it was cut short before it changed anything
+            return;
         }
         Save(ctx);
         File.Delete(journal);
+    }
+
+    /// <summary>What an Apply that stopped had begun to write in the manager's own folder.</summary>
+    internal static void RemoveUnfinished(GameContext ctx)
+    {
+        Discard(Path.Combine(ctx.StateDir, "building"));
+        var originals = Path.Combine(ctx.StateDir, "originals");
+        if (Directory.Exists(originals))
+            foreach (var file in Directory.GetFiles(originals, "*.gdimm-new")) Discard(file);
+    }
+
+    /// <summary>Deletes a leftover, if it is there and can be deleted: one that stays is untidy, and no reason to stop.</summary>
+    internal static void Discard(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) File.Delete(path);
+            else if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Removes those of these folders (which the manager made) that are empty again.</summary>
+    internal void RemoveEmptyDirs(GameContext ctx, IEnumerable<string> dirs)
+    {
+        foreach (var created in dirs.Distinct().OrderByDescending(d => d.Length).ToList())
+        {
+            var split = created.IndexOf(':');
+            var root = ctx.RootDir(created[..split], out _);
+            if (root is null) continue;
+            var dir = Path.Combine(root, created[(split + 1)..]);
+            if (!Directory.Exists(dir)) CreatedDirs.Remove(created);
+            else if (!Directory.EnumerateFileSystemEntries(dir).Any())
+            {
+                Directory.Delete(dir);
+                CreatedDirs.Remove(created);
+            }
+        }
     }
 
     public void Save(GameContext ctx)
@@ -194,6 +303,7 @@ public sealed class GameState
             ["manager"] = ManagerInfo.Version,
             ["game"] = ctx.Game.Key,
             ["build_id"] = BuildId,
+            ["prefix"] = Prefix,
             ["applied"] = new JsonArray([.. Applied.Select(a => (JsonNode)new JsonObject
             {
                 ["id"] = a.Id, ["name"] = a.Name, ["version"] = a.Version, ["content_id"] = a.ContentId, ["multiplayer"] = a.Multiplayer.ToString(),

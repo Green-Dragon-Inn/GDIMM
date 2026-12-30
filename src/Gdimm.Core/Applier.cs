@@ -5,6 +5,62 @@ namespace Gdimm.Core;
 
 public static class Applier
 {
+    /// <summary>Which drive a folder is on, and how much is free there; null when that can't be known. The tests put their own in.</summary>
+    internal static Func<string, (string Drive, long Free)?> DriveOf { get; set; } = RealDrive;
+
+    internal static (string Drive, long Free)? RealDrive(string folder)
+    {
+        try
+        {
+            while (!Directory.Exists(folder)) folder = Path.GetDirectoryName(folder) ?? throw new DirectoryNotFoundException();
+            var drive = new DriveInfo(folder);
+            var free = drive.AvailableFreeSpace;
+            // Linux doesn't say which drive a folder is on; two folders where the same is free of the same are on one
+            return (OperatingSystem.IsWindows() ? drive.Name : $"{drive.TotalSize}/{free}", free);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Stops when a drive has too little room for what Apply writes. It goes through the files in Apply's own order: a new
+    /// file is whole beside the old one before the old one goes. So a full drive doesn't keep anybody from taking mods out.
+    /// What a plugin builds counts by what it replaces only: it lies on the drive already when it is put in place.
+    /// </summary>
+    static void CheckRoom(GameContext ctx, Plan plan)
+    {
+        var drives = new Dictionary<string, (string Folder, long Free, long Used, long Most)>();
+        var driveOfRoot = new Dictionary<string, string?>();
+        void Write(string root, long bytes)
+        {
+            if (!driveOfRoot.TryGetValue(root, out var drive))
+            {
+                var folder = ctx.RootDir(root, out _);
+                var found = folder is null ? null : DriveOf(folder);
+                driveOfRoot[root] = drive = found?.Drive;
+                if (found is { } f) drives.TryAdd(f.Drive, (folder!, f.Free, 0, 0));
+            }
+            if (drive is null) return;
+            var (at, free, used, most) = drives[drive];
+            used += Math.Sign(bytes) * ((Math.Abs(bytes) + 4095) / 4096 * 4096);      // files take whole blocks
+            drives[drive] = (at, free, used, Math.Max(most, used));
+        }
+        var saved = new HashSet<string>();
+        foreach (var action in plan.Actions)
+        {
+            if (action.BackupFirst is { } original && saved.Add(original.Sha256) && !File.Exists(GameState.BackupFile(ctx, original.Sha256))) Write("game", original.Size);
+            if (action.Source is not Made) Write(action.Target.Root, Planner.SizeOf(action.Source));
+            if (new FileInfo(action.AbsPath) is { Exists: true } old) Write(action.Target.Root, -old.Length);
+        }
+        var full = drives.Values.Where(d => d.Most > d.Free).Select(d => $"Apply needs {ByteSize.Of(d.Most)} on the drive of {d.Folder}, and {ByteSize.Of(d.Free)} is free.").ToList();
+        if (full.Count > 0) throw new GdimmException($"There isn't enough room. {string.Join(" ", full)} Nothing in the game was changed.");
+    }
+
+    internal static bool IsDiskFull(Exception e) =>
+        e is IOException && (OperatingSystem.IsWindows() ? (e.HResult & 0xFFFF) is 39 or 112 : e.HResult == 28 || e.HResult == (OperatingSystem.IsMacOS() ? 69 : 122));      // no space left; quota used up
+
     /// <summary>
     /// Makes the game match the plan. Before a file of the game is touched, it is saved; every file is replaced in one step;
     /// and each step is written down first, so a run that is cut short can be picked up or undone.
@@ -20,6 +76,8 @@ public static class Applier
         var originals = Path.Combine(ctx.StateDir, "originals");
         try
         {
+            CheckRoom(ctx, plan);
+            state.Prefix = ctx.PrefixDir;
             Directory.CreateDirectory(originals);
             if (OperatingSystem.IsWindows()) File.SetAttributes(ctx.StateDir, File.GetAttributes(ctx.StateDir) | FileAttributes.Hidden);
             // originals that no file of the game holds as such (settings the game saved, without the mods' values): kept before any record names them
@@ -32,6 +90,7 @@ public static class Applier
                     journal.WriteLine(line.ToJsonString());
                     journal.Flush();
                 }
+                if (ctx.PrefixDir is not null) Log(new JsonObject { ["prefix"] = ctx.PrefixDir });
 
                 // what plugins build is built first, all of it, beside the game: the game's own files are still as they were
                 // then, so the plugin reads what it was promised, and a plugin that fails has changed nothing
@@ -68,6 +127,8 @@ public static class Applier
                     }
                 }
 
+                if (builtFiles.Count > 0) CheckRoom(ctx, plan);      // again, now that what was built has taken its room
+
                 var done = 0;
                 foreach (var planned in plan.Actions)
                 {
@@ -76,6 +137,12 @@ public static class Applier
                         ? planned with { NewEntry = planned.NewEntry! with { DeployedSha = ready.Sha, DeployedSize = ready.Size } }
                         : planned;
                     progress?.Invoke($"{++done}/{plan.Actions.Count}  {action.Target}");
+                    var mode = AtomicFile.ModeOf(action.AbsPath);
+                    var known = state.Files.GetValueOrDefault(action.Key)?.Original;
+                    if (action.NewEntry?.Original is { } kept)
+                        action = action with { NewEntry = action.NewEntry with { Original = kept with { Mode = action.BackupFirst is not null ? mode : kept == known ? known.Mode : null } } };
+                    // a file that is put back gets its own permissions again, any other those of the file it replaces
+                    mode = action.NewEntry is null ? known?.Mode ?? mode : mode ?? action.NewEntry.Original?.Mode;
                     if (action.BackupFirst is { } original)
                     {
                         var backup = GameState.BackupFile(ctx, original.Sha256);
@@ -101,7 +168,7 @@ public static class Applier
                     }
                     else
                     {
-                        foreach (var created in CreateParents(ctx, action.Target.Root, action.AbsPath))
+                        foreach (var created in CreateParents(ctx, action.Target.Root, action.AbsPath))      // each is named before it is made
                         {
                             Log(new JsonObject { ["created_dir"] = created });
                             if (!state.CreatedDirs.Contains(created)) state.CreatedDirs.Add(created);
@@ -117,8 +184,7 @@ public static class Applier
                                 wanted = written;
                                 break;
                             case InMemory memory:
-                                File.WriteAllBytes(tmp, memory.Data);
-                                written = memory.Sha;
+                                using (var source = new MemoryStream(memory.Data, writable: false)) written = CopyHashed(source, tmp);
                                 break;
                             case InPackage package:
                                 using (var source = package.Package.OpenFile(package.File.Path)) written = CopyHashed(source, tmp);
@@ -132,10 +198,14 @@ public static class Applier
                         if (written != wanted)
                         {
                             File.Delete(tmp);
-                            throw new GdimmException(action.Source is InPackage damaged
-                                ? $"{damaged.Package.Label} is damaged ('{damaged.File.Path}' is not what its index says). Add the mod's file again."
-                                : $"The saved original of {action.Target} is damaged. Use Steam's \"Verify integrity of game files\", then Apply again.");
+                            throw new GdimmException(action.Source switch
+                            {
+                                InPackage damaged => $"{damaged.Package.Label} is damaged ('{damaged.File.Path}' is not what its index says). Add the mod's file again.",
+                                InMemory => $"{action.Target} was not written: its new contents are not what was planned. A plugin changed data it was only given to read. Tell the plugin's author.",
+                                _ => $"The saved original of {action.Target} is damaged. Use Steam's \"Verify integrity of game files\", then Apply again.",
+                            });
                         }
+                        AtomicFile.SetMode(tmp, mode);
                         AtomicFile.MakeWritable(action.AbsPath);
                         File.Move(tmp, action.AbsPath, overwrite: true);
                     }
@@ -150,13 +220,23 @@ public static class Applier
             foreach (var (key, entry) in plan.EntryUpdates)
             {
                 if (entry is null) state.Files.Remove(key);
-                else state.Files[key] = entry;
+                else state.Files[key] = entry.Original is { } same && state.Files.GetValueOrDefault(key)?.Original is { } before && same == before ? entry with { Original = before } : entry;
             }
+            foreach (var key in plan.Executables)
+                if (state.Files.TryGetValue(key, out var program) && ctx.Resolve(new TargetPath(program.Root, program.Rel)) is var path && AtomicFile.ModeOf(path) is { } mode)
+                    AtomicFile.SetMode(path, AtomicFile.Runnable(mode));
 
-            if (plan.OverrideEdits.Count > 0)
+            if (ctx.PrefixDir is { } prefix && File.Exists(Path.Combine(prefix, "user.reg")))
             {
-                progress?.Invoke("Wine settings");
-                WineReg.Apply(Path.Combine(ctx.PrefixDir!, "user.reg"), plan.OverrideEdits);
+                // who needs what is written down first: cut short between the two, the next Apply still knows what was there before
+                var book = OverrideBook.Load(prefix);
+                var edits = plan.OverrideEdits.Where(e => plan.NewOverrides.ContainsKey(e.Dll) || book.Others(e.Dll, ctx).Count == 0).ToList();
+                book.Settle(prefix, ctx, plan.NewOverrides, state.Overrides);
+                if (edits.Count > 0)
+                {
+                    progress?.Invoke("Wine settings");
+                    WineReg.Apply(Path.Combine(prefix, "user.reg"), edits);
+                }
             }
             state.Overrides.Clear();
             foreach (var (dll, entry) in plan.NewOverrides) state.Overrides[dll] = entry;
@@ -168,11 +248,14 @@ public static class Applier
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             // what was done so far is recorded, so the next Apply (or All off) carries on from here
+            foreach (var action in plan.Actions) GameState.Discard(action.AbsPath + ".gdimm-new");
+            GameState.RemoveUnfinished(ctx);
             try { Finish(ctx, state, keepEverything: true); } catch (Exception inner) when (inner is IOException or UnauthorizedAccessException) { }
             var hint = e is UnauthorizedAccessException
                 ? OperatingSystem.IsWindows()
                     ? " Windows didn't allow the change. If the game is in a protected folder (like C:\\Program Files), start GDIMM with \"Run as administrator\"."
                     : " You don't have permission to change that folder."
+                : IsDiskFull(e) ? " The drive is full: make room on it."
                 : " Is the game still running, or is another program using the file?";
             throw new GdimmException($"Apply stopped: {e.Message}{hint} No file is half-written; press Apply to carry on, or All off to go back.");
         }
@@ -184,19 +267,7 @@ public static class Applier
         if (!keepEverything)
         {
             // folders the manager made, once they are empty again
-            foreach (var created in state.CreatedDirs.OrderByDescending(d => d.Length).ToList())
-            {
-                var split = created.IndexOf(':');
-                var root = ctx.RootDir(created[..split], out _);
-                if (root is null) continue;
-                var dir = Path.Combine(root, created[(split + 1)..]);
-                if (!Directory.Exists(dir)) state.CreatedDirs.Remove(created);
-                else if (!Directory.EnumerateFileSystemEntries(dir).Any())
-                {
-                    Directory.Delete(dir);
-                    state.CreatedDirs.Remove(created);
-                }
-            }
+            state.RemoveEmptyDirs(ctx, state.CreatedDirs);
             // originals nobody needs any more
             var originals = Path.Combine(ctx.StateDir, "originals");
             var needed = state.Files.Values.Where(f => f.Original is not null).Select(f => f.Original!.Sha256).ToHashSet();
@@ -228,8 +299,8 @@ public static class Applier
         missing.Reverse();
         foreach (var create in missing)
         {
-            Directory.CreateDirectory(create);
             yield return root + ":" + Path.GetRelativePath(rootDir, create).Replace('\\', '/');
+            Directory.CreateDirectory(create);
         }
     }
 

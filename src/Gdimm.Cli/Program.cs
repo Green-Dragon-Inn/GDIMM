@@ -899,7 +899,7 @@ static class Program
             Dictionary<string, string> Snapshot() =>
                 Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
                     .Where(f => (f.StartsWith(gameDir + Path.DirectorySeparatorChar) || f.StartsWith(prefix + Path.DirectorySeparatorChar)) && !f.EndsWith(".gdimm-backup"))
-                    .ToDictionary(f => Path.GetRelativePath(root, f).Replace('\\', '/'), Hashing.Sha256File);
+                    .ToDictionary(f => Path.GetRelativePath(root, f).Replace('\\', '/'), f => Hashing.Sha256File(f) + " " + AtomicFile.ModeOf(f));
             var before = Snapshot();
 
             manager.SetEnabledIds(game.Game.Key, mods.Select(m => m.Manifest.Id));
@@ -952,7 +952,7 @@ static class Program
                 Console.WriteLine("\nAll off: the pretend game and its prefix are exactly as they were. OK.");
                 return 0;
             }
-            foreach (var difference in differences) Console.WriteLine($"PROBLEM: after All off, {difference} is {(before.ContainsKey(difference) ? after.ContainsKey(difference) ? "changed" : "gone" : "left behind")}.");
+            foreach (var difference in differences) Console.WriteLine($"PROBLEM: after All off, {difference} is {(before.ContainsKey(difference) ? after.ContainsKey(difference) ? before[difference][..64] == after[difference][..64] ? "the same, with other permissions" : "changed" : "gone" : "left behind")}.");
             return 3;
         }
         finally

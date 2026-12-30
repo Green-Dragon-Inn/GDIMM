@@ -87,6 +87,8 @@ public sealed class Plan
     internal Dictionary<string, OverrideEntry> NewOverrides { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Originals that were worked out instead of found in the game, by hash: Apply stores them with the others.</summary>
     internal Dictionary<string, byte[]> NewOriginals { get; } = [];
+    /// <summary>The files (by key) that get the permission to run, on Linux.</summary>
+    internal HashSet<string> Executables { get; } = new(StringComparer.Ordinal);
     internal bool AppliedChanged { get; set; }
     /// <summary>The parts of mods that are left out because the game's own file is another version (only_if_crc), by mod.</summary>
     internal List<(string ModId, string Part)> LeftOut { get; } = [];
@@ -896,6 +898,8 @@ public static class Planner
         Describe(plan, mods, chains, gifts, plugins);
         if (!plan.NewApplied.Select(a => (a.Version, Fingerprint.LineOf(a), string.Join(' ', a.ChangesFilesOf)))
             .SequenceEqual(state.Applied.Select(a => (a.Version, Fingerprint.LineOf(a), string.Join(' ', a.ChangesFilesOf))))) plan.AppliedChanged = true;
+        PlanExecutables(ctx, state, plan, mods);
+        PlanPrefix(ctx, state, plan);
         return plan;
     }
 
@@ -991,7 +995,9 @@ public static class Planner
 
     static void PlanOverrides(GameContext ctx, GameState state, Plan plan, Dictionary<string, (string Value, List<string> Owners)> wanted, Dictionary<string, EnabledMod> byId)
     {
-        if (wanted.Count == 0 && state.Overrides.Count == 0) return;
+        var book = ctx.PrefixDir is null ? new OverrideBook() : OverrideBook.Load(ctx.PrefixDir);
+        var listed = book.Dlls.Keys.Where(d => book.Lists(d, ctx)).ToList();
+        if (wanted.Count == 0 && state.Overrides.Count == 0 && listed.Count == 0) return;
         var userReg = ctx.PrefixDir is null ? null : Path.Combine(ctx.PrefixDir, "user.reg");
         if (userReg is null || !File.Exists(userReg))
         {
@@ -1004,23 +1010,77 @@ public static class Planner
             return;
         }
         var now = WineReg.Read(userReg);
-        foreach (var (dll, (value, owners)) in wanted)
+        // what was set before any game's mods wanted something: the prefix's own list knows, else (an older GDIMM's) this game's record
+        string? Before(string dll)
         {
             var known = state.Overrides.GetValueOrDefault(dll);
-            var previous = known is not null ? known.Previous : now.GetValueOrDefault(dll);
-            plan.NewOverrides[dll] = new OverrideEntry(dll, previous, value, owners);
+            if (book.Dlls.GetValueOrDefault(dll) is { } entry && (known is not null || listed.Contains(dll, StringComparer.OrdinalIgnoreCase) || book.Others(dll, ctx).Count > 0 || now.GetValueOrDefault(dll) == entry.Value))
+                // the game that came second in an older GDIMM took the first one's setting for what was there before
+                return entry.Previous == entry.Value && known is not null ? known.Previous : entry.Previous;
+            return known is not null ? known.Previous : now.GetValueOrDefault(dll);
+        }
+        foreach (var (dll, (value, owners)) in wanted)
+        {
+            var others = book.Others(dll, ctx);
+            if (others.Count > 0 && book.Dlls[dll].Value != value)
+            {
+                plan.Problems.Add(new Problem(Severity.Blocking,
+                    $"{ctx.Game.Name} and {others[0].Name} share one Wine prefix, and their mods want different Wine settings for {dll}.dll: {byId[owners[0]].Manifest.Name} wants \"{value}\", {others[0].Name} has \"{book.Dlls[dll].Value}\". Switch the mod off in one of the two games.",
+                    owners, ProblemKind.Conflict));
+                continue;
+            }
+            plan.NewOverrides[dll] = new OverrideEntry(dll, Before(dll), value, owners);
             if (now.GetValueOrDefault(dll) == value) continue;
             plan.OverrideEdits.Add((dll, value));
             plan.Changes.Add(new Change(ChangeKind.Setting, $"Wine: use the game folder's {dll}.dll", string.Join(", ", owners.Select(o => byId[o].Manifest.Name))));
         }
-        foreach (var known in state.Overrides.Values)
+        foreach (var dll in state.Overrides.Keys.Union(listed, StringComparer.OrdinalIgnoreCase))
         {
-            if (wanted.ContainsKey(known.Dll)) continue;
-            if (now.GetValueOrDefault(known.Dll) != known.Value) continue;      // changed by hand since: leave it
-            plan.OverrideEdits.Add((known.Dll, known.Previous));
-            plan.Changes.Add(new Change(ChangeKind.Setting, $"Wine: {known.Dll}.dll as before", ""));
+            if (wanted.ContainsKey(dll)) continue;
+            if (book.Others(dll, ctx) is { Count: > 0 } others)
+            {
+                plan.Notes.Add($"The Wine setting for {dll}.dll stays: {string.Join(", ", others.Select(o => o.Name))} needs it too, in the same prefix.");
+                continue;
+            }
+            if (now.GetValueOrDefault(dll) != (state.Overrides.GetValueOrDefault(dll)?.Value ?? book.Dlls[dll].Value)) continue;      // changed by hand since: leave it
+            plan.OverrideEdits.Add((dll, Before(dll)));
+            plan.Changes.Add(new Change(ChangeKind.Setting, $"Wine: {dll}.dll as before", ""));
         }
-        if (!plan.NewOverrides.Keys.OrderBy(k => k).SequenceEqual(state.Overrides.Keys.OrderBy(k => k), StringComparer.OrdinalIgnoreCase)) plan.AppliedChanged = true;
+        if (!plan.NewOverrides.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(state.Overrides.Keys) ||
+            !plan.NewOverrides.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(listed)) plan.AppliedChanged = true;
+    }
+
+    /// <summary>The game was given another Wine prefix since the last Apply (GameState.CheckPrefix).</summary>
+    static void PlanPrefix(GameContext ctx, GameState state, Plan plan)
+    {
+        if (state.LostPrefix is { } lost)
+        {
+            plan.Notes.Add($"The Wine prefix the mods were put into is gone ({lost}), so what they had changed in it is off the record. {(ctx.PrefixDir is null ? "" : $"From here on it is {ctx.PrefixDir}.")}".TrimEnd());
+            plan.AppliedChanged = true;
+        }
+        if (state.OtherPrefix is not { } other || ctx.Platform != "proton") return;
+        // everything above was worked out against the wrong folders: only this one thing is true
+        plan.Problems.Clear();
+        plan.Notes.Clear();
+        plan.Changes.Clear();
+        plan.Problems.Add(new Problem(Severity.Blocking,
+            $"The mods of {ctx.Game.Name} are in another Wine prefix: {other}. Choose that one again and switch all mods off there first; after that, change the prefix.", [], ProblemKind.NotReady));
+    }
+
+    /// <summary>Files a mod wants to be programs. One that is in the game already without being one is something to do.</summary>
+    static void PlanExecutables(GameContext ctx, GameState state, Plan plan, List<EnabledMod> mods)
+    {
+        if (OperatingSystem.IsWindows() || !plan.CanApply) return;
+        var written = plan.Actions.Select(a => a.Key).ToHashSet();
+        foreach (var mod in mods)
+            foreach (var copy in mod.Manifest.Install.OfType<CopyOp>().Where(c => c.Executable && Holds(c.When, ctx, mod)))
+                foreach (var (_, relative) in mod.Package.Expand(copy.From))
+                {
+                    var key = (relative.Length == 0 ? copy.To : copy.To.Combine(relative)).Key;
+                    if (!plan.Executables.Add(key) || written.Contains(key)) continue;
+                    if ((plan.EntryUpdates.TryGetValue(key, out var updated) ? updated : state.Files.GetValueOrDefault(key)) is not { } entry) continue;
+                    if (AtomicFile.ModeOf(ctx.Resolve(new TargetPath(entry.Root, entry.Rel))) is { } mode && AtomicFile.Runnable(mode) != mode) plan.AppliedChanged = true;
+                }
     }
 
     static byte[] Transform(Xform step, byte[] input, string shown)

@@ -234,6 +234,7 @@ public static class AtomicFile
             f.Write(data);
             f.Flush(true);
         }
+        SetMode(tmp, ModeOf(path));
         MakeWritable(path);
         File.Move(tmp, path, overwrite: true);
     }
@@ -247,6 +248,19 @@ public static class AtomicFile
         var attributes = File.GetAttributes(path);
         if ((attributes & FileAttributes.ReadOnly) != 0) File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
     }
+
+    /// <summary>Who may read, write and run a file, on Linux and macOS; null on Windows and when there is no such file.</summary>
+    public static UnixFileMode? ModeOf(string path) => OperatingSystem.IsWindows() || !File.Exists(path) ? null : File.GetUnixFileMode(path);
+
+    public static void SetMode(string path, UnixFileMode? mode)
+    {
+        if (OperatingSystem.IsWindows() || mode is not { } wanted || ModeOf(path) == wanted) return;
+        try { File.SetUnixFileMode(path, wanted); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }      // a drive that knows no such thing (a Windows one)
+    }
+
+    /// <summary>The same permissions, and whoever may read the file may also run it.</summary>
+    public static UnixFileMode Runnable(UnixFileMode mode) => mode | (UnixFileMode)(((int)mode & 0b100_100_100) >> 2);
 }
 
 /// <summary>A number of bytes for people: 1.2 MB.</summary>

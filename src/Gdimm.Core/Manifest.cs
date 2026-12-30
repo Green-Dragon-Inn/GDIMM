@@ -157,7 +157,11 @@ public sealed record FindPatch(string Pattern, string Replace, int Occurrences, 
 public sealed record DocRef(string Title, string File);
 
 public abstract record Op(Condition? When);
-public sealed record CopyOp(string From, TargetPath To, CopyMode Mode, Condition? When) : Op(When);
+public sealed record CopyOp(string From, TargetPath To, CopyMode Mode, Condition? When) : Op(When)
+{
+    /// <summary>The files are programs or scripts: on Linux they get the permission to run.</summary>
+    public bool Executable { get; init; }
+}
 public sealed record RemoveOp(TargetPath File, Condition? When) : Op(When);
 public sealed record PatchOp(TargetPath File, IReadOnlyList<string> Expect, IReadOnlyList<BytePatch> Bytes, IReadOnlyList<FindPatch> Find, Condition? When) : Op(When);
 public sealed record DeltaOp(TargetPath File, string Patch, Condition? When) : Op(When);
@@ -593,9 +597,11 @@ public sealed class Manifest
                             "new" => CopyMode.New,
                             var other => FailMode(where, other),
                         };
+                        var executable = false;
+                        if (o["executable"] is { } run && !(run is JsonValue rv && rv.TryGetValue(out executable))) Error(where + "executable", "must be true or false");
                         var cleanFrom = from is null ? null : Try(where + "from", () => PathRules.Normalize(from, from));
                         if (cleanFrom is { Length: 0 }) Error(where + "from", "name a file or folder inside the package");
-                        if (cleanFrom is { Length: > 0 } && to is not null) ops.Add(new CopyOp(cleanFrom, to, mode, when));
+                        if (cleanFrom is { Length: > 0 } && to is not null) ops.Add(new CopyOp(cleanFrom, to, mode, when) { Executable = executable });
                         break;
                     }
                     case "remove":
