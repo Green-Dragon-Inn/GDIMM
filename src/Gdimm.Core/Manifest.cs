@@ -209,6 +209,8 @@ public sealed class Manifest
     public required GameRef Game { get; init; }
     public required Multiplayer Multiplayer { get; init; }
     public required IReadOnlyList<Requirement> Requires { get; init; }
+    /// <summary>Plugins it needs, and which versions of them are good enough.</summary>
+    public IReadOnlyList<Requirement> RequiresPlugins { get; init; } = [];
     public required IReadOnlyList<string> Conflicts { get; init; }
     public ModVersion? MinManager { get; init; }
     public required IReadOnlyList<SettingDef> Settings { get; init; }
@@ -328,7 +330,8 @@ public sealed class Manifest
 
             var game = ReadGame(root);
             var settings = ReadSettings(root);
-            var requires = ReadRequires(root);
+            var requires = ReadRequires(root, "requires", "mod");
+            var requiresPlugins = ReadRequires(root, "requires_plugins", "plugin");
             var install = ReadInstall(root, settings);
             var docs = new List<DocRef>();
             if (root["docs"] is JsonArray docList)
@@ -370,7 +373,7 @@ public sealed class Manifest
                 Homepage = Str(root, "homepage", ""),
                 AfterInstall = Str(root, "after_install", ""),
                 SourceCommit = commit,
-                Game = game, Multiplayer = multiplayer, Requires = requires,
+                Game = game, Multiplayer = multiplayer, Requires = requires, RequiresPlugins = requiresPlugins,
                 Conflicts = StrList(root, "conflicts", ""),
                 MinManager = minManager, Settings = settings, Install = install, Docs = docs, Updates = updates, Json = root,
             };
@@ -418,18 +421,18 @@ public sealed class Manifest
             return new GameRef(key, appId, gameName, probes, StrList(g, "tested_builds", "game.")) { Icon = Picture("icon"), Banner = Picture("banner"), LookIn = lookIn };
         }
 
-        List<Requirement> ReadRequires(JsonObject root)
+        List<Requirement> ReadRequires(JsonObject root, string key, string what)
         {
             var list = new List<Requirement>();
-            if (root["requires"] is null) return list;
-            if (root["requires"] is not JsonArray arr)
+            if (root[key] is null) return list;
+            if (root[key] is not JsonArray arr)
             {
-                Error("requires", "must be a list");
+                Error(key, "must be a list");
                 return list;
             }
             for (var i = 0; i < arr.Count; i++)
             {
-                var where = $"requires[{i}]";
+                var where = $"{key}[{i}]";
                 string? reqId;
                 string? range = null;
                 if (arr[i] is JsonValue v && v.TryGetValue<string>(out var plain)) reqId = plain;
@@ -440,7 +443,7 @@ public sealed class Manifest
                 }
                 else
                 {
-                    Error(where, "must be a mod id or { \"id\": ..., \"version\": \">=1.0\" }");
+                    Error(where, $"must be a {what} id or {{ \"id\": ..., \"version\": \">=1.0\" }}");
                     continue;
                 }
                 if (reqId is null) continue;

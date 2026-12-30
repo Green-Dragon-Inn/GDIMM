@@ -61,11 +61,25 @@ public sealed record FileEntry
     };
 }
 
+/// <summary>A plugin that made files for a mod, in the build that made them.</summary>
+public sealed record UsedPlugin(string Id, string Name, string Version, string Build);
+
 /// <summary>A mod as it is in the game right now.</summary>
 public sealed record AppliedMod(string Id, string Name, string Version, string ContentId, Multiplayer Multiplayer, IReadOnlyDictionary<string, string> Settings)
 {
     /// <summary>The settings that differ from the mod's defaults, as "a=1;b=x" (values escaped like in a web address, so the text has no spaces).</summary>
     public string SettingsText => string.Join(';', Settings.OrderBy(s => s.Key, StringComparer.Ordinal).Select(s => s.Key + "=" + Uri.EscapeDataString(s.Value)));
+
+    // What a record from before 0.6.9 doesn't have: it is read as "none", and the next Apply writes it down.
+    /// <summary>The plugins its "derive" and "build" steps use, by id.</summary>
+    public IReadOnlyList<UsedPlugin> Plugins { get; init; } = [];
+    /// <summary>The parts of it that were left out because the game's own file is another version (only_if_crc): "{game}/data/a.scd:lua/a.lua".</summary>
+    public IReadOnlyList<string> LeftOut { get; init; } = [];
+    /// <summary>For a "local" mod: the ids of the mods everyone needs whose files it changes.</summary>
+    public IReadOnlyList<string> ChangesFilesOf { get; init; } = [];
+
+    /// <summary>Whether it counts in the multiplayer fingerprint: everyone needs it, or it changes the files of a mod that everyone needs.</summary>
+    public bool Counts => Multiplayer == Multiplayer.Everyone || ChangesFilesOf.Count > 0;
 }
 
 public sealed record OverrideEntry(string Dll, string? Previous, string Value, IReadOnlyList<string> Owners);
@@ -109,7 +123,12 @@ public sealed class GameState
                     var settings = new SortedDictionary<string, string>(StringComparer.Ordinal);
                     foreach (var s in o["settings"] as JsonObject ?? []) settings[s.Key] = s.Value!.GetValue<string>();
                     state.Applied.Add(new AppliedMod(o["id"]!.GetValue<string>(), o["name"]!.GetValue<string>(), o["version"]!.GetValue<string>(),
-                        o["content_id"]!.GetValue<string>(), Enum.Parse<Multiplayer>(o["multiplayer"]!.GetValue<string>()), settings));
+                        o["content_id"]!.GetValue<string>(), Enum.Parse<Multiplayer>(o["multiplayer"]!.GetValue<string>()), settings)
+                    {
+                        Plugins = [.. (o["plugins"] as JsonArray ?? []).Select(n => new UsedPlugin(n!["id"]!.GetValue<string>(), n["name"]!.GetValue<string>(), n["version"]!.GetValue<string>(), n["build"]!.GetValue<string>()))],
+                        LeftOut = [.. (o["left_out"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
+                        ChangesFilesOf = [.. (o["changes_files_of"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
+                    });
                 }
                 foreach (var item in root["dll_overrides"] as JsonArray ?? [])
                 {
@@ -179,6 +198,9 @@ public sealed class GameState
             {
                 ["id"] = a.Id, ["name"] = a.Name, ["version"] = a.Version, ["content_id"] = a.ContentId, ["multiplayer"] = a.Multiplayer.ToString(),
                 ["settings"] = new JsonObject(a.Settings.Select(s => new KeyValuePair<string, JsonNode?>(s.Key, s.Value))),
+                ["plugins"] = new JsonArray([.. a.Plugins.Select(p => (JsonNode)new JsonObject { ["id"] = p.Id, ["name"] = p.Name, ["version"] = p.Version, ["build"] = p.Build })]),
+                ["left_out"] = new JsonArray([.. a.LeftOut.Select(x => (JsonNode)x)]),
+                ["changes_files_of"] = new JsonArray([.. a.ChangesFilesOf.Select(x => (JsonNode)x)]),
             })]),
             ["files"] = new JsonArray([.. Files.Values.OrderBy(f => f.Key, StringComparer.Ordinal).Select(f => (JsonNode)f.ToJson())]),
             ["dll_overrides"] = new JsonArray([.. Overrides.Values.Select(o => (JsonNode)new JsonObject

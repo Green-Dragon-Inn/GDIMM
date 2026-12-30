@@ -86,6 +86,8 @@ public sealed class Plan
     /// <summary>Originals that were worked out instead of found in the game, by hash: Apply stores them with the others.</summary>
     internal Dictionary<string, byte[]> NewOriginals { get; } = [];
     internal bool AppliedChanged { get; set; }
+    /// <summary>The parts of mods that are left out because the game's own file is another version (only_if_crc), by mod.</summary>
+    internal List<(string ModId, string Part)> LeftOut { get; } = [];
 
     public bool CanApply => Problems.All(p => p.Severity != Severity.Blocking);
     public bool NothingToDo => Actions.Count == 0 && EntryUpdates.Count == 0 && OverrideEdits.Count == 0 && !AppliedChanged;
@@ -128,6 +130,75 @@ public static class Planner
     {
         public TargetPath Target = target;
         public List<Contribution> Steps = [];
+    }
+
+    /// <summary>The name of an archive's entry as AppliedMod.LeftOut has it: as the mod spells it, so it is the same on every PC.</summary>
+    static string PartName(ArchiveOp op, ArchiveEntry entry) => op.File + ":" + entry.Entry.Replace('\\', '/');
+
+    /// <summary>
+    /// Adds to the record of the mods what the fingerprint needs to know besides the mods themselves: the builds of the
+    /// plugins that make their files, the parts that were left out, and which "local" mods change files of a mod that everyone needs.
+    /// </summary>
+    static void Describe(Plan plan, List<EnabledMod> mods, Dictionary<string, Chain> chains, List<(string With, EnabledMod Mod, string Name, string Sha)> gifts, Func<string, PluginInfo?>? plugins)
+    {
+        // what a step does to its file, as places in it and what comes to stand there
+        IEnumerable<(EnabledMod Mod, string Place, string Value)> Effects(Contribution step)
+        {
+            var mod = step.Mod;
+            return step switch
+            {
+                Put put => [(mod, "", put.File.Sha256 + (put.Mode == CopyMode.Config ? " config" : ""))],
+                Rem => [(mod, "", "removed")],
+                Derived derived => [(mod, "", derived.Op.From.Key + " " + derived.Op.With)],
+                Built built => gifts.Where(g => g.With == built.Group.PluginId + "/" + built.Group.Name).Select(g => (g.Mod, "given " + g.Name.ToLowerInvariant(), g.Sha)),
+                Xform { Op: PatchOp patch } => patch.Bytes.Select(b => (mod, "at " + b.Offset, Hex.Of(b.New))).Concat(patch.Find.Select(f => (mod, "find " + f.Pattern, f.Replace + " " + f.Occurrences))),
+                Xform { Op: DeltaOp delta } => [(mod, "delta", mod.Package.Files[delta.Patch].Sha256)],
+                Xform { Op: IniOp ini } => ini.Set.Select(s => (mod, "[" + s.Section.ToLowerInvariant() + "] " + s.Key.ToLowerInvariant(), Render(s.Value, mod))),
+                Xform { Op: ArchiveOp archive } => archive.Replace.Concat(archive.Add).Where(e => !plan.LeftOut.Contains((mod.Id, PartName(archive, e))))
+                    .Select(e => (mod, "entry " + ZipEdit.KeyOf(e.Entry), e.Text is not null ? "text " + Render(e.Text, mod) : mod.Package.Files[e.From!].Sha256)),
+                _ => throw new InvalidOperationException(),
+            };
+        }
+        var effects = chains.ToDictionary(c => c.Key, c => c.Value.Steps.SelectMany(Effects).ToList(), StringComparer.Ordinal);
+
+        // the files of the mods that everyone needs, and the files those are made from
+        var needed = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+        void Need(string key, string modId)
+        {
+            if (!needed.TryGetValue(key, out var by)) needed[key] = by = new(StringComparer.Ordinal);
+            if (!by.Add(modId) || !chains.TryGetValue(key, out var chain)) return;
+            foreach (var derived in chain.Steps.OfType<Derived>()) Need(derived.Op.From.Key, modId);
+        }
+        foreach (var (key, all) in effects)
+            foreach (var effect in all.Where(e => e.Mod.Manifest.Multiplayer == Multiplayer.Everyone)) Need(key, effect.Mod.Id);
+
+        var changes = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+        foreach (var (key, by) in needed)
+        {
+            if (!effects.TryGetValue(key, out var all)) continue;
+            var theirs = all.Where(e => e.Mod.Manifest.Multiplayer == Multiplayer.Everyone).ToLookup(e => e.Place, e => e.Value);
+            foreach (var effect in all.Where(e => e.Mod.Manifest.Multiplayer == Multiplayer.Local))
+            {
+                // the same thing from both (a loader that several mods bring) changes nothing
+                if (theirs[effect.Place].Any() && theirs[effect.Place].All(v => v == effect.Value)) continue;
+                if (!changes.TryGetValue(effect.Mod.Id, out var whose)) changes[effect.Mod.Id] = whose = new(StringComparer.Ordinal);
+                whose.UnionWith(by);
+            }
+        }
+
+        for (var i = 0; i < mods.Count; i++)
+        {
+            var mod = mods[i];
+            // a step for another system counts too, so that Windows and Linux give the same code
+            var used = mod.Manifest.Install.Where(op => op.When?.Settings is not { } wanted || wanted.All(w => mod.Settings.GetValueOrDefault(w.Key) == w.Value))
+                .Select(op => op switch { DeriveOp d => d.PluginId, BuildOp b => b.PluginId, _ => null }).OfType<string>().Distinct().Order(StringComparer.Ordinal);
+            plan.NewApplied[i] = plan.NewApplied[i] with
+            {
+                Plugins = [.. used.Select(id => plugins?.Invoke(id)).OfType<PluginInfo>().Select(p => new UsedPlugin(p.Id, p.Name, p.Version.ToString(), p.ContentId))],
+                LeftOut = [.. plan.LeftOut.Where(l => l.ModId == mod.Id).Select(l => l.Part).Distinct().Order(StringComparer.Ordinal)],
+                ChangesFilesOf = [.. changes.GetValueOrDefault(mod.Id) ?? []],
+            };
+        }
     }
 
     static bool Holds(Condition? when, GameContext ctx, EnabledMod mod)
@@ -218,12 +289,10 @@ public static class Planner
     /// <param name="sameGame">Turns a game's key into the one it is kept under, for mods that name the same game differently.</param>
     public static Plan Build(GameContext ctx, GameState state, IReadOnlyList<EnabledMod> enabled, HashCache hashes, IReadOnlyDictionary<string, string>? knownNames = null,
         Func<string, string>? sameGame = null, Func<string, string, FileMaker?>? makers = null,
-        Func<string, string, (Gdimm.Plugins.IFileBuilder Builder, string Build)?>? builders = null)
+        Func<string, string, (Gdimm.Plugins.IFileBuilder Builder, string Build)?>? builders = null, Func<string, PluginInfo?>? plugins = null)
     {
         var mods = Order(enabled);
         var plan = new Plan { Context = ctx, NewApplied = [.. mods.Select(m => m.ToApplied())] };
-        plan.AppliedChanged = !plan.NewApplied.Select(a => (a.Id, a.Version, a.ContentId, a.SettingsText))
-            .SequenceEqual(state.Applied.Select(a => (a.Id, a.Version, a.ContentId, a.SettingsText)));
         void Block(ProblemKind kind, string message, params string[] modIds) => plan.Problems.Add(new Problem(Severity.Blocking, message, modIds, kind));
         // the same trouble with many files is one problem with a list of files
         var bundles = new Dictionary<(ProblemKind, string, string), List<string>>();
@@ -254,6 +323,14 @@ public static class Planner
                 else if (requirement.Range is { } range && !range.Allows(needed.Manifest.Version))
                     Block(ProblemKind.Missing, $"{m.Name} needs {needed.Manifest.Name} {range}; you have {needed.Manifest.Version}.", m.Id, needed.Id);
             }
+            foreach (var requirement in m.RequiresPlugins)
+            {
+                var wanted = requirement.Range is null ? "" : " " + requirement.Range;
+                if (plugins?.Invoke(requirement.Id) is not { } plugin)
+                    Block(ProblemKind.Missing, $"{m.Name} needs the plugin '{requirement.Id}'{wanted}, which is not added. Ask whoever gave you {m.Name} for it.", m.Id);
+                else if (requirement.Range is { } range && !range.Allows(plugin.Version))
+                    Block(ProblemKind.Missing, $"{m.Name} needs the plugin {plugin.Name}{wanted}; you have {plugin.Version}. Ask whoever gave you {m.Name} for that version.", m.Id);
+            }
             foreach (var conflict in m.Conflicts)
                 if (byId.TryGetValue(conflict, out var other)) Block(ProblemKind.Conflict, $"{m.Name} and {other.Manifest.Name} can't be on together.", m.Id, other.Id);
             if (m.Game.TestedBuilds.Count > 0 && !string.IsNullOrEmpty(ctx.BuildId) && !m.Game.TestedBuilds.Contains(ctx.BuildId))
@@ -267,6 +344,7 @@ public static class Planner
         var given = new Dictionary<string, Dictionary<string, (string Name, PayloadFile File, EnabledMod Mod)>>(StringComparer.Ordinal);
         var givers = new Dictionary<string, List<EnabledMod>>(StringComparer.Ordinal);
         var sharers = new List<(string With, EnabledMod Mod)>();
+        var gifts = new List<(string With, EnabledMod Mod, string Name, string Sha)>();      // every file every mod gives, also the shared ones
         Chain ChainOf(TargetPath target)
         {
             if (!chains.TryGetValue(target.Key, out var chain)) chains[target.Key] = chain = new Chain(target);
@@ -316,6 +394,7 @@ public static class Planner
                         {
                             var name = relative.Length == 0 ? build.As.Length > 0 ? build.As : file.Path[(file.Path.LastIndexOf('/') + 1)..]
                                 : build.As.Length > 0 ? build.As + "/" + relative : relative;
+                            gifts.Add((build.With, mod, name, file.Sha256));
                             if (!files.TryGetValue(name, out var have)) files[name] = (name, file, mod);
                             else if (have.File.Sha256 != file.Sha256 && have.Mod.Id != mod.Id)
                                 BlockFile(new Clash($"{mod.Manifest.Name} and {have.Mod.Manifest.Name} both give the plugin '{build.PluginId}' the same files, with different contents", have.Mod), name, mod.Id, have.Mod.Id);
@@ -803,6 +882,9 @@ public static class Planner
         }
 
         PlanOverrides(ctx, state, plan, overrides, byId);
+        Describe(plan, mods, chains, gifts, plugins);
+        if (!plan.NewApplied.Select(a => (a.Version, Fingerprint.LineOf(a), string.Join(' ', a.ChangesFilesOf)))
+            .SequenceEqual(state.Applied.Select(a => (a.Version, Fingerprint.LineOf(a), string.Join(' ', a.ChangesFilesOf))))) plan.AppliedChanged = true;
         return plan;
     }
 
@@ -858,6 +940,7 @@ public static class Planner
                 if (spec.OnlyIfCrc is { } crc && there.Crc != crc)
                 {
                     plan.Notes.Add($"{mod.Manifest.Name}: '{spec.Entry}' in {target} is not the version the mod was made for, so that part of the mod is left out.");
+                    plan.LeftOut.Add((mod.Id, PartName(op, spec)));
                     continue;
                 }
                 var entry = Load(mod, spec);

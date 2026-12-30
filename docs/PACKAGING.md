@@ -246,7 +246,7 @@ version).
 |---|---|---|
 | `"everyone"` | every player in a game needs the same build with the same settings, or it goes out of sync or refuses to connect | counted |
 | `"host"` | only the host needs it | not counted |
-| `"local"` (default) | changes only one's own game or screen | not counted |
+| `"local"` (default) | changes only one's own game or screen | not counted, unless it changes a file that an `"everyone"` mod also puts or changes |
 
 Fingerprint (All Mods) counts all three kinds.
 

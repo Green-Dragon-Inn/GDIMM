@@ -103,7 +103,7 @@ public static class PlanReport
             foreach (var line in all) text.AppendLine("  " + line);
         }
         List("Switched on:", mods.Where(m => m.Enabled).Select(m => $"{m.Manifest.Name} {m.Manifest.Version} (build {m.Package.ContentId})"));
-        List("In the game now:", applied.Select(a => $"{a.Name} {a.Version} (build {a.ContentId})"));
+        List("In the game now:", applied.SelectMany(a => (string[])[$"{a.Name} {a.Version} (build {a.ContentId})", .. Fingerprint.Details(a).Select(d => "  " + d)]));
         if (failure is not null)
         {
             text.AppendLine();

@@ -36,8 +36,10 @@ A package can't run anything. The manager carries out the steps, records what it
   },                            // a game that isn't on Steam: "id": "my-game" instead of steam_appid
 
   "multiplayer": "everyone",    // "everyone": all players need it (counts in the multiplayer fingerprint)
-                                // "host": only the host    "local" (default): only your own game
+                                // "host": only the host    "local" (default): only your own game.
+                                // A local mod that changes a file of an "everyone" mod counts, too
   "requires": [ { "id": "gome.loader", "version": ">=1.0" } ],   // or just "gome.loader"
+  "requires_plugins": [ { "id": "ffxiv.support", "version": ">=1.2" } ],   // since 0.6.9; or just "ffxiv.support". See below
   "conflicts": ["some.other.mod"],
   "min_manager": "0.1",
 
@@ -54,6 +56,15 @@ where it is (`install[2].to: …`).
 
 The probe also tells the manager what kind of game it is on Linux: an `.exe` means the Windows game
 under Wine or Proton, anything else the game's own Linux version.
+
+### Needing a plugin
+
+A `derive` or `build` step names its plugin in `with`, and that is enough when any version of the plugin
+will do. When the mod needs a certain version (the plugin learned something new, or an older one made
+wrong files), say so in `requires_plugins`, written like `requires`: a plugin's id, or
+`{ "id": …, "version": … }` with a range like `">=1.2"`. While the plugin is missing or another
+version, the mod can't be applied, and the message names the plugin and the version it needs. A
+manager from before 0.6.9 doesn't know the field and ignores it, so add `"min_manager": "0.6.9"`.
 
 ### Naming the game the way we agreed
 
@@ -267,6 +278,7 @@ Changes files *inside* one of the game's archives, when the archive is a zip und
   so the same mods give the same archive on every PC.
 - `only_if_crc`: the CRC-32 of the original entry the new one was made from. When the player's
   differs (another edition of the game), that entry is left out with a note and the rest still applies.
+  Which entries were left out is part of the fingerprint.
 - **Two mods, one entry**: the same contents is shared; different contents means they can't be on
   together, unless one lists the other's id in `overrides`. That says "my version of this entry
   already contains theirs", and it is used whenever both are on.
@@ -420,7 +432,8 @@ them): the feed must name them as they end up. This hasn't been tried yet.
 - The **build id** (like `78ca75f1`) is made by the manager from what the mod does: its steps,
   settings and every file's contents. The name, the description, the game's pictures and the version
   number are not part of it. Two files that both say 1.5.0 but differ have different build ids, and the manager says so.
-  Both fingerprints are made from build ids, not version numbers.
+  Both fingerprints are made from build ids, not version numbers. For a mod with `derive` or `build`
+  steps the build id of the plugin counts too: another build of it can make other files.
 - `gdimm-cli pack FOLDER` makes a **test build**. Its version gets a label with the build id,
   `1.5.0-dev.78ca75f1`, and the window says "a test build, not a release".
 - `gdimm-cli pack FOLDER --release` makes the file for friends, and writes the version and its build id

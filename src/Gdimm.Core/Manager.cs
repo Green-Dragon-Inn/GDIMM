@@ -8,7 +8,8 @@ namespace Gdimm.Core;
 
 /// <summary>
 /// A fingerprint: eight characters that stand for a set of mods. Two players see the same one exactly when the mods in it
-/// are the same builds with the same settings. There are two: one over the mods every player needs, which friends compare
+/// are the same builds with the same settings, and what came of them is the same: made by the same builds of the plugins they
+/// use, with the same parts left out. There are two: one over the mods every player needs, which friends compare
 /// before they start a game, and one over every mod in the game.
 /// </summary>
 public static class Fingerprint
@@ -17,8 +18,8 @@ public static class Fingerprint
     public const string AllLabel = "Fingerprint (All Mods)";
     public const string MultiplayerLabel = "Fingerprint (Multiplayer)";
 
-    /// <summary>The multiplayer one: only the mods that every player needs.</summary>
-    public static string Of(IEnumerable<AppliedMod> applied) => Code(applied.Where(a => a.Multiplayer == Multiplayer.Everyone));
+    /// <summary>The multiplayer one: only the mods that every player needs, and those that change files of such a mod.</summary>
+    public static string Of(IEnumerable<AppliedMod> applied) => Code(applied.Where(a => a.Counts));
 
     /// <summary>Every mod in the game. The same as the multiplayer one when every mod is one that everyone needs.</summary>
     public static string OfAll(IEnumerable<AppliedMod> applied) => Code(applied);
@@ -27,29 +28,50 @@ public static class Fingerprint
     {
         var lines = mods
             .OrderBy(a => a.Id, StringComparer.Ordinal)
-            .Select(a => $"{a.Id}|{a.ContentId}|{a.SettingsText}").ToList();
+            .Select(LineOf).ToList();
         if (lines.Count == 0) return Vanilla;
         var hash = Hashing.Sha256Text("gdimm-fp1\n" + string.Join('\n', lines)).ToUpperInvariant();
         return hash[..4] + "-" + hash[4..8];
     }
 
+    /// <summary>What one mod gives to the code. A mod without plugins and with every part in gives what it always gave, so its code stays.</summary>
+    internal static string LineOf(AppliedMod a) => $"{a.Id}|{a.ContentId}|{a.SettingsText}" +
+        string.Concat(a.Plugins.OrderBy(p => p.Id, StringComparer.Ordinal).Select(p => $"|plugin {p.Id} {p.Build}")) +
+        string.Concat(a.LeftOut.Order(StringComparer.Ordinal).Select(p => "|left out " + Uri.EscapeDataString(p)));
+
+    // a part's name in the report: readable, and without spaces, so it is found again in a text that a chat program has rearranged
+    static string Packed(string part) => part.Replace("%", "%25").Replace(" ", "%20");
+
+    /// <summary>What the report says about a mod under its line. ParseReport reads these again.</summary>
+    internal static IEnumerable<string> Details(AppliedMod mod) =>
+    [
+        .. mod.Plugins.Select(p => $"files made by the plugin {p.Id} {p.Version} [{p.Build}] ({p.Name})"),
+        .. mod.LeftOut.Select(p => $"left out, the game's own file is another version: {Packed(p)}"),
+        .. mod.ChangesFilesOf.Count == 0 ? [] : (string[])[$"counts for everyone, it changes files of: {string.Join(',', mod.ChangesFilesOf)}"],
+    ];
+
     /// <summary>Text to paste into a chat: the fingerprint and the list of mods behind it.</summary>
-    public static string Report(string gameName, IReadOnlyList<AppliedMod> applied)
+    /// <param name="steamBuild">the game's own build, as Steam numbers it</param>
+    public static string Report(string gameName, IReadOnlyList<AppliedMod> applied, string? steamBuild = null)
     {
         var sb = new StringBuilder();
-        sb.Append($"GDIMM {ManagerInfo.Version} | {gameName} | fingerprint {Of(applied)} | all mods {OfAll(applied)}\n");
+        sb.Append($"GDIMM {ManagerInfo.Version} | {gameName} | fingerprint {Of(applied)} | all mods {OfAll(applied)}{(string.IsNullOrEmpty(steamBuild) ? "" : " | Steam build " + steamBuild)}\n");
         foreach (var mod in applied.OrderBy(a => a.Id, StringComparer.Ordinal))
         {
-            var mark = mod.Multiplayer == Multiplayer.Everyone ? "+" : "~";
+            var mark = mod.Counts ? "+" : "~";
             sb.Append($"{mark} {mod.Id} {mod.Version} [{mod.ContentId}]{(mod.SettingsText.Length > 0 ? " " + mod.SettingsText : "")}  ({mod.Name})\n");
+            foreach (var detail in Details(mod)) sb.Append($"    {detail}\n");
         }
         if (applied.Count == 0) sb.Append("(no mods)\n");
-        if (applied.Any(a => a.Multiplayer != Multiplayer.Everyone)) sb.Append("~ = not needed by everyone; counted only in \"all mods\"\n");
+        if (applied.Any(a => !a.Counts)) sb.Append("~ = not needed by everyone; counted only in \"all mods\"\n");
         return sb.ToString();
     }
 
     /// <param name="All">the code over all their mods; null in a text from a manager before 0.4, which had only the one</param>
-    public sealed record Reported(string Fingerprint, string? All, IReadOnlyList<AppliedMod> Mods);
+    public sealed record Reported(string Fingerprint, string? All, IReadOnlyList<AppliedMod> Mods)
+    {
+        public string? SteamBuild { get; init; }
+    }
 
     public static Reported? ParseReport(string text)
     {
@@ -58,8 +80,12 @@ public static class Fingerprint
         if (!head.Success) return null;
         var mods = new List<AppliedMod>();
         // found anywhere in the text, not line by line: chat programs quote, indent and sometimes join lines
-        foreach (Match m in Regex.Matches(text, @"([+~])\s+([a-z0-9][a-z0-9._-]+)\s+(\d[0-9A-Za-z.\-]*)\s+\[([0-9a-f]{8})\](?:[ ]([A-Za-z0-9_]+=\S*))?(?:\s+\(((?:[^()]|\([^()]*\))*)\))?"))
+        var found = Regex.Matches(text, @"([+~])\s+([a-z0-9][a-z0-9._-]+)\s+(\d[0-9A-Za-z.\-]*)\s+\[([0-9a-f]{8})\](?:[ ]([A-Za-z0-9_]+=\S*))?(?:\s+\(((?:[^()]|\([^()]*\))*)\))?");
+        for (var i = 0; i < found.Count; i++)
         {
+            var m = found[i];
+            // what is said about the mod stands between its line and the next mod's
+            var about = text[(m.Index + m.Length)..(i + 1 < found.Count ? found[i + 1].Index : text.Length)];
             var settings = new SortedDictionary<string, string>(StringComparer.Ordinal);
             foreach (var pair in m.Groups[5].Value.Split(';', StringSplitOptions.RemoveEmptyEntries))
             {
@@ -67,31 +93,84 @@ public static class Fingerprint
                 if (eq > 0) settings[pair[..eq]] = Uri.UnescapeDataString(pair[(eq + 1)..]);
             }
             mods.Add(new AppliedMod(m.Groups[2].Value, m.Groups[6].Success ? m.Groups[6].Value : m.Groups[2].Value, m.Groups[3].Value, m.Groups[4].Value,
-                m.Groups[1].Value == "+" ? Multiplayer.Everyone : Multiplayer.Local, settings));
+                m.Groups[1].Value == "+" ? Multiplayer.Everyone : Multiplayer.Local, settings)
+            {
+                Plugins = [.. Regex.Matches(about, @"made\s+by\s+the\s+plugin\s+([a-z0-9][a-z0-9._-]+)\s+(\S+)\s+\[([^\]\s]+)\](?:\s+\(((?:[^()]|\([^()]*\))*)\))?")
+                    .Select(p => new UsedPlugin(p.Groups[1].Value, p.Groups[4].Success ? p.Groups[4].Value : p.Groups[1].Value, p.Groups[2].Value, p.Groups[3].Value))],
+                LeftOut = [.. Regex.Matches(about, @"file\s+is\s+another\s+version:\s+(\S+)").Select(p => Uri.UnescapeDataString(p.Groups[1].Value))],
+                ChangesFilesOf = Regex.Match(about, @"changes\s+files\s+of:\s+([a-z0-9._,-]+)") is { Success: true } whose ? whose.Groups[1].Value.Split(',') : [],
+            });
         }
         var all = Regex.Match(text, @"all\s+mods\s+([0-9A-F]{4}-[0-9A-F]{4}|VANILLA)");
-        return new Reported(head.Groups[1].Value == "NORMAL" ? Vanilla : head.Groups[1].Value, all.Success ? all.Groups[1].Value : null, mods);
+        return new Reported(head.Groups[1].Value == "NORMAL" ? Vanilla : head.Groups[1].Value, all.Success ? all.Groups[1].Value : null, mods)
+        {
+            SteamBuild = Regex.Match(text, @"Steam\s+build\s+(\d+)") is { Success: true } build ? build.Groups[1].Value : null,
+        };
     }
 
     /// <summary>What differs between my game and a friend's pasted report, in plain sentences. Empty when you can play together.</summary>
     public static IReadOnlyList<string> Compare(IReadOnlyList<AppliedMod> mine, Reported theirs)
     {
         var differences = new List<string>();
-        var my = mine.Where(a => a.Multiplayer == Multiplayer.Everyone).ToDictionary(a => a.Id);
-        var their = theirs.Mods.Where(a => a.Multiplayer == Multiplayer.Everyone).ToDictionary(a => a.Id);
+        var my = mine.Where(a => a.Counts).ToDictionary(a => a.Id);
+        var their = theirs.Mods.Where(a => a.Counts).ToDictionary(a => a.Id);
+        // a mod that not everyone needs, and that counts because it changes files of one that everyone needs
+        static string Whose(AppliedMod mod, IReadOnlyList<AppliedMod> all) =>
+            "changes files of " + string.Join(" and ", mod.ChangesFilesOf.Select(id => all.FirstOrDefault(a => a.Id == id)?.Name ?? id));
+        static string Which(AppliedMod mod, IReadOnlyList<AppliedMod> all) => mod.ChangesFilesOf.Count == 0 ? "" : $", which {Whose(mod, all)}";
         foreach (var id in my.Keys.Union(their.Keys).OrderBy(k => k, StringComparer.Ordinal))
         {
             my.TryGetValue(id, out var a);
             their.TryGetValue(id, out var b);
-            if (b is null) differences.Add($"You have {a!.Name} {a.Version}; they don't.");
-            else if (a is null) differences.Add($"They have {b.Name} {b.Version}; you don't.");
+            if (b is null && theirs.Mods.Any(m => m.Id == id))
+                differences.Add($"{a!.Name}: in your game it {(a.ChangesFilesOf.Count > 0 ? Whose(a, mine) : "is one that everyone needs")}, so it counts; in theirs it doesn't count.");
+            else if (a is null && mine.Any(m => m.Id == id))
+                differences.Add($"{b!.Name}: in their game it {(b.ChangesFilesOf.Count > 0 ? Whose(b, theirs.Mods) : "is one that everyone needs")}, so it counts; in yours it doesn't count.");
+            else if (b is null) differences.Add($"You have {a!.Name} {a.Version}{Which(a, mine)}; they don't.");
+            else if (a is null) differences.Add($"They have {b.Name} {b.Version}{Which(b, theirs.Mods)}; you don't.");
             else if (a.Version != b.Version && a.ContentId != b.ContentId) differences.Add($"{a.Name}: you have {a.Version}, they have {b.Version}.");
             else if (a.ContentId != b.ContentId)
                 differences.Add($"{a.Name} {a.Version}: same version number, but different files (yours is build {a.ContentId}, theirs {b.ContentId}). One of you has an older download; get the same file.");
             else if (a.SettingsText != b.SettingsText)
                 differences.Add($"{a.Name}: different settings (yours: {(a.SettingsText.Length > 0 ? a.SettingsText : "defaults")}; theirs: {(b.SettingsText.Length > 0 ? b.SettingsText : "defaults")}).");
         }
+        ComparePlugins([.. my.Keys.Intersect(their.Keys).Order(StringComparer.Ordinal).Select(id => (my[id], their[id]))], differences);
+        if (differences.Count == 0 && theirs.Fingerprint != Of(mine))
+            differences.Add($"The codes differ (yours {Of(mine)}, theirs {theirs.Fingerprint}), but the lists don't show why. Press Apply on both sides, with the same version of GDIMM, and compare new lists.");
         return differences;
+    }
+
+    /// <summary>For mods that both have: what differs in the plugins that made their files, and in the parts that were left out.</summary>
+    static void ComparePlugins(IReadOnlyList<(AppliedMod Mine, AppliedMod Theirs)> both, List<string> differences)
+    {
+        // one plugin makes the files of many mods: it is named once
+        var pairs = both.SelectMany(m => m.Mine.Plugins.Join(m.Theirs.Plugins, p => p.Id, p => p.Id, (a, b) => (Mod: m.Mine.Name, A: a, B: b)));
+        foreach (var group in pairs.Where(p => p.A.Build != p.B.Build).GroupBy(p => (p.A.Id, A: p.A.Build, B: p.B.Build)))
+        {
+            var (_, a, b) = group.First();
+            var makes = $"It makes files of {string.Join(", ", group.Select(p => p.Mod))}.";
+            differences.Add(a.Version != b.Version
+                ? $"Different version of the plugin {a.Name}: {a.Version} here, {b.Version} there. {makes}"
+                : $"The plugin {a.Name} {a.Version}: same version number, but different files (yours is build {a.Build}, theirs {b.Build}). {makes}");
+        }
+        foreach (var (a, b) in both.Where(m => m.Mine.ContentId == m.Theirs.ContentId))
+        {
+            void Unsaid(IEnumerable<UsedPlugin> plugins, IReadOnlyList<UsedPlugin> others, string whose, string who)
+            {
+                foreach (var plugin in plugins.Where(p => others.All(o => o.Id != p.Id)))
+                    differences.Add($"{a.Name}: {whose} list doesn't say which build of the plugin {plugin.Name} made its files. An older GDIMM didn't write that down: {who} should update GDIMM, press Apply, and compare again.");
+            }
+            Unsaid(a.Plugins, b.Plugins, "their", "they");
+            Unsaid(b.Plugins, a.Plugins, "your", "you");
+            void Left(List<string> parts, string where, string other)
+            {
+                if (parts.Count == 0) return;
+                differences.Add($"{a.Name}: {parts.Count} part{(parts.Count == 1 ? " is" : "s are")} left out in {where} game and not in {other} ({string.Join(", ", parts.Take(3).Select(p => p.Replace("{game}/", "")))}{(parts.Count > 3 ? ", …" : "")}). " +
+                                "The game's own files are different versions: update or repair the game on both sides, then Apply.");
+            }
+            Left([.. a.LeftOut.Except(b.LeftOut)], "your", "theirs");
+            Left([.. b.LeftOut.Except(a.LeftOut)], "their", "yours");
+        }
     }
 }
 
@@ -899,7 +978,8 @@ public sealed class Manager
         }
         var plan = Planner.Build(ctx, state, enabled, Hashes, ModsFor(game.Game.Key).ToDictionary(p => p.Manifest.Id, p => p.Manifest.Name), Canon,
             (pluginId, name) => TestMakers?.Invoke(pluginId, name) ?? (PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId) is { } plugin ? PluginCode.Maker(plugin, name) : null),
-            (pluginId, name) => TestBuilders?.Invoke(pluginId, name) ?? (PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId) is { } builder ? PluginCode.Builder(builder, name) : null));
+            (pluginId, name) => TestBuilders?.Invoke(pluginId, name) ?? (PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId) is { } builder ? PluginCode.Builder(builder, name) : null),
+            pluginId => PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId));
         // a mod that is in the game but no longer in the list can still be taken out: its files and originals are on record
         return plan;
     }
@@ -913,6 +993,6 @@ public sealed class Manager
     public string Report(GameInfo game)
     {
         var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
-        return Fingerprint.Report(game.Game.Name, State(ctx).Applied);
+        return Fingerprint.Report(game.Game.Name, State(ctx).Applied, ctx.BuildId);
     }
 }

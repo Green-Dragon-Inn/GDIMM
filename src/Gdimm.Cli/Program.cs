@@ -418,6 +418,7 @@ static class Program
         if (differences.Count == 0) Console.WriteLine("The same mods that everyone needs. You can play together.");
         if (differences.Count == 0 && theirs.All is { } all) Console.WriteLine(all == Fingerprint.OfAll(mine) ? "All the other mods are the same, too." : "The mods that not everyone needs differ, which doesn't matter for playing together.");
         foreach (var difference in differences) Console.WriteLine("  " + difference);
+        if (theirs.SteamBuild is { } build && ctx.BuildId is { Length: > 0 } own && own != build) Console.WriteLine($"The game itself is another version: Steam build {own} here, {build} there.");
         return differences.Count == 0 ? 0 : 3;
     }
 
@@ -696,6 +697,7 @@ static class Program
         if (m.Description.Length > 0) Console.WriteLine("\n" + m.Description);
         foreach (var change in m.Changes) Console.WriteLine("  - " + change);
         if (m.Requires.Count > 0) Console.WriteLine("needs: " + string.Join(", ", m.Requires.Select(r => r.Id + (r.Range is null ? "" : " " + r.Range))));
+        if (m.RequiresPlugins.Count > 0) Console.WriteLine("needs the plugin: " + string.Join(", ", m.RequiresPlugins.Select(r => r.Id + (r.Range is null ? "" : " " + r.Range))));
         if (m.Conflicts.Count > 0) Console.WriteLine("not together with: " + string.Join(", ", m.Conflicts));
         if (m.Settings.Count > 0) Console.WriteLine("settings: " + string.Join(", ", m.Settings.Select(s => $"{s.Id} ({s.Type.ToString().ToLowerInvariant()}, default {s.Default})")));
         foreach (var (kind, picture) in package.Art) Console.WriteLine(ArtLine(kind, picture.Path, package.ReadFile(picture.Path)));

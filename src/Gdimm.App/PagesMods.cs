@@ -305,8 +305,8 @@ public partial class MainWindow
     {
         var applied = AppliedNow;
         var label = Ui.Row(6, Ui.Icon("hash", 14, "dimc"), Ui.Text("Fingerprint", "small t3", wrap: false).With(t => t.VerticalAlignment = VerticalAlignment.Center));
-        var counted = applied.Count(a => a.Multiplayer == Multiplayer.Everyone);
-        ToolTip.SetTip(label, $"A code for the mods in the game: SHA-256 over each mod's id, build and changed settings. All: {applied.Count} mod{(applied.Count == 1 ? "" : "s")}. Multiplayer: the {counted} that everyone needs.");
+        var counted = applied.Count(a => a.Counts);
+        ToolTip.SetTip(label, $"A code for the mods in the game: SHA-256 over each mod's id, build and changed settings, the builds of the plugins that make its files, and the parts that were left out. All: {applied.Count} mod{(applied.Count == 1 ? "" : "s")}. Multiplayer: the {counted} that everyone needs, or that change{(counted == 1 ? "s" : "")} files of those.");
         if (game.Context is null) return Ui.Row(18, label, Ui.Text("Known once the game is found.", "small t3", wrap: false).With(t => t.VerticalAlignment = VerticalAlignment.Center));
         Control One(string shown, string name, string code, string tip)
         {
@@ -947,7 +947,7 @@ public partial class MainWindow
             version = choose;
         }
         Control needs;
-        if (m.Requires.Count == 0) needs = Ui.Text("Nothing else", "t3");
+        if (m.Requires.Count + m.RequiresPlugins.Count == 0) needs = Ui.Text("Nothing else", "t3");
         else
         {
             var wrap = new WrapPanel();
@@ -959,6 +959,11 @@ public partial class MainWindow
                 if (mod.Enabled && other is not { Enabled: true }) button.Classes.Add("missing");
                 if (other is not null) button.Click += (_, _) => Select(other.Id);
                 wrap.Children.Add(button.Margin(0, 0, 5, 0));
+            }
+            foreach (var requirement in m.RequiresPlugins)
+            {
+                var plugin = _manager.PluginsFor(key).FirstOrDefault(p => p.Id == requirement.Id);
+                wrap.Children.Add(Ui.Text($"the plugin {plugin?.Name ?? requirement.Id}{(requirement.Range is null ? "" : " " + requirement.Range.ToString().Replace(">=", "≥ "))}", "t3").Margin(0, 0, 5, 0));
             }
             needs = wrap;
         }
