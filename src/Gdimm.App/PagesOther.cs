@@ -241,7 +241,7 @@ public partial class MainWindow
                 SystemText.ApplyWeights(weights[i]);
                 Render();
             }, 200)));
-        page.Children.Add(Ui.SetRow("Advanced details", "Show file paths, build IDs, sizes and what Apply will change, across the app. Leave off for a simpler view.", Ui.Switch(_adv, SetAdvanced)));
+        page.Children.Add(Ui.SetRow("Advanced details", "Show file paths, build IDs and sizes, across the app. Leave off for a simpler view.", Ui.Switch(_adv, SetAdvanced)));
         page.Children.Add(Ui.SetRow("Check for updates on start", "Looks for newer versions of your mods each time the manager opens. Only mods that name an address for their updates are asked about.",
             Ui.Switch(_manager.Option("check_updates", "true") == "true", on => _manager.SetOption("check_updates", on ? "true" : "false"))));
 

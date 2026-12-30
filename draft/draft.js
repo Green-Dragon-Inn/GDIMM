@@ -390,10 +390,12 @@ function gameCounts(g) {
   return text;
 }
 /** A folder as one line that never wraps: the middle gives way first, the game's own folder stays readable. A click opens it. */
-function pathBtn(g) {
-  const cut = g.dir.lastIndexOf('/');
-  return `<button class="fact path" data-act="opengame" data-game="${g.key}" title="${esc(g.dir)}&#10;Click to open the folder">${icon('folder', 13)}<span class="pathtext"><span class="head">${esc(g.dir.slice(0, cut))}</span><span class="tail">${esc(g.dir.slice(cut))}</span></span></button>`;
+function pathBtn(g, dir = g.dir, what = 'The game’s folder') {
+  const cut = dir.lastIndexOf('/');
+  return `<button class="fact path" data-act="opengame" data-dir="${esc(dir)}" title="${what}&#10;${esc(dir)}&#10;Click to open the folder">${icon('folder', 13)}<span class="pathtext"><span class="head">${esc(dir.slice(0, cut))}</span><span class="tail">${esc(dir.slice(cut))}</span></span></button>`;
 }
+/** A Windows game on Linux runs in a Wine prefix: Steam keeps one per game, a game from elsewhere has its own. */
+const prefixOf = g => g.platform !== 'proton' ? null : g.steam ? `${STEAM.replace('common/', 'compatdata/')}${g.key.split(':')[1]}/pfx` : g.dir.replace(/\/drive_c\/.*/, '');
 function tile(g) {
   const state = stateOf(g), pills = [];
   const updates = DOWNLOADS.filter(d => d.game === g.key && d.state !== 'failed').length;
@@ -448,7 +450,7 @@ function heroMeta(g) {
   if (g.found && S.adv && g.build) parts.push('build ' + g.build);
   let html = parts.join(' · ');
   if (!g.found) html += `<span class="why">${esc(g.whyNot)}</span>`;
-  else if (S.adv) html += `<div class="facts">${pathBtn(g)}</div>`;
+  else if (S.adv) html += `<div class="facts">${pathBtn(g)}${prefixOf(g) ? pathBtn(g, prefixOf(g), 'The Wine prefix the game runs in') : ''}</div>`;
   return html;
 }
 function heroActions(g) {
@@ -1126,7 +1128,7 @@ const ACTIONS = {
   remove: el => removeMod(el.dataset.id),
   offmod: el => { closeDialog(); toggle(cur(), el.dataset.id, false); refreshMods(); },
   applyclose: () => { closeDialog(); apply(false); },
-  opengame: el => say(`Opens ${GAMES.find(g => g.key === el.dataset.game).dir} in the file manager.`),
+  opengame: el => say(`Opens ${el.dataset.dir} in the file manager.`),
   showfile: () => say('Opens the folder the mod’s file is kept in.'),
   doc: el => say(`“${el.dataset.title}” opens in the reader, as it does today. The reader isn’t part of this draft.`),
   download: el => download(DOWNLOADS.find(d => d.id === el.dataset.id)),

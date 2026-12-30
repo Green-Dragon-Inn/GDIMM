@@ -354,7 +354,10 @@ differ the drawing is right. What changed:
 - **Text is 12, and 11 beside it**, on Linux and Windows (9 point, what Windows' own windows use);
   controls are 30 high. 14 was the mockup's size and read as large in Noto Sans.
 - **The advanced details are one line each.** A folder never wraps: its middle gives way and the
-  game's own folder name stays whole (`PathText`); a click opens it.
+  game's own folder name stays whole (`PathText`); a click opens it. In the game's head they are its
+  folder and, for a Windows game on Linux, the Wine prefix under it. Under the list only how many
+  files are changed is left: the list of what Apply would do and the mods' folder went, the first as
+  noise at every switch, the second because the selected mod's folder button opens it.
 - A plugin's page has the way back to its game and no Play of the manager's: a plugin that starts the
   game its own way brings its own button.
 

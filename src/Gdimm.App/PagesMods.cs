@@ -188,7 +188,10 @@ public partial class MainWindow
         }
         else behind.Children.Add(new Border { Background = Ui.Cover(name), Opacity = 0.3 });
         behind.Children.Add(new Border().With(b => b.Classes.Add("veil")));
-        Grid.SetRowSpan(behind, 2);
+        // the soft picture is wider than the card, so that its blur has no edge. It must end where the card's frame begins:
+        // the frame is a see-through line, and with the picture under it and no veil there, it showed as a bright rim
+        var within = new Border { CornerRadius = new CornerRadius(7), ClipToBounds = true, Child = behind };
+        Grid.SetRowSpan(within, 2);
 
         picture = new Border { Width = 200, VerticalAlignment = VerticalAlignment.Center, Child = BannerOf(name, Picture(art, (int)Math.Ceiling(200 * RenderScaling)), new CornerRadius(6)) };
         picture.Classes.Add("art");
@@ -221,7 +224,7 @@ public partial class MainWindow
         Grid.SetRow(strip, 1);
 
         var whole = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto") };
-        whole.Children.Add(behind);
+        whole.Children.Add(within);
         whole.Children.Add(top);
         whole.Children.Add(strip);
         var card = Ui.Card(whole, round: true);
@@ -278,7 +281,14 @@ public partial class MainWindow
         }
         var meta = Ui.Column(3, Ui.Text(string.Join(" · ", parts), "cap", wrap: false));
         if (game.Context is null) meta.Children.Add(Ui.Text(game.WhyNot, "small t3"));
-        else if (_adv) meta.Children.Add(PathLine(game.Context.GameDir));
+        else if (_adv)
+        {
+            meta.Children.Add(PathLine(game.Context.GameDir, "The game's folder"));
+            if (game.Context.Platform == "proton")
+                meta.Children.Add(game.Context.PrefixDir is { } prefix
+                    ? PathLine(prefix, "The Wine prefix the game runs in")
+                    : Ui.Fact("folder", Ui.Text("Wine prefix: not known", "small t3", wrap: false)));
+        }
         return meta;
     }
 
@@ -311,12 +321,13 @@ public partial class MainWindow
     }
 
     /// <summary>A folder on one line that never wraps (see PathText); a click opens it.</summary>
-    Button PathLine(string folder)
+    /// <param name="what">which folder it is, for the tip: two of them can stand under each other</param>
+    Button PathLine(string folder, string? what = null)
     {
         var line = new Button { Content = Ui.Fact("folder", new PathText(folder)), HorizontalAlignment = HorizontalAlignment.Left, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         line.Classes.Add("bare");
         line.Classes.Add("quiet");
-        ToolTip.SetTip(line, folder + "\nClick to open the folder");
+        ToolTip.SetTip(line, (what is null ? "" : what + "\n") + folder + "\nClick to open the folder");
         line.Click += (_, _) => OpenFolder(folder);
         return line;
     }
@@ -538,7 +549,7 @@ public partial class MainWindow
         return grid;
     }
 
-    /// <summary>Under the list, where it moves nothing: what the manager suspects about the game, and in the advanced details where things are.</summary>
+    /// <summary>Under the list, where it moves nothing: what the manager suspects about the game, and in the advanced details how much of it is changed.</summary>
     Control UnderList(GameInfo game)
     {
         var all = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
@@ -547,38 +558,24 @@ public partial class MainWindow
             foreach (var banner in SameGameBanners()) all.Children.Add(banner);
             return all;
         }
-        if (Pending && !_applying && _adv && _plan is { } plan)
+        if (!_adv) return all;
+        if (_plan is not null && _manager.State(game.Context) is var state)
         {
-            var lines = plan.Changes.Take(12).Select(c => c.ToString()).ToList();
-            if (plan.Changes.Count > 12) lines.Add($"and {plan.Changes.Count - 12} more");
-            all.Children.Add(Ui.Info(null, "info", Ui.Column(2, Ui.Text("What Apply will do"), Ui.Text(string.Join("\n", lines), "cap mono"))));
+            var kept = state.Files.Values.Count(f => f.Original is not null);
+            all.Children.Add(Ui.Fact("info", Ui.Text($"In the game: {state.Files.Count} file{(state.Files.Count == 1 ? "" : "s")} changed, {kept} original{(kept == 1 ? "" : "s")} kept in .gdimm", "cap", wrap: false)).Margin(2, 0, 0, 0));
         }
-        if (_adv)
+        // other ids whose mods are shown here, because they turned out to be this game
+        foreach (var joined in _manager.JoinedTo(game.Game.Key))
         {
-            var facts = Ui.Column(3);
-            facts.Margin = new Thickness(2, 0, 0, 0);
-            if (game.Context.Platform == "proton")
-                facts.Children.Add(game.Context.PrefixDir is { } prefix ? PathLine(prefix).With(p => ToolTip.SetTip(p, "The Wine prefix the game runs in\n" + prefix)) : Ui.Fact("folder", Ui.Text("Wine prefix: not known", "cap", wrap: false)));
-            if (_plan is not null && _manager.State(game.Context) is var state)
-            {
-                var kept = state.Files.Values.Count(f => f.Original is not null);
-                facts.Children.Add(Ui.Fact("info", Ui.Text($"In the game: {state.Files.Count} file{(state.Files.Count == 1 ? "" : "s")} changed, {kept} original{(kept == 1 ? "" : "s")} kept in .gdimm", "cap", wrap: false)));
-            }
-            facts.Children.Add(PathLine(_manager.ModsDir).With(p => ToolTip.SetTip(p, "Where your mod files are kept\n" + _manager.ModsDir)));
-            all.Children.Add(facts);
-            // other ids whose mods are shown here, because they turned out to be this game
-            foreach (var joined in _manager.JoinedTo(game.Game.Key))
-            {
-                all.Children.Add(Ui.Row(8,
-                    Ui.Text($"Also shows the mods made for “{joined}”, which is this game under another id.", "cap").With(t => t.VerticalAlignment = VerticalAlignment.Center),
-                    Ui.Btn("Separate", classes: "sm", click: () =>
-                    {
-                        _manager.Separate(joined);
-                        LoadGame();
-                        Render();
-                        Say($"{joined} is a game of its own again.");
-                    }, tip: "Shows those mods as a game of their own again")).Margin(2, 8, 0, 0));
-            }
+            all.Children.Add(Ui.Row(8,
+                Ui.Text($"Also shows the mods made for “{joined}”, which is this game under another id.", "cap").With(t => t.VerticalAlignment = VerticalAlignment.Center),
+                Ui.Btn("Separate", classes: "sm", click: () =>
+                {
+                    _manager.Separate(joined);
+                    LoadGame();
+                    Render();
+                    Say($"{joined} is a game of its own again.");
+                }, tip: "Shows those mods as a game of their own again")).Margin(2, 8, 0, 0));
         }
         return all;
     }
