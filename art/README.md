@@ -29,6 +29,26 @@ in the program: `7z x lotricon.exe '.rsrc/ICON/*'`, then `magick .rsrc/ICON/4.ic
 credentials inside the file say so). `src/Gdimm.App/Assets/icon.png` and `gdimm.ico` are made from it; the
 command for each is in `src/Gdimm.App/Gdimm.App.csproj`.
 
+## Sizes
+
+| | Make it | At least | Limits |
+|---|---|---|---|
+| `icon.png` | 128×128, square | 32×32 | PNG or JPEG, 512 KB |
+| `banner.jpg` | 924×348, the shape of Steam's small capsule (231×87) | | PNG or JPEG, 2 MB |
+
+`make.sh` makes these sizes: it cuts a banner to the shape, and leaves an icon smaller than 128 as it is, because
+enlarging only blurs it. The full rules, and what the manager does with other shapes, are in
+[PACKAGE_FORMAT.md](../docs/PACKAGE_FORMAT.md#the-games-icon-and-banner).
+
+What Steam has to make a banner from:
+
+| | Size | |
+|---|---|---|
+| `library_hero_2x.jpg` | 3840×1240 | sharpest, but often without the title |
+| `library_header_2x.jpg` | 920×430 | nearly the size we need, with the title |
+| `capsule_616x353.jpg` | 616×353 | enlarged by half |
+| `header.jpg` | 460×215 | enlarged to double: the last choice |
+
 ## A new game
 
 **On Steam.** `https://api.steamcmd.net/v1/info/APPID` lists the names of a game's pictures, under
