@@ -6,6 +6,9 @@
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <NoWarn>$(NoWarn);CS0618</NoWarn>
+    <!-- the picture GDIMM.exe has in Windows' file lists and on its taskbar: res/gdi.icon.png in the sizes Windows asks for
+         (magick res/gdi.icon.png -background none -define icon:auto-resize=256,128,64,48,32,24,16 Assets/gdimm.ico) -->
+    <ApplicationIcon>Assets/gdimm.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.2.*" />
@@ -13,7 +16,7 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.*" />
   </ItemGroup>
   <ItemGroup>
-    <!-- the manager's own picture, small: made from res/gdi.icon.png (magick ... -resize 128x128) -->
+    <!-- the manager's own picture for inside the window, small: made from res/gdi.icon.png (magick ... -resize 128x128) -->
     <AvaloniaResource Include="Assets/**" />
   </ItemGroup>
   <ItemGroup>

@@ -148,8 +148,30 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Gives a window the fonts and the text rendering the player chose; every window of the manager gets it.</summary>
+    static WindowIcon? _windowIcon;
+
+    /// <summary>
+    /// The picture a window has in its title bar and on the taskbar. Windows gets the file with every size it asks for,
+    /// so the small ones are sharp; elsewhere one picture is handed over and the desktop scales it.
+    /// </summary>
+    static WindowIcon? WindowIconOf()
+    {
+        if (_windowIcon is not null) return _windowIcon;
+        try
+        {
+            using var stream = Avalonia.Platform.AssetLoader.Open(new Uri("avares://GDIMM/Assets/" + (OperatingSystem.IsWindows() ? "gdimm.ico" : "icon.png")));
+            return _windowIcon = new WindowIcon(stream);
+        }
+        catch (Exception e)      // a window without its picture is still a window
+        {
+            Trouble.Log(e, "reading the manager's icon");
+            return null;
+        }
+    }
+
     internal void Dress(Window window)
     {
+        window.Icon ??= WindowIconOf();
         SystemText.ApplyTo(window, _manager.Option("text", "system"));
         if (window != this) window.Classes.Add("dialog");
     }
