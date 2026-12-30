@@ -110,6 +110,10 @@ same way, or players see two games.
   prints it). If the game is listed, use that id. If it isn't, choose one, and **add the line that
   `gdimm-cli pack` prints to `games.json` before the mod is released**, then rebuild `gdimm-cli`. `pack`
   refuses a mod that names a listed game some other way.
+- **Where it usually is** (`"look_in"`, for a game that isn't on Steam): the places its installer puts
+  it, so the player doesn't have to find the folder: a registry value the installer writes, the folder
+  in Program Files, the folder a well-known repack uses. The manager looks in exactly those and nowhere
+  else. Forms and an example: [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md), "A game that isn't on Steam".
 - **`probe`**: a file that is always in the game's folder and in no other game's, normally its exe,
   as a path from the game folder (`x86/GOME.exe`). It is how a wrong folder is noticed. Ending in
   `.exe` is also how the manager knows, on Linux, that the game runs under Proton. A game with a

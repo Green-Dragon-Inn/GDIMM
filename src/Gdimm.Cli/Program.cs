@@ -685,6 +685,7 @@ static class Program
         if (!package.IsFolder) package.VerifyAll();
         Console.WriteLine($"{m.Name} {m.Version}   id {m.Id}   build {package.ContentId}{(m.SourceCommit is null ? "" : "   commit " + m.SourceCommit)}");
         Console.WriteLine($"for {m.Game.Name} ({m.Game.Key}; found by {string.Join(" or ", m.Game.Probe)})");
+        if (m.Game.LookIn.Count > 0) Console.WriteLine($"looked for in {string.Join(", ", m.Game.LookIn.Select(GameHints.Shown))}");
         if (m.Authors.Count > 0) Console.WriteLine("by " + string.Join(", ", m.Authors));
         Console.WriteLine("multiplayer: " + m.Multiplayer switch
         {

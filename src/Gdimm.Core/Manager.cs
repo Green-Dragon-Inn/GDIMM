@@ -217,6 +217,7 @@ public sealed class Manager
         _all = null;
         _library = null;
         _plugins = null;
+        _hinted.Clear();
     }
 
     // ---- plugins: pages of tools for one game, added like mods but made of code
@@ -545,6 +546,7 @@ public sealed class Manager
         }
         if (dir is null) GameConfig(game.Key).Remove("prefix");
         else GameConfig(game.Key)["prefix"] = Path.GetFullPath(dir);
+        _hinted.Remove(game.Key);      // the places a mod names are looked for inside the prefix
         SaveConfig();
     }
 
@@ -595,7 +597,28 @@ public sealed class Manager
 
     // ---- games
 
-    public GameContext? Locate(GameRef game, out string whyNot) => GameContext.Locate(game, ChosenDir(game.Key), ChosenPrefix(game.Key), out whyNot);
+    /// <summary>
+    /// Finds the game: the folder the player chose, else Steam, else the places its mods and plugins name (game.look_in).
+    /// Those are for the games Steam knows nothing about. They are only looked into, never searched below.
+    /// </summary>
+    public GameContext? Locate(GameRef game, out string whyNot)
+    {
+        var (chosen, prefix) = (ChosenDir(game.Key), ChosenPrefix(game.Key));
+        var found = GameContext.Locate(game, chosen, prefix, out whyNot);
+        if (found is not null || chosen is not null || game.LookIn.Count == 0) return found;
+        if (!_hinted.TryGetValue(game.Key, out var dir))
+        {
+            dir = game.LookIn.SelectMany(place => GameHints.Folders(place, prefix)).FirstOrDefault(folder => Directory.Exists(folder) && GameContext.MatchProbe(game, folder) is not null);
+            _hinted[game.Key] = dir;
+        }
+        if (dir is not null) return GameContext.Locate(game, dir, prefix, out whyNot);
+        whyNot = whyNot.TrimEnd('.').Replace(": select the folder it is installed in", "", StringComparison.Ordinal) +
+                 $". It isn't in the place{(game.LookIn.Count == 1 ? "" : "s")} its mods name either ({string.Join(", ", game.LookIn.Select(GameHints.Shown))}): select the folder it is installed in.";
+        return null;
+    }
+
+    /// <summary>What looking in the places a game's mods name came to, until the list of mods or the player's choices change.</summary>
+    readonly Dictionary<string, string?> _hinted = new(StringComparer.Ordinal);
 
     // ---- one game under two ids
     //
@@ -672,7 +695,11 @@ public sealed class Manager
         // the name and number of the one the key belongs to; the files to look for, from all of them
         var own = named.FirstOrDefault(g => g.Key == key) ?? named[0];
         int? appId = key.StartsWith("steam:", StringComparison.Ordinal) && int.TryParse(key[6..], out var n) ? n : null;
-        return new GameRef(key, appId, own.Name, [.. named.SelectMany(g => g.Probe).Distinct(StringComparer.OrdinalIgnoreCase)], [.. named.SelectMany(g => g.TestedBuilds).Distinct()]);
+        return new GameRef(key, appId, own.Name, [.. named.SelectMany(g => g.Probe).Distinct(StringComparer.OrdinalIgnoreCase)], [.. named.SelectMany(g => g.TestedBuilds).Distinct()])
+        {
+            // where the game usually is: every mod and plugin for it may know another place
+            LookIn = [.. named.SelectMany(g => g.LookIn).Distinct(StringComparer.OrdinalIgnoreCase)],
+        };
     }
 
     /// <summary>Games that were found to be one and joined since this was last asked, for the window to say so once.</summary>

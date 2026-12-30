@@ -29,7 +29,7 @@ myplugin/
   "description": "One or two sentences for the Settings page.",
   "game": { "steam_appid": 270880, "name": "American Truck Simulator",
             "probe": ["bin/linux_x64/amtrucks", "bin/win_x64/amtrucks.exe"],
-            "icon": "art/icon.png", "banner": "art/banner.jpg" },     // optional, as for mods
+            "icon": "art/icon.png", "banner": "art/banner.jpg" },     // optional, as for mods; so is "look_in", for a game that isn't on Steam
   "assembly": "AtsConvoyPlugin.dll",   // the library to load
   "type": "AtsConvoyPlugin.Plugin",    // the class in it that is the plugin
   "min_manager": "0.2",

@@ -404,6 +404,22 @@ What came out of using it (2026-12-23, and the errors 2026-12-29):
 
 The name is still Green Dragon Inn; "Loadout" was the mockup's.
 
+## Where a game is, when Steam doesn't know
+
+A friend had The Battle for Middle-earth II in `C:\BFME2`, where a repack's installer had put it, and needed help to
+find that folder for the manager. The manager knew nothing about where such a game might be: it asked for the folder.
+
+Two ways to do better. The manager could search: drives, Program Files, the registry's list of installed programs.
+That is slow on a hard disk, finds the wrong copy as readily as the right one, and still knows nothing about any one
+game. Or whoever made the mod says where the game tends to be, because they know. That is what was built (0.6.6):
+`"look_in"` in the game block of a mod or a plugin, a list of places: a folder, a folder on any drive, a folder in
+Program Files, a registry value the installer writes (`Hints.cs`, `Manager.Locate`). The manager looks in exactly
+those, takes the first that has the game's own file in it, and searches nothing. What the player chose comes first;
+when no place fits, the game's page says which were tried.
+
+The list is in the mod and not in the manager, so a new game, or a new repack with a new default folder, needs a new
+version of a mod and not of the manager. Every mod and plugin for a game adds its places to the same list.
+
 ## Where mods go: into the game folder, on purpose
 
 Apply changes the game's own folder and keeps what it replaces. The alternative that mod managers

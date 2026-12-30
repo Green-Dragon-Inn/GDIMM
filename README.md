@@ -14,7 +14,8 @@ presses Apply. With every mod switched off, Apply puts the game back exactly as 
 ## What it does
 
 - **Finds the game through Steam**, on Windows and on Linux (Proton or the game's own Linux version).
-  A game that isn't on Steam works too: the player names its folder once. On Linux the Wine or Proton
+  A game that isn't on Steam works too: its mods can say where it usually is, and otherwise the player
+  names its folder once. On Linux the Wine or Proton
   prefix around it is found by itself.
 - **Keeps the originals.** The first time a game file is replaced or patched, the original goes into
   `.gdimm/originals` in the game folder. Every Apply builds the files from the originals, so mods can
@@ -102,7 +103,7 @@ real ones. `gdimm-cli help` lists every command (the manager's own are there too
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 110 tests, about a second
+dotnet test tests/Gdimm.Tests     # 126 tests, about a second
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 scripts/modkit.sh                 # after publish: a zip for a mod maker on Windows, the two programs with the guides,
                                   # the examples, the games' pictures and the plugin API (docs/MODKIT.md is its README)

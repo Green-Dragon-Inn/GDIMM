@@ -70,8 +70,42 @@ release. [The design notes](DESIGN.md#one-game-two-ids) have the rest.
 ```
 
 The game shows in the manager as soon as a mod for it is added, as "not found". The player chooses
-its folder once ("Change…" under the game's name, or `gdimm-cli folder GAME DIR`); the probe makes sure it
+its folder once ("Select folder" on the game, or `gdimm-cli folder GAME DIR`); the probe makes sure it
 is the right one. A Steam game in an unusual place is pointed to the same way.
+
+**Say where it usually is, and the player doesn't have to** (since 0.6.6). Steam tells the manager
+where a Steam game is. A game from a disc or another shop is wherever its installer put it, and a
+player often doesn't know where that was. You do:
+
+```json
+"game": { "id": "bfme2", "name": "The Battle for Middle-earth II", "probe": "lotrbfme2.exe",
+          "look_in": [ "HKLM/SOFTWARE/Electronic Arts/Electronic Arts/The Battle for Middle-earth II/InstallPath",
+                       "{programfiles}/Electronic Arts/The Battle for Middle-earth (tm) II",
+                       "?:/BFME2" ] }
+```
+
+When the game has no folder yet, the manager looks in these places, in this order, and takes the
+first that has the probe in it. It only looks in the places named: it doesn't search below them, or
+anywhere else. A folder the player chose always counts first. Every mod and plugin for the game may
+name places; all of them are looked in. When the game is in none, the game's page says which places
+were tried, and the player selects the folder as before.
+
+| A place | Is |
+|---|---|
+| `C:/BFME2` | that folder on that drive |
+| `?:/BFME2` | the same folder on every drive the PC has |
+| `{programfiles}/Maker/Game` | in `Program Files (x86)` and in `Program Files` |
+| `{home}/Games/game`, `~/Games/game` | below the player's own folder |
+| `/opt/game` | a folder on Linux |
+| `HKLM/SOFTWARE/Maker/Game/InstallPath` | on Windows, the registry value that holds the folder: the key, then the value's name. `HKLM` or `HKCU`. Write the key without `WOW6432Node`: both halves of the registry are asked |
+
+Slashes may be written either way. On Linux the Windows places (a drive letter, `{programfiles}`) are
+looked for inside the Wine prefixes the manager can think of: the one chosen for the game, `~/.wine`,
+and those under `~/Games` (Lutris) and of Bottles; capitals don't matter there. Registry values are
+only read on Windows. An older manager ignores `look_in`.
+
+The registry value is the best place to name, when the game's installer writes one: it is right
+wherever the player installed to. Folders are for the installers and repacks that write none.
 
 On Linux, `{documents}`, `{appdata}` and `dll-override` need the game's Wine or Proton prefix. For a
 game installed inside its prefix (`…/pfx/drive_c/BFME2`) the manager finds it by itself. Otherwise

@@ -20,6 +20,8 @@ public sealed record GameRef(string Key, int? SteamAppId, string Name, IReadOnly
     /// <summary>Pictures of the game that come in this package, for the manager's window: paths in the package.</summary>
     public string? Icon { get; init; }
     public string? Banner { get; init; }
+    /// <summary>Where the game usually is, for a game that Steam can't point to: see GameHints.</summary>
+    public IReadOnlyList<string> LookIn { get; init; } = [];
 
     public string? Picture(ArtKind kind) => kind == ArtKind.Icon ? Icon : Banner;
 }
@@ -397,7 +399,13 @@ public sealed class Manifest
                 Error("game." + name, $"'{path}' must be a .png or .jpg file in the package");
                 return null;
             }
-            return new GameRef(key, appId, gameName, probes, StrList(g, "tested_builds", "game.")) { Icon = Picture("icon"), Banner = Picture("banner") };
+            var lookIn = new List<string>();
+            foreach (var place in StrList(g, "look_in", "game."))
+            {
+                if (GameHints.Check(place) is { } wrong) Error("game.look_in", $"'{place}' {wrong}");
+                else lookIn.Add(place.Trim().Replace('\\', '/'));
+            }
+            return new GameRef(key, appId, gameName, probes, StrList(g, "tested_builds", "game.")) { Icon = Picture("icon"), Banner = Picture("banner"), LookIn = lookIn };
         }
 
         List<Requirement> ReadRequires(JsonObject root)
