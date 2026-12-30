@@ -156,7 +156,12 @@ never makes a second folder that differs only in capitals.
 
 ## Steps (`install`)
 
-Steps run in order. Every step can have a `when`.
+A mod's steps run in order. Every step can have a `when`.
+
+When several mods work on one file, what a mod `requires` comes before it. If the mods don't fit
+together in that order, their steps are tried by kind: first what puts, removes or makes the whole file
+(`copy`, `remove`, `derive`), then `delta`, then what changes something in it (`patch`, `ini`, `archive`).
+So one mod can change a file that another one brings, whatever their ids are.
 
 ### copy
 
@@ -182,7 +187,8 @@ Different contents for one path is a conflict, and Apply refuses.
 { "op": "remove", "file": "{game}/movies/intro.bik" }
 ```
 
-Takes a game file away. It is kept as the original and comes back with "All off".
+Takes a game file away. It is kept as the original and comes back with "All off". A mod that removes a
+file and another one that copies that file can't be on together.
 
 ### patch
 
@@ -199,7 +205,9 @@ Takes a game file away. It is kept as the original and comes back with "All off"
   byte; `??` in the replacement keeps the byte. The pattern must be found exactly `occurrences` times
   (default 1) and needs at least 4 fixed bytes.
 - `expect` (optional): hashes of the versions of the original the patch was made for
-  (`gdimm-cli sha256 FILE`). Another version is refused with "made for a different version".
+  (`gdimm-cli sha256 FILE`). Another version is refused with "made for a different version". It is
+  always the game's own file that is compared, also when another mod patches it too; it isn't
+  compared when a `copy` or `delta` step made the file before.
 
 Two mods may patch the same file. The same patch from both is applied once; patches that overlap
 and differ are a conflict.
@@ -225,6 +233,12 @@ Sets values in an ini-style file: `"Section": { "Key": "value" }`, with `""` as 
 before the first `[section]`. Comments, spacing, line ends and encoding stay as they are. The file
 can be one a `copy` step of the same mod brought, one the game has, or none (it is made).
 `{setting.ID}` stands for the player's value.
+
+Two mods that set the same key to different values can't be on together. When one of them needs the
+other (`requires`, directly or through others), its value is used, and a note says so.
+
+`patch`, `delta`, `ini`, `archive` and `derive` read the whole file into memory: they can't work on a file of
+2 GB or more. `copy` and `remove` can.
 
 ### archive
 
@@ -281,7 +295,7 @@ A file that has to fit another file: a checksum or signature the game checks.
 
 How such a file is made is one game's own business, so a plugin does it: `with` names the plugin's
 id and one of the things it makes ([PLUGINS.md](PLUGINS.md)). The file is made after every mod has
-changed `from`. While no mod changes `from`, it stays the game's own; "All off" brings the original
+changed `from`, which may itself be a file from a `derive` step. While no mod changes `from`, it stays the game's own; "All off" brings the original
 back. Every mod that changes the archive lists the step, and it is done once. Without the plugin the
 mod can't be applied, and the message names the plugin.
 

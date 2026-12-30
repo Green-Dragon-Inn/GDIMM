@@ -162,6 +162,56 @@ public static class Planner
         return ordered;
     }
 
+    /// <summary>
+    /// One file's steps by kind: what puts, removes or makes the whole file first, then deltas, then what changes something
+    /// in it. So it doesn't matter how the mods' ids sort. What a mod does before its own whole-file step stays before it.
+    /// </summary>
+    /// <param name="deltasLast">For a delta that was made from the file as another mod's patch leaves it: mods with a delta come after the others.</param>
+    static List<Contribution> ByKind(List<Contribution> steps, bool deltasLast)
+    {
+        var lastWhole = new Dictionary<string, int>(StringComparer.Ordinal);
+        var lastDelta = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < steps.Count; i++)
+        {
+            if (steps[i] is Put or Rem or Derived) lastWhole[steps[i].Mod.Id] = i;
+            else if (steps[i] is Xform { Op: DeltaOp }) lastDelta[steps[i].Mod.Id] = i;
+        }
+        int Rank(Contribution step, int at)
+        {
+            if (at <= lastWhole.GetValueOrDefault(step.Mod.Id, -1)) return 0;
+            var delta = lastDelta.GetValueOrDefault(step.Mod.Id, -1);
+            return deltasLast ? delta < 0 ? 1 : 2 : at <= delta ? 1 : 2;
+        }
+        return [.. steps.Select((step, at) => (Step: step, Rank: Rank(step, at))).OrderBy(x => x.Rank).Select(x => x.Step)];
+    }
+
+    /// <summary>
+    /// The values that mods set in one ini file: two mods with different values for one key can't be on together, unless
+    /// one of them needs the other. Then its value is the one that is used, and a note says so.
+    /// </summary>
+    static void CheckIni(Dictionary<string, List<(EnabledMod Mod, string Value, string Shown)>> values, TargetPath target, Dictionary<string, EnabledMod> byId, Plan plan)
+    {
+        bool Needs(EnabledMod mod, string id, HashSet<string> seen) =>
+            seen.Add(mod.Id) && mod.Manifest.Requires.Any(q => q.Id == id || byId.TryGetValue(q.Id, out var needed) && Needs(needed, id, seen));
+        var settled = new List<(EnabledMod Winner, EnabledMod Loser, string Shown)>();
+        foreach (var set in values.Values)
+            for (var later = 1; later < set.Count; later++)
+                for (var earlier = 0; earlier < later; earlier++)
+                {
+                    var (winner, value, shown) = set[later];
+                    var loser = set[earlier].Mod;
+                    if (set[earlier].Value == value) continue;
+                    if (!Needs(winner, loser.Id, []))
+                        throw new Clash($"{winner.Manifest.Name} and {loser.Manifest.Name} set the same settings to different values", loser, winner, $"{target}: {shown}");
+                    if (later == set.Count - 1) settled.Add((winner, loser, $"{shown} = {value}"));
+                }
+        foreach (var pair in settled.GroupBy(x => (Winner: x.Winner.Id, Loser: x.Loser.Id)))
+        {
+            var (winner, loser, _) = pair.First();
+            plan.Notes.Add($"{winner.Manifest.Name} and {loser.Manifest.Name} set the same settings in {target} to different values. {winner.Manifest.Name} needs {loser.Manifest.Name}, so its values are used: {string.Join(", ", pair.Select(x => x.Shown))}.");
+        }
+    }
+
     /// <param name="knownNames">The names of mods that are in the list but off, so a message can say "needs GOME Mod Loader" instead of its id.</param>
     /// <param name="sameGame">Turns a game's key into the one it is kept under, for mods that name the same game differently.</param>
     public static Plan Build(GameContext ctx, GameState state, IReadOnlyList<EnabledMod> enabled, HashCache hashes, IReadOnlyDictionary<string, string>? knownNames = null,
@@ -354,7 +404,20 @@ public static class Planner
         // a file that is made from another one comes after it: it needs to know what became of that one
         var finals = new Dictionary<string, (Content Content, string OriginalSha)>(StringComparer.Ordinal);
         var failedKeys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var key in chains.Keys.Union(state.Files.Keys).OrderBy(k => chains.TryGetValue(k, out var c) && c.Steps.Any(st => st is Derived) ? 1 : 0).ThenBy(k => k, StringComparer.Ordinal))
+        var depths = new Dictionary<string, int>(StringComparer.Ordinal);
+        var circular = new HashSet<string>(StringComparer.Ordinal);
+        int Depth(string key)      // how many files come before it, each made from the one before
+        {
+            if (depths.TryGetValue(key, out var known))
+            {
+                if (known < 0) circular.Add(key);
+                return known;
+            }
+            if (!chains.TryGetValue(key, out var c)) return 0;
+            depths[key] = -1;
+            return depths[key] = c.Steps.OfType<Derived>().Select(d => Depth(d.Op.From.Key) + 1).DefaultIfEmpty(0).Max();
+        }
+        foreach (var key in chains.Keys.Union(state.Files.Keys).OrderBy(Depth).ThenBy(k => k, StringComparer.Ordinal).ToList())
         {
             var chain = chains.GetValueOrDefault(key);
             if (chain is not null && chain.Steps.OfType<Derived>().Any(d => failedKeys.Contains(d.Op.From.Key)))
@@ -366,6 +429,12 @@ public static class Planner
             var involved = chain?.Steps.Select(s => s.Mod.Id).Distinct().ToArray() ?? [];
             // an existing record keeps its spelling of the path; a new file takes the mod's
             var target = entry is not null ? new TargetPath(entry.Root, entry.Rel) : chain!.Target;
+            if (circular.Contains(key))
+            {
+                BlockFile(new FileTrouble(ProblemKind.Other, $"{string.Join(" and ", chain!.Steps.Select(s => s.Mod.Manifest.Name).Distinct())}: these files are to be made from a file that is itself made from them"), target.ToString(), involved);
+                failedKeys.Add(key);
+                continue;
+            }
             string abs;
             try
             {
@@ -377,7 +446,17 @@ public static class Planner
                 failedKeys.Add(key);
                 continue;
             }
-            var disk = hashes.Of(abs);
+            (string Sha, long Size)? disk;
+            try
+            {
+                disk = hashes.Of(abs);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                BlockFile(Unreadable(), target.ToString(), involved.Length > 0 ? involved : [.. entry!.Owners]);
+                failedKeys.Add(key);
+                continue;
+            }
             var diskSha = disk?.Sha ?? "";
             var recorded = entry;
 
@@ -418,17 +497,33 @@ public static class Planner
             };
 
             // ---- what the mods make of it
+            // the steps in the order of the mods; when that is refused, by kind: a mod may put the file that one before it changes
+            var steps = chain?.Steps ?? [];
+            var byKind = ByKind(steps, deltasLast: false);
+            var orders = new Queue<List<Contribution>>();
+            foreach (var other in new[] { byKind, ByKind(steps, deltasLast: true) })
+                if (!other.SequenceEqual(steps) && !orders.Any(o => o.SequenceEqual(other))) orders.Enqueue(other);
+            Action? refusal = null;      // what is said when no order works: what is wrong with the one by kind
+            var notesBefore = plan.Notes.Count;
+        again:;
             var current = original;
             var owners = new List<string>();
             var config = false;
             var patched = false;
             string? putSha = null;
             EnabledMod? putBy = null;
+            EnabledMod? removedBy = null;
+            var replaced = false;      // a step for the whole file was there: it isn't the game's own any more
+            var iniValues = new Dictionary<string, List<(EnabledMod Mod, string Value, string Shown)>>(StringComparer.OrdinalIgnoreCase);
             var changedBy = new List<EnabledMod>();
             var failed = false;
             string? derivedWith = null;
             var pending = new List<(EnabledMod Mod, ArchiveOp Op)>();
-            var steps = chain?.Steps ?? [];
+            void Refuse(Action say)
+            {
+                failed = true;
+                if (refusal is null || steps.SequenceEqual(byKind)) refusal = say;
+            }
             for (var s = 0; s <= steps.Count; s++)
             {
                 var step = s < steps.Count ? steps[s] : null;
@@ -451,10 +546,16 @@ public static class Planner
                         changedBy.AddRange(pending.Select(p => p.Mod));
                         pending.Clear();
                     }
-                    if (step is null) break;
+                    if (step is null)
+                    {
+                        CheckIni(iniValues, target, byId, plan);
+                        break;
+                    }
                     switch (step)
                     {
                         case Put put:
+                            if (removedBy is not null && removedBy.Id != mod.Id)
+                                throw new Clash($"{removedBy.Manifest.Name} removes files that {mod.Manifest.Name} installs", removedBy);
                             if (putBy is not null && putBy.Id != mod.Id)
                             {
                                 if (put.File.Sha256 == putSha && changedBy.Count == 0)
@@ -474,16 +575,25 @@ public static class Planner
                             current = keepTheirs ? new OnDisk(abs, disk!.Value.Sha, disk.Value.Size) : new InPackage(mod.Package, put.File);
                             putSha = put.File.Sha256;
                             putBy = mod;
+                            removedBy = null;
+                            replaced = true;
+                            iniValues.Clear();
                             break;
                         case Rem:
+                            if (putBy is not null && putBy.Id != mod.Id)
+                                throw new Clash($"{mod.Manifest.Name} removes files that {putBy.Manifest.Name} installs", putBy);
                             if (changedBy.FirstOrDefault(c => c.Id != mod.Id) is { } user)
                                 throw new Clash($"{mod.Manifest.Name} removes files that {user.Manifest.Name} changes", user);
                             current = new Absent();
+                            (putBy, putSha) = (null, null);
+                            removedBy = mod;
+                            replaced = true;
+                            iniValues.Clear();
                             break;
                         case Xform { Op: ArchiveOp archive }:
                             if (current is Absent && !archive.Create && pending.Count == 0)
-                                throw new FileTrouble(ProblemKind.GameFiles, $"{mod.Manifest.Name} changes files that the game doesn't have");
-                            if (archive.Expect.Count > 0 && putBy is null && changedBy.Count == 0 && originalInfo is not null && !archive.Expect.Contains(originalInfo.Sha256))
+                                throw removedBy is not null && removedBy.Id != mod.Id ? new Clash($"{removedBy.Manifest.Name} removes files that {mod.Manifest.Name} changes", removedBy) : new FileTrouble(ProblemKind.GameFiles, $"{mod.Manifest.Name} changes files that the game doesn't have");
+                            if (archive.Expect.Count > 0 && !replaced && originalInfo is not null && !archive.Expect.Contains(originalInfo.Sha256))
                                 throw WrongVersion(mod);
                             pending.Add((mod, archive));
                             break;
@@ -512,7 +622,9 @@ public static class Planner
                             byte[] made;
                             try
                             {
-                                made = maker(original is Absent ? null : Materialize(original, ctx), Materialize(from.Content, ctx));
+                                // the plugin gets arrays of its own, and what it gives back is copied: it may write into them
+                                made = maker(original is Absent ? null : [.. Materialize(original, ctx)], [.. Materialize(from.Content, ctx)])?.ToArray()
+                                    ?? throw new GdimmException($"{mod.Manifest.Name}: the plugin '{derived.Op.PluginId}' was asked to make {target} and gave nothing back. That is a mistake in the plugin.");
                             }
                             catch (Exception e) when (e is not GdimmException)
                             {
@@ -522,13 +634,15 @@ public static class Planner
                             patched = true;
                             changedBy.Add(mod);
                             derivedWith = derived.Op.With;
+                            replaced = true;
+                            iniValues.Clear();
                             break;
                         }
                         case Xform transform:
                             if (current is Absent && transform.Op is IniOp) current = new InMemory([], Hashing.Sha256([]));      // settings for a file that isn't there yet: it is made
                             if (current is Absent)
-                                throw new FileTrouble(ProblemKind.GameFiles, $"{mod.Manifest.Name} changes files that the game doesn't have");
-                            if (transform.Op is PatchOp { Expect.Count: > 0 } expecting && putBy is null && changedBy.Count == 0 && originalInfo is not null &&
+                                throw removedBy is not null && removedBy.Id != mod.Id ? new Clash($"{removedBy.Manifest.Name} removes files that {mod.Manifest.Name} changes", removedBy) : new FileTrouble(ProblemKind.GameFiles, $"{mod.Manifest.Name} changes files that the game doesn't have");
+                            if (transform.Op is PatchOp { Expect.Count: > 0 } expecting && !replaced && originalInfo is not null &&
                                 !expecting.Expect.Contains(originalInfo.Sha256))
                                 throw WrongVersion(mod);
                             var input = Materialize(current, ctx);
@@ -544,31 +658,56 @@ public static class Planner
                             current = new InMemory(output, Hashing.Sha256(output));
                             patched = true;
                             changedBy.Add(mod);
+                            replaced |= transform.Op is DeltaOp;
+                            foreach (var (section, name, value) in (transform.Op as IniOp)?.Set ?? [])
+                            {
+                                var place = section.Trim() + "\n" + name.Trim();
+                                if (!iniValues.TryGetValue(place, out var set)) iniValues[place] = set = [];
+                                set.RemoveAll(v => v.Mod.Id == mod.Id);      // of one mod's own values the last one counts
+                                set.Add((mod, Render(value, mod), section.Trim().Length == 0 ? name.Trim() : $"[{section.Trim()}] {name.Trim()}"));
+                            }
                             break;
                     }
                     if (!owners.Contains(mod.Id)) owners.Add(mod.Id);
                 }
                 catch (Clash clash)
                 {
-                    BlockFile(clash, clash.At ?? target.ToString(), (clash.Mod ?? mod).Id, clash.Other.Id);
-                    failed = true;
+                    Refuse(() => BlockFile(clash, clash.At ?? target.ToString(), (clash.Mod ?? mod).Id, clash.Other.Id));
                     break;
                 }
                 catch (FileTrouble trouble)
                 {
-                    BlockFile(trouble, target.ToString(), mod.Id);
-                    failed = true;
+                    Refuse(() => BlockFile(trouble, target.ToString(), mod.Id));
                     break;
                 }
                 catch (GdimmException e)
                 {
-                    Block(ProblemKind.GameFiles, e.Message.StartsWith(mod.Manifest.Name, StringComparison.Ordinal) ? e.Message : $"{mod.Manifest.Name}: {e.Message}", mod.Id);
-                    failed = true;
+                    Refuse(() => Block(ProblemKind.GameFiles, e.Message.StartsWith(mod.Manifest.Name, StringComparison.Ordinal) ? e.Message : $"{mod.Manifest.Name}: {e.Message}", mod.Id));
+                    break;
+                }
+                catch (OutOfMemoryException)
+                {
+                    // read, but its text or the changed file doesn't fit any more
+                    var size = SizeOf(current);
+                    Refuse(() => BlockFile(TooBig(size), target.ToString(), mod.Id));
+                    break;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    // the game's files are read in Materialize, which says it better: this is the mod's own package
+                    Refuse(() => Block(ProblemKind.NotReady, $"{mod.Manifest.Name}: a file couldn't be read. {e.Message}", mod.Id));
                     break;
                 }
             }
             if (failed)
             {
+                plan.Notes.RemoveRange(notesBefore, plan.Notes.Count - notesBefore);
+                if (orders.TryDequeue(out var next))
+                {
+                    steps = next;
+                    goto again;
+                }
+                refusal!();
                 failedKeys.Add(key);
                 continue;
             }
@@ -633,6 +772,10 @@ public static class Planner
         public EnabledMod? Mod { get; } = mod;
         public string? At { get; } = at;
     }
+
+    static FileTrouble Unreadable() => new(ProblemKind.NotReady, "GDIMM can't read these files. The game may be running, or another program is using them: close it and try again");
+
+    static FileTrouble TooBig(long size) => new(ProblemKind.GameFiles, $"These files are too big to be changed in place ({ByteSize.Of(size)}). A mod can replace or remove files this big, but not patch them, edit them or make others from them");
 
     static FileTrouble WrongVersion(EnabledMod mod) => new(ProblemKind.GameFiles, $"{mod.Manifest.Name} was made for a different version of these files");
 
@@ -762,11 +905,24 @@ public static class Planner
         }
     }
 
+    static byte[] ReadGameFile(string path, long size)
+    {
+        if (size > Array.MaxLength) throw TooBig(size);
+        try
+        {
+            return File.ReadAllBytes(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw Unreadable();
+        }
+    }
+
     internal static byte[] Materialize(Content content, GameContext ctx) => content switch
     {
-        OnDisk d => File.ReadAllBytes(d.Path),
-        InBackup b => File.ReadAllBytes(GameState.BackupFile(ctx, b.Sha)),
-        InPackage p => p.Package.ReadFile(p.File.Path),
+        OnDisk d => ReadGameFile(d.Path, d.Size),
+        InBackup b => ReadGameFile(GameState.BackupFile(ctx, b.Sha), b.Size),
+        InPackage p => p.File.Size > Array.MaxLength ? throw TooBig(p.File.Size) : p.Package.ReadFile(p.File.Path),
         InMemory m => m.Data,
         Made m => throw new GdimmException($"{m.Output} is built by the plugin '{m.Group.PluginId}' when the mods are applied, so nothing else can be made from it."),
         _ => throw new InvalidOperationException(),
