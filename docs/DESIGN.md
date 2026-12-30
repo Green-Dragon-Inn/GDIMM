@@ -539,14 +539,29 @@ of a depot with its size; the game's `appmanifest` names the ones that are insta
 was written on, all 243 installed depots had their list. When one is missing, cut short or encrypted, or Steam is in the
 middle of an update, the revert refuses: half a list would call the game's own files foreign.
 
-What it does, in this order:
+It is two steps, and each is the player's to start (since 0.6.0; before, one button did both):
+
+**Step 1, clean up.** Quick, and most of the time all that is needed.
 
 1. GDIMM's own mods go out the ordinary way. The switches stay, so Apply puts them back afterwards.
 2. Everything that isn't on Steam's list is **moved, not deleted**, into `<game> (removed by GDIMM <date>)` next to the game's
    folder: the same drive, so it takes no time and no space. "Put back" returns it, without writing over anything.
-3. Changed game files (another size than Steam's) are copied there too. They stay in the game until Steam replaces them.
+
+The game's own files are not touched by it. What the lists do tell is said before and after: which of the game's files have
+another size than Steam's, and which are missing.
+
+**Step 2, Steam's check.** Offered, never started by itself.
+
+3. Changed game files (another size than Steam's) are copied into that folder too. They stay in the game until Steam
+   replaces them.
 4. `steam://validate/<appid>` has Steam compare every file's contents and download what is wrong. That also finds a changed
    file that kept its size, which GDIMM doesn't look for: reading 56 GB to find it would do Steam's work twice.
+
+Why two: Steam's check reads the whole game. That is minutes for a big game and much longer from a hard disk, and one of us
+still has one. What friends bring from other mod managers is nearly always files beside the game's (a loader, a `mods`
+folder), and those are gone after step 1. Step 2 is for a game whose own files were patched, like Supreme Commander 2's
+archives. When the sizes say so, the window makes Steam's check the coloured button; when nothing looks changed, Close is,
+and the check is still there for whoever wants to be sure. On the command line step 2 is `revert GAME --verify`.
 
 **Saves stay.** Some games keep saves, settings, logs and caches in their own folder, and none of those are on Steam's list.
 They are recognized by name (`Revert.cs`: folders like `Saves`, `SavedGames`, `steam_cloud`; files like `*.sav`, `*.es3`) and

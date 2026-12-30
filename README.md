@@ -26,8 +26,10 @@ presses Apply. With every mod switched off, Apply puts the game back exactly as 
   problem, to copy and send to a friend who helps.
 - **Reverts a Steam game to the original**, whoever changed it: another mod manager, an install by
   hand, this one ("⋯" beside the game's Play button). Steam keeps a list of the files it installed.
-  What isn't on it is moved into a folder next to the game's, from where it can be put back; the game's
-  own saves, settings and logs stay. Then Steam checks and repairs its files.
+  Step one moves what isn't on it into a folder next to the game's, from where it can be put back; the
+  game's own saves, settings and logs stay. That is quick, and usually all that is needed. Step two,
+  only if you ask for it, has Steam check and repair the game's own files: it reads the whole game, and
+  the window says whether those look changed at all.
 - **Notices what happened behind its back**: Steam's "Verify integrity", a game update, an antivirus
   that deleted a mod's file. Apply puts things right.
 - **Mod settings** beside the mod list (numbers, switches, drop-downs, text, hotkeys), written into
@@ -100,7 +102,7 @@ real ones. `gdimm-cli help` lists every command (the manager's own are there too
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 109 tests, about a second
+dotnet test tests/Gdimm.Tests     # 110 tests, about a second
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 scripts/modkit.sh                 # after publish: a zip for a mod maker on Windows, the two programs with the guides,
                                   # the examples, the games' pictures and the plugin API (docs/MODKIT.md is its README)

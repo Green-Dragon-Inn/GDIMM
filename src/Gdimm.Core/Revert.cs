@@ -25,7 +25,11 @@ public sealed class RevertScan
     public int SteamFiles { get; set; }
     internal HashSet<string> SteamFolders { get; init; } = [];
 
-    public bool IsClean => Extra.Count == 0 && Changed.Count == 0 && Missing.Count == 0 && Mods.Count == 0;
+    public bool IsClean => NothingToMove && !GameFilesDiffer;
+    /// <summary>The first step has nothing to do: no mods of this manager's in the game, and nothing that isn't Steam's.</summary>
+    public bool NothingToMove => Extra.Count == 0 && Mods.Count == 0;
+    /// <summary>What only Steam's check, the second step, puts right. A file that was changed and kept its size isn't seen here.</summary>
+    public bool GameFilesDiffer => Changed.Count > 0 || Missing.Count > 0;
 
     static string Files(int n) => n == 1 ? "1 file" : $"{n} files";
 
@@ -55,7 +59,7 @@ public sealed class RevertScan
             text.AppendLine(title);
             if (what.Length > 0) text.AppendLine(what);
         }
-        if (IsClean) Section("NOTHING TO CLEAN UP", "Every file in the folder is one of Steam's, or looks like the game's own saves, settings, logs or caches.\nA game file that was changed but kept its size is only found by Steam's own check.");
+        if (NothingToMove) Section("NOTHING TO MOVE OUT", "Every file in the folder is one of Steam's, or looks like the game's own saves, settings, logs or caches.");
         if (Mods.Count > 0)
         {
             Section($"MODS THAT GDIMM PUT IN ({Mods.Count})", "They are taken out first. Your switches stay as they are.");
@@ -66,16 +70,8 @@ public sealed class RevertScan
             Section($"NOT FROM STEAM ({Files(Extra.Count)}, {ByteSize.Of(Extra.Sum(f => f.Size))})", "Moved out of the game folder.");
             List(text, Extra);
         }
-        if (Changed.Count > 0)
-        {
-            Section($"CHANGED GAME FILES ({Changed.Count})", "Copied, then Steam puts back its own.");
-            foreach (var file in Changed) text.AppendLine("  " + file.Rel);
-        }
-        if (Missing.Count > 0)
-        {
-            Section($"MISSING GAME FILES ({Missing.Count})", "Steam puts them back.");
-            foreach (var file in Missing) text.AppendLine("  " + file);
-        }
+        text.AppendLine();
+        text.Append(GameFiles());
         if (Kept.Count > 0)
         {
             Section($"LEFT ALONE ({Files(Kept.Count)})", "Not from Steam, but they look like the game's own saves, settings, logs or caches.");
@@ -89,6 +85,34 @@ public sealed class RevertScan
         }
         return PlanReport.Tidy(text.ToString());
     }
+
+    /// <summary>Why Steam's check is a step of its own, in a sentence for where it is offered.</summary>
+    public const string CheckTakesLong = "It reads the whole game, which takes a while for a big game or on a slow drive.";
+
+    /// <summary>
+    /// What is known about the game's own files without reading them, so the player can tell whether Steam's check
+    /// is worth its time: most leftovers are files beside the game's, and those are gone after the first step.
+    /// </summary>
+    public string GameFiles()
+    {
+        var text = new StringBuilder();
+        text.AppendLine("THE GAME'S OWN FILES");
+        if (!GameFilesDiffer)
+        {
+            text.AppendLine("They are all there, in the sizes Steam installed them in: nothing looks changed.");
+            text.AppendLine("A file that was changed and kept its size is only found by Steam's check. " + CheckTakesLong);
+            text.AppendLine("It is needed when something patched the game itself, or when the game doesn't run as it should.");
+            return text.ToString();
+        }
+        var parts = new List<string>();
+        if (Changed.Count > 0) parts.Add($"{Changed.Count} {(Changed.Count == 1 ? "has" : "have")} another size than Steam's");
+        if (Missing.Count > 0) parts.Add($"{Missing.Count} {(Missing.Count == 1 ? "is" : "are")} missing");
+        text.AppendLine(char.ToUpperInvariant(string.Join(", ", parts)[0]) + string.Join(", ", parts)[1..] + ". Only Steam's check puts that right; until then nothing is done to them.");
+        text.AppendLine(CheckTakesLong + (Changed.Count > 0 ? " A copy of what is changed is kept before it starts." : ""));
+        foreach (var file in Changed) text.AppendLine($"  {file.Rel}   (changed)");
+        foreach (var file in Missing) text.AppendLine($"  {file}   (missing)");
+        return text.ToString();
+    }
 }
 
 /// <param name="Folder">Where the files went, null when there were none to move.</param>
@@ -96,8 +120,9 @@ public sealed record RevertResult(string? Folder, int Moved);
 
 /// <summary>
 /// Back to the game as Steam installed it, whoever changed it: other mod managers, installs by hand, or this one.
-/// Nothing is deleted. What isn't Steam's is moved into a folder next to the game's, from where it can be put back;
-/// Steam's own "Verify integrity" then repairs the game's files.
+/// In two steps, because the second is slow and often not needed. First, what isn't Steam's is moved into a folder
+/// next to the game's, from where it can be put back: nothing is deleted, and it takes no time. Then, if the player
+/// wants it, Steam's own "Verify integrity" repairs the game's files; the changed ones are copied before it starts.
 /// </summary>
 public static partial class Revert
 {
@@ -223,42 +248,43 @@ public static partial class Revert
         }
     }
 
+    /// <summary>A new folder next to the game's for what is taken out of it, with a note in it that says what it is.</summary>
+    static string NewFolder(GameContext ctx)
+    {
+        var now = DateTime.Now;
+        string folder;
+        do folder = RealDir(ctx) + Mark + now.ToString("yyyy-MM-dd HH.mm.ss") + ")";
+        while (Directory.Exists(folder) && (now = now.AddSeconds(1)) > DateTime.MinValue);
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, Record), new JsonObject
+        {
+            ["format"] = 1, ["manager"] = ManagerInfo.Version, ["game"] = ctx.Game.Key, ["build_id"] = ctx.BuildId, ["date"] = now.ToString("yyyy-MM-dd HH:mm:ss"),
+        }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        File.WriteAllText(Path.Combine(folder, "READ ME.txt"), $"""
+            GDIMM took these files out of the folder of {ctx.Game.Name}, because Steam didn't install them.
+
+            "{MovedDir}" has them in the same folders they were in. "{ChangedDir}" has copies of the game's own files that
+            were changed, made before Steam's check put its own in their place.
+
+            To put them back: GDIMM, the "..." of the game, "Revert to the original game", "Put back".
+            If the game works and you miss nothing, delete this folder.
+            """.ReplaceLineEndings());
+        return folder;
+    }
+
+    /// <summary>The first step: what Steam didn't install goes out of the game's folder. The game's own files are not touched.</summary>
     internal static RevertResult MoveOut(RevertScan scan, Action<string>? progress)
     {
-        if (scan.Extra.Count == 0 && scan.Changed.Count == 0) return new RevertResult(null, 0);
+        if (scan.Extra.Count == 0) return new RevertResult(null, 0);
         var ctx = scan.Context;
         var folder = "";
         try
         {
-            var now = DateTime.Now;
-            do folder = RealDir(ctx) + Mark + now.ToString("yyyy-MM-dd HH.mm.ss") + ")";
-            while (Directory.Exists(folder) && (now = now.AddSeconds(1)) > DateTime.MinValue);
-            Directory.CreateDirectory(folder);
-            File.WriteAllText(Path.Combine(folder, Record), new JsonObject
-            {
-                ["format"] = 1, ["manager"] = ManagerInfo.Version, ["game"] = ctx.Game.Key, ["build_id"] = ctx.BuildId, ["date"] = now.ToString("yyyy-MM-dd HH:mm:ss"),
-            }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-            File.WriteAllText(Path.Combine(folder, "READ ME.txt"), $"""
-                GDIMM took these files out of the folder of {ctx.Game.Name}, because Steam didn't install them.
-
-                "{MovedDir}" has them in the same folders they were in. "{ChangedDir}" has copies of the game's files that were
-                changed; Steam puts its own in their place.
-
-                To put them back: GDIMM, Library, the "..." of the game, "Revert to the original game", "Put back".
-                If the game works and you miss nothing, delete this folder.
-                """.ReplaceLineEndings());
+            folder = NewFolder(ctx);
             var step = 0;
-            var all = scan.Extra.Count + scan.Changed.Count;
-            foreach (var file in scan.Changed)
-            {
-                progress?.Invoke($"{++step}/{all}  {file.Rel}");
-                var copy = At(Path.Combine(folder, ChangedDir), file.Rel);
-                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
-                File.Copy(At(ctx.GameDir, file.Rel), copy);
-            }
             foreach (var file in scan.Extra)
             {
-                progress?.Invoke($"{++step}/{all}  {file.Rel}");
+                progress?.Invoke($"{++step}/{scan.Extra.Count}  {file.Rel}");
                 Move(At(ctx.GameDir, file.Rel), At(Path.Combine(folder, MovedDir), file.Rel));
             }
             // the folders they were in, where those are empty now
@@ -268,6 +294,36 @@ public static partial class Revert
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             throw new GdimmException($"Stopped: {e.Message} What was moved until then is in {folder}. Nothing is lost: try again, or put it back.");
+        }
+    }
+
+    /// <summary>
+    /// Before the second step: copies of the game's files that have another size than Steam's, which Steam's check is
+    /// about to replace. They stay in the game too, so it still has a file in each place until Steam has put its own there.
+    /// </summary>
+    /// <param name="into">The folder the first step moved files to just now, so both lie together; null for a folder of their own.</param>
+    /// <returns>The folder the copies are in; <paramref name="into"/> as it was given when no file is changed.</returns>
+    internal static string? KeepChanged(RevertScan scan, string? into, Action<string>? progress)
+    {
+        if (scan.Changed.Count == 0) return into;
+        var ctx = scan.Context;
+        var folder = into ?? "";
+        try
+        {
+            if (into is null || !Directory.Exists(into)) folder = NewFolder(ctx);
+            var step = 0;
+            foreach (var file in scan.Changed)
+            {
+                progress?.Invoke($"{++step}/{scan.Changed.Count}  {file.Rel}");
+                var copy = At(Path.Combine(folder, ChangedDir), file.Rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+                File.Copy(At(ctx.GameDir, file.Rel), copy, overwrite: true);
+            }
+            return folder;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new GdimmException($"Stopped: {e.Message} The game's files are as they were. What was copied until then is in {folder}.");
         }
     }
 

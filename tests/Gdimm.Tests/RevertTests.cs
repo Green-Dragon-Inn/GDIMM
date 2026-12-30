@@ -133,9 +133,12 @@ public class RevertTests
         Assert.False(Directory.Exists(Path.Combine(box.Dir, "BepInEx")));
         Assert.Equal(Path.GetDirectoryName(box.Dir), Path.GetDirectoryName(result.Folder));      // beside the game, not in it
         Assert.Equal("old mod", File.ReadAllText(Path.Combine(result.Folder!, "files", "BepInEx", "plugins", "Old", "Old.dll")));
-        Assert.Equal("changed by another manager", box.Read("Data/a.pak"));      // Steam's check replaces it; until then the game still has a file there
+        Assert.Equal("changed by another manager", box.Read("Data/a.pak"));      // the game's own files are the second step's
+        Assert.False(Directory.Exists(Path.Combine(result.Folder!, "changed game files")));
 
-        // Steam's check, then second thoughts
+        // the second step, Steam's check: a copy of what it is about to replace, beside what was moved. Then second thoughts
+        Assert.Equal(result.Folder, box.Manager.KeepChangedFiles(box.Game, result.Folder));
+        Assert.Equal("changed by another manager", box.Read("Data/a.pak"));      // until Steam has put its own there, the game still has a file in that place
         box.Write("Data/a.pak", box.Original["Data/a.pak"]);
         Assert.Equal([result.Folder!], Revert.Earlier(box.Context));
         Assert.Equal((5, 0), box.Manager.PutBack(box.Game, result.Folder!));
@@ -234,6 +237,8 @@ public class RevertTests
         Assert.Equal(["version.dll"], Names(scan.Extra));
         var folder = box.Manager.Revert(box.Game).Folder!;
         Assert.Equal("somebody's loader", File.ReadAllText(Path.Combine(folder, "files", "version.dll")));
+        Assert.Equal("changed by another manager", box.Read("Data/a.pak"));      // what lay under the mod's file is back, and still not Steam's
+        box.Manager.KeepChangedFiles(box.Game, folder);
         Assert.Equal("changed by another manager", File.ReadAllText(Path.Combine(folder, "changed game files", "Data", "a.pak")));
         Assert.Equal(box.Original.Keys.Order(StringComparer.Ordinal), box.Snapshot().Keys);
         Assert.Equal("stock b", box.Read("Data/b.pak"));
@@ -283,6 +288,40 @@ public class RevertTests
     }
 
     [Fact]
+    public void Steams_check_is_a_step_of_its_own_and_the_scan_says_whether_it_is_needed()
+    {
+        using var box = new SteamBox();
+        box.Write("winhttp.dll", "a loader, beside the game's files");
+        var scan = box.Manager.LookForRevert(box.Game);
+        Assert.False(scan.NothingToMove);
+        Assert.False(scan.GameFilesDiffer);
+        Assert.Contains("nothing looks changed", scan.Text());
+
+        // the first step leaves a folder that is clean, with nothing for Steam's check to do and nothing copied for it
+        var moved = box.Manager.Revert(box.Game).Folder!;
+        scan = box.Manager.LookForRevert(box.Game);
+        Assert.True(scan.IsClean);
+        Assert.Equal(moved, box.Manager.KeepChangedFiles(box.Game, moved));
+        Assert.Null(box.Manager.KeepChangedFiles(box.Game));
+        Assert.Equal([moved], Revert.Earlier(box.Context));
+
+        // a patched game: nothing to move, and the first step does nothing at all. Steam's check is what it needs
+        box.Write("game.exe", "patched by an installer");
+        File.Delete(Path.Combine(box.Dir, "bin", "tool.exe"));
+        var before = box.Snapshot();
+        scan = box.Manager.LookForRevert(box.Game);
+        Assert.True(scan.NothingToMove);
+        Assert.True(scan.GameFilesDiffer);
+        Assert.Contains("1 has another size than Steam's, 1 is missing", scan.GameFiles());
+        Assert.Null(box.Manager.Revert(box.Game).Folder);
+        Assert.Equal(before, box.Snapshot());
+        var kept = box.Manager.KeepChangedFiles(box.Game)!;
+        Assert.NotEqual(moved, kept);
+        Assert.Equal("patched by an installer", File.ReadAllText(Path.Combine(kept, "changed game files", "game.exe")));
+        Assert.Equal(before, box.Snapshot());      // copied, not moved: Steam replaces them
+    }
+
+    [Fact]
     public void Putting_back_never_writes_over_what_is_there_now()
     {
         using var box = new SteamBox();
@@ -290,6 +329,7 @@ public class RevertTests
         box.Write("old.asi", "old");
         box.Write("Data/a.pak", "changed by a mod");
         var folder = box.Manager.Revert(box.Game).Folder!;
+        box.Manager.KeepChangedFiles(box.Game, folder);
         box.Write("winhttp.dll", "newer");
         box.Write("Data/a.pak", "the next version's");
         box.Appmanifest(build: "78");      // the game was updated since: the old changed file doesn't belong in it

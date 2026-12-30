@@ -20,9 +20,11 @@ static class Program
           gdimm-cli off GAME ID...             switch mods off and apply
           gdimm-cli set GAME ID...             exactly these on, all others off
           gdimm-cli alloff GAME                back to the normal game
-          gdimm-cli revert GAME                back to the game as Steam installed it, whoever changed it: other mod managers,
-                                               installs by hand, GDIMM. Shows what it finds and asks first. Files that aren't
-                                               Steam's are moved out, not deleted; then Steam checks the game's own files
+          gdimm-cli revert GAME                clean the game's folder, whoever changed it: other mod managers, installs by
+                                               hand, GDIMM. Shows what it finds and asks first. Files that aren't Steam's
+                                               are moved out, not deleted. The game's own files are not touched
+          gdimm-cli revert GAME --verify       the same, and then Steam checks the game's own files and repairs them: that
+                                               reads the whole game. For when the game itself was patched
           gdimm-cli revert GAME --put-back     put back what the last revert moved out
           gdimm-cli apply GAME                 make the game match the list again (after a game update, or Steam's Verify)
           gdimm-cli status GAME                what is in the game now, and its fingerprint
@@ -120,7 +122,7 @@ static class Program
                     return 0;
                 case "updates": return CheckUpdates(manager, Flag(args, "--install"));
                 case "on" or "off" or "set" or "alloff" or "apply": return Switch(manager, command, args);
-                case "revert": return RevertGame(manager, args, Flag(args, "--put-back"));
+                case "revert": return RevertGame(manager, args, Flag(args, "--put-back"), Flag(args, "--verify"));
                 case "status": return Status(manager, args);
                 case "compare": return Compare(manager, args);
                 case "option": return Option(manager, args);
@@ -323,9 +325,9 @@ static class Program
         return 0;
     }
 
-    static int RevertGame(Manager manager, List<string> args, bool putBack)
+    static int RevertGame(Manager manager, List<string> args, bool putBack, bool verify)
     {
-        Need(args, 1, "revert GAME [--put-back]");
+        Need(args, 1, "revert GAME [--verify] [--put-back]");
         var game = manager.FindGame(args[0]);
         var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
         bool Agreed(string question)
@@ -351,9 +353,26 @@ static class Program
             Console.WriteLine("Dry run: nothing was changed.");
             return 0;
         }
-        if (!Agreed(scan.IsClean ? "Let Steam check the game's files?" : "Go back to the original game?")) return 0;
-        var result = manager.Revert(game, step => { });
-        if (result.Folder is not null) Console.WriteLine($"Moved {result.Moved} file{(result.Moved == 1 ? "" : "s")} to {result.Folder}");
+        // the first step: what isn't Steam's goes out. It is quick, and most of the time it is all that is needed
+        string? moved = null;
+        if (!scan.NothingToMove)
+        {
+            if (!Agreed("Take GDIMM's mods out and move out what isn't Steam's?")) return 0;
+            var result = manager.Revert(game, step => { });
+            moved = result.Folder;
+            if (moved is not null) Console.WriteLine($"Moved {result.Moved} file{(result.Moved == 1 ? "" : "s")} to {moved}");
+            scan = manager.LookForRevert(game);
+        }
+        // the second step, only when asked for: it reads the whole game
+        if (!verify)
+        {
+            Console.WriteLine(scan.GameFilesDiffer
+                ? $"The game's own files are not as Steam installed them ({scan.Changed.Count} changed, {scan.Missing.Count} missing). Steam's check puts them right:  gdimm-cli revert \"{args[0]}\" --verify"
+                : $"The game's own files look unchanged. If the game was patched all the same, Steam's check finds it:  gdimm-cli revert \"{args[0]}\" --verify");
+            return 0;
+        }
+        if (!Agreed("Let Steam check the game's own files? " + RevertScan.CheckTakesLong)) return 0;
+        if (scan.Changed.Count > 0) Console.WriteLine($"Copied {scan.Changed.Count} changed file{(scan.Changed.Count == 1 ? "" : "s")} to {manager.KeepChangedFiles(game, moved)}");
         if (Manager.VerifyAddress(game) is { } address)
         {
             try

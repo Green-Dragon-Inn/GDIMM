@@ -81,24 +81,30 @@ public partial class MainWindow
         window.ShowDialog(this);
     }
 
-    /// <summary>Back to the game as Steam installed it: shows what would go, does it when asked to, and says where everything went.</summary>
+    /// <summary>
+    /// Back to the game as Steam installed it, in two steps that are each the player's to start. The first takes out what
+    /// isn't Steam's: it is quick, and most of the time it is all that is needed. The second lets Steam check the game's
+    /// own files, which reads the whole game. The window says what was found, so the player can tell whether to bother.
+    /// </summary>
     void ShowRevert(GameInfo game)
     {
         const string bySelf = "In Steam: right-click the game, Properties, Installed Files, “Verify integrity of game files”.";
         var words = Ui.Text("", "t2");
         var text = RawText("");
-        var go = Ui.Btn("Revert", classes: "accent");
+        var clean = Ui.Btn("Clean up", classes: "accent", tip: "Takes GDIMM's mods out of the game, and moves out what Steam didn't install. The game's own files stay as they are.");
+        var check = Ui.Btn("Let Steam check the files", tip: "Steam compares every file of the game with its own and repairs what differs. " + RevertScan.CheckTakesLong);
         var close = Ui.Btn("Cancel");
         var back = Ui.Btn("Put back", tip: "Puts back the files that were moved out the last time");
-        back.IsVisible = false;
+        (clean.IsVisible, check.IsVisible, back.IsVisible) = (false, false, false);
         var copy = CopyAll(() => text.Text ?? "");
-        var window = TextWindow($"Revert to the original game: {game.Game.Name}", words, text, [copy, back], close, go);
+        var window = TextWindow($"Revert to the original game: {game.Game.Name}", words, text, [copy, back], close, check, clean);
         var busy = false;
+        string? folder = null;      // where this window moved files to: the copies for Steam's check go there too
 
-        async Task Work(string saying, Func<string> work, Action<string> done)
+        async Task Work<T>(string saying, Func<T> work, Action<T> done)
         {
             busy = true;
-            go.IsEnabled = back.IsEnabled = close.IsEnabled = copy.IsEnabled = false;
+            clean.IsEnabled = check.IsEnabled = back.IsEnabled = close.IsEnabled = copy.IsEnabled = false;
             words.Text = saying;
             try
             {
@@ -108,19 +114,18 @@ public partial class MainWindow
             {
                 words.Text = "That didn't work.";
                 text.Text = PlanReport.Tidy(e.Message);
-                go.IsVisible = false;
-                close.Content = "Close";
+                Ends();
             }
             finally
             {
                 busy = false;
-                close.IsEnabled = copy.IsEnabled = true;
+                clean.IsEnabled = check.IsEnabled = close.IsEnabled = copy.IsEnabled = true;
                 back.IsVisible = back.IsEnabled = game.Context is not null && Revert.Earlier(game.Context).Count > 0;
             }
         }
 
         /// The game changed: the page behind this window shows it, and nothing can be applied meanwhile.
-        async Task Change(string saying, Func<string> work, Action<string> done)
+        async Task Change<T>(string saying, Func<T> work, Action<T> done)
         {
             _applying = true;
             Render();
@@ -137,11 +142,34 @@ public partial class MainWindow
             }
         }
 
-        void Finished(string what)
+        /// Nothing more to do here but to close.
+        void Ends()
         {
-            words.Text = "Done.";
-            text.Text = what;
-            go.IsVisible = false;
+            (clean.IsVisible, check.IsVisible) = (false, false);
+            close.Content = "Close";
+            close.Classes.Set("accent", true);
+        }
+
+        /// What the folder looks like now, and with it which step is next: cleaning up while there is something to move out,
+        /// then Steam's check, which is offered and never started by itself.
+        void Show(RevertScan scan, string done = "")
+        {
+            if (!scan.NothingToMove)
+            {
+                words.Text = "Step 1 of 2: clean up. Nothing is deleted: GDIMM's mods are taken out, and what Steam didn't install is moved into a folder next to the game's, from where it can be put back. That is quick. Whether Steam then checks the game's own files is step 2, and yours to choose.";
+                text.Text = scan.Text();
+                (clean.IsVisible, check.IsVisible) = (true, false);
+                close.Content = "Cancel";
+                return;
+            }
+            words.Text = scan.GameFilesDiffer
+                ? "Step 2 of 2, if you want it: some of the game's own files are changed or missing, and only Steam's check puts those right. " + RevertScan.CheckTakesLong
+                : "Step 2 of 2, if you want it: Steam's check of the game's own files. Nothing here says it is needed.";
+            text.Text = done.Length > 0 ? done + scan.GameFiles().TrimEnd() : scan.Text();
+            (clean.IsVisible, check.IsVisible) = (false, true);
+            // the button that is most likely the right one is the coloured one
+            check.Classes.Set("accent", scan.GameFilesDiffer);
+            close.Classes.Set("accent", !scan.GameFilesDiffer);
             close.Content = "Close";
         }
 
@@ -150,33 +178,48 @@ public partial class MainWindow
             if (busy) words.Text = step;      // the last ones can come in after the end
         });
 
-        go.Click += async (_, _) => await Change("Moving files…", () =>
+        clean.Click += async (_, _) => await Change("Moving files…", () =>
         {
+            var mods = _manager.Applied(game).Count;
             var result = _manager.Revert(game, Progress);
-            return result.Folder is null ? "" : $"{result.Moved} file{(result.Moved == 1 ? "" : "s")} moved to:\n{result.Folder}\n\nIf the game works and you miss nothing, you can delete that folder.\n\n";
-        }, moved => Finished(moved + (Manager.VerifyAddress(game) is { } address && OpenAddress(address)
-            ? "Steam is checking the game's own files now; its Downloads page shows how far it is.\nWait until it has finished, then apply your mods."
-            : "Now let Steam check the game's own files, then apply your mods.\n" + bySelf)));
+            return (Mods: mods, Result: result, Now: _manager.LookForRevert(game));
+        }, cleaned =>
+        {
+            folder = cleaned.Result.Folder;
+            var done = "";
+            if (cleaned.Mods > 0) done += $"{cleaned.Mods} mod{(cleaned.Mods == 1 ? "" : "s")} of GDIMM's taken out. {(cleaned.Mods == 1 ? "It is" : "They are")} still switched on: Apply puts {(cleaned.Mods == 1 ? "it" : "them")} back in.\n\n";
+            if (folder is not null) done += $"{cleaned.Result.Moved} file{(cleaned.Result.Moved == 1 ? "" : "s")} moved to:\n{folder}\nIf the game works and you miss nothing, you can delete that folder.\n\n";
+            Show(cleaned.Now, done.Length > 0 ? done : "Nothing was left to move out.\n\n");
+        });
+        check.Click += async (_, _) => await Change("Copying the changed files…", () =>
+        {
+            var changed = _manager.LookForRevert(game).Changed.Count;
+            return (Changed: changed, Folder: _manager.KeepChangedFiles(game, folder, Progress));
+        }, kept =>
+        {
+            folder = kept.Folder ?? folder;
+            words.Text = "Steam's check.";
+            text.Text = (kept.Changed > 0 ? $"{kept.Changed} changed file{(kept.Changed == 1 ? "" : "s")} copied to:\n{kept.Folder}\n\n" : "") +
+                        (Manager.VerifyAddress(game) is { } address && OpenAddress(address)
+                            ? "Steam is checking the game's own files now; its Downloads page shows how far it is.\nWait until it has finished, then apply your mods."
+                            : "Now let Steam check the game's own files, then apply your mods.\n" + bySelf);
+            Ends();
+        });
         back.Click += async (_, _) => await Change("Moving files…", () =>
         {
-            var folder = Revert.Earlier(game.Context!)[0];
-            var (returned, stayed) = _manager.PutBack(game, folder);
+            var from = Revert.Earlier(game.Context!)[0];
+            var (returned, stayed) = _manager.PutBack(game, from);
             return $"{returned} file{(returned == 1 ? "" : "s")} put back." +
-                   (stayed > 0 ? $"\n{stayed} stayed in the folder, because the game has files in those places again or is another version now:\n{folder}" : "");
-        }, Finished);
+                   (stayed > 0 ? $"\n{stayed} stayed in the folder, because the game has files in those places again or is another version now:\n{from}" : "");
+        }, said =>
+        {
+            words.Text = "Done.";
+            text.Text = said;
+            Ends();
+        });
         close.Click += (_, _) => window.Close();
         window.Closing += (_, e) => e.Cancel = busy;      // it is moving files: that ends first
-        window.Opened += async (_, _) => await Work("Looking through the game's folder…", () =>
-        {
-            var scan = _manager.LookForRevert(game);
-            Dispatcher.UIThread.Post(() => go.Content = scan.IsClean ? "Let Steam check the files" : "Revert");
-            return scan.Text();
-        }, found =>
-        {
-            words.Text = "Nothing is deleted: what isn't Steam's is moved into a folder next to the game's. After that, Steam checks the game's own files and repairs them.";
-            text.Text = found;
-            go.IsEnabled = true;
-        });
+        window.Opened += async (_, _) => await Work("Looking through the game's folder…", () => _manager.LookForRevert(game), found => Show(found));
         window.ShowDialog(this);
     }
 

@@ -761,8 +761,10 @@ public sealed class Manager
     }
 
     /// <summary>
-    /// Takes this manager's mods out, then moves out whatever Steam didn't install. The switches stay as they are, so the mods
-    /// can be applied right after Steam has checked the game (VerifyAddress), which is the caller's to start.
+    /// The first step of going back: takes this manager's mods out, then moves out whatever Steam didn't install.
+    /// The game's own files are left as they are, and the switches too, so the mods can be applied again right away.
+    /// Whether Steam then checks the game's own files is a second step (KeepChangedFiles, then VerifyAddress): it reads
+    /// the whole game, and most of the time there is nothing for it to find.
     /// </summary>
     public RevertResult Revert(GameInfo game, Action<string>? progress = null)
     {
@@ -771,6 +773,19 @@ public sealed class Manager
         CheckNotRunning(ctx);
         if (allOff is not null) Apply(allOff, progress);
         return Core.Revert.MoveOut(LookForRevert(game), progress);
+    }
+
+    /// <summary>
+    /// Before Steam checks the game (VerifyAddress, which is the caller's to start): keeps a copy of the game's files that
+    /// have another size than Steam's, because Steam is about to replace them. "Put back" returns them.
+    /// </summary>
+    /// <param name="into">The folder that Revert moved files to just now, so both lie together; null for a folder of their own.</param>
+    /// <returns>The folder the copies are in; <paramref name="into"/> as it was given when no file is changed.</returns>
+    public string? KeepChangedFiles(GameInfo game, string? into = null, Action<string>? progress = null)
+    {
+        var scan = LookForRevert(game);
+        CheckNotRunning(game.Context!);
+        return Core.Revert.KeepChanged(scan, into, progress);
     }
 
     /// <summary>Puts back what an earlier Revert moved out (one of Revert.Earlier's folders).</summary>
