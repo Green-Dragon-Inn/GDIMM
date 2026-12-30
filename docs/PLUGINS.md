@@ -104,6 +104,40 @@ sealed class CounterPage(IPluginHost host) : IPluginPage
 
 `src/Gdimm.Plugin.Api/Api.cs` is the whole API, about 200 lines, with a comment on everything.
 
+## Starting the game
+
+Since 0.6.8. A page that has a Play button starts the game with the host, not with .NET's own
+`Process.Start`:
+
+```csharp
+new Button("Play", () =>
+{
+    try
+    {
+        host.Start("Play Game.exe", ["-windowed"]);      // a path from the game's folder; arguments one by one
+        host.Say("Started.");
+    }
+    catch (Exception e) { host.Say(e.Message, problem: true); }
+})
+```
+
+On Windows that starts the program. On Linux a Windows program can't simply be started: it runs
+inside Wine, or inside Proton, in the prefix this game uses, and the manager knows which that is. So
+a plugin that was written and tried on Windows starts the game on Linux too. `Process.Start` with
+`UseShellExecute = true` doesn't: there it asks the desktop to open the .exe, and the player reads
+“For security reasons, launching executables is not allowed in this context”.
+
+- The program is an .exe or a .bat. Its folder is the working directory.
+- A third argument takes environment variables for it (`new Dictionary<string, string> { ["GAME_ROOM"] = "7" }`).
+- It returns the `Process`, for a page that wants to say when the game has ended.
+- It throws with a sentence for the player when it can't be done: the file isn't there, Wine isn't
+  installed, or the player hasn't chosen the game's Wine prefix yet. Show the message as it is.
+- A plugin that uses it says `"min_manager": "0.6.8"` in its plugin.json.
+
+A plugin that needs more than this on Linux (its own choice of Proton, its own Wine settings) reads
+`host.Game.Platform` (`"proton"` for a Windows game on Linux) and `host.Game.PrefixDir`, and builds
+its own command.
+
 ## Building and handing it out
 
 ```

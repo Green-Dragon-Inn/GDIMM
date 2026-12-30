@@ -89,7 +89,7 @@ public sealed class GameContext
         if (OperatingSystem.IsWindows()) platform = "windows";
         else
         {
-            var windowsBuild = probe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || probe.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+            var windowsBuild = probe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || probe.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || HoldsOnlyWindowsPrograms(dir);
             platform = windowsBuild ? "proton" : "linux";
             if (windowsBuild)
             {
@@ -102,6 +102,36 @@ public sealed class GameContext
             }
         }
         return new GameContext(game, dir, platform, prefix, buildId);
+    }
+
+    /// <summary>
+    /// On Linux: whether a game's folder is a Windows game's, when the file its mods know it by doesn't say (a data file,
+    /// not an .exe). It is one when programs for Windows lie in it and none for Linux. A game made for Linux that brings
+    /// an .exe (the ones written in .NET do) also has its Linux program beside it, and counts as what it is.
+    /// </summary>
+    static bool HoldsOnlyWindowsPrograms(string dir)
+    {
+        try
+        {
+            var windows = false;
+            Span<byte> head = stackalloc byte[4];
+            foreach (var file in new DirectoryInfo(dir).EnumerateFiles().Take(2000))
+            {
+                var kind = file.Extension.ToLowerInvariant();
+                if (kind == ".exe") windows = true;
+                else if (kind is "" or ".x86_64" or ".x86" or ".bin" or ".sh" or ".so" or ".appimage")
+                {
+                    if (kind is ".sh" or ".appimage") return false;
+                    using var stream = file.OpenRead();
+                    if (stream.Read(head) == 4 && head[0] == 0x7F && head[1] == 'E' && head[2] == 'L' && head[3] == 'F') return false;
+                }
+            }
+            return windows;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     static bool SamePath(string a, string b) =>

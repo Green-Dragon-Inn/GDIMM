@@ -288,6 +288,17 @@ goes into place in one step, a game update or Steam's check is noticed, all off 
 The plugin builds beside the game (`.gdimm/building`, the same drive) and Apply moves the files in, after the
 originals are saved. A plugin that throws while building has changed nothing.
 
+### Starting a game that Steam doesn't start (0.6.8)
+
+A plugin for a game from a disc has a Play button. Written on Windows, it starts the .exe; on Linux that ends in the
+desktop's refusal to open an executable. Two things were wrong, and both were the manager's to mend. It took such a
+game for a Linux game, because its mods know it by a data file (AVP2.REZ) and only a probe ending in .exe counted as
+Windows: so no prefix was looked for, and none could be chosen. Now the folder says it too: .exe files in it and no
+program for Linux beside them. And there was nothing a plugin could call, so each one would have had to learn about
+Wine, Proton and prefixes: `IPluginHost.Start` does it (`GameStart` in the engine). A prefix that Proton made is run
+by that Proton, any other by wine; without a prefix it doesn't guess (wine's own default would be somebody else's
+prefix), it says where to choose one.
+
 ## Updates
 
 The Downloads page needed something real behind it or it had to go. What is behind it is the

@@ -123,3 +123,79 @@ public class HintTests
     [InlineData("HKLM/SOFTWARE/Electronic Arts/The Battle for Middle-earth II/InstallPath")]
     public void These_are_places(string place) => Assert.Null(GameHints.Check(place.Replace("\\\\", "\\")));
 }
+
+/// <summary>A Windows game on Linux is known for one, and its programs are started through Wine in its prefix.</summary>
+public class StartTests
+{
+    static GameInfo GameAt(Sandbox sb, string dir, string probe)
+    {
+        var src = Path.Combine(sb.Root, "src-start");
+        Directory.CreateDirectory(Path.Combine(src, "files"));
+        File.WriteAllText(Path.Combine(src, "mod.json"), $$"""
+            { "format": "gdimm-1", "id": "start.mod", "name": "start", "version": "1.0.0",
+              "game": { "id": "startgame", "name": "Start Game", "probe": "{{probe}}" },
+              "install": [ { "op": "copy", "from": "files", "to": "{game}" } ] }
+            """);
+        File.WriteAllText(Path.Combine(src, "files", "mod.dll"), "mod");
+        Package.Pack(src, Path.Combine(sb.Root, "start.gdimod"));
+        sb.Manager.Add(Path.Combine(sb.Root, "start.gdimod"));
+        var game = sb.Manager.Games().Single(g => g.Game.Key == "game:startgame");
+        sb.Manager.SetChosenDir(game.Game, dir);
+        return sb.Manager.Game("game:startgame");
+    }
+
+    [Fact]
+    public void A_game_known_by_a_data_file_is_still_a_Windows_game_when_its_folder_holds_Windows_programs()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var sb = new Sandbox();
+        var dir = Path.Combine(sb.Root, "avp");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "GAME.REZ"), "data");
+        File.WriteAllText(Path.Combine(dir, "lithtech.exe"), "MZ");
+        Assert.Equal("proton", GameAt(sb, dir, "GAME.REZ").Context!.Platform);
+
+        // a game made for Linux can bring an .exe too: its Linux program beside it says what it is
+        File.WriteAllBytes(Path.Combine(dir, "game.x86_64"), [0x7F, (byte)'E', (byte)'L', (byte)'F', 2, 1, 1, 0]);
+        sb.Manager.Refresh();
+        Assert.Equal("linux", sb.Manager.Game("game:startgame").Context!.Platform);
+    }
+
+    [Fact]
+    public void A_Windows_program_is_started_through_Wine_in_the_games_prefix_or_through_the_Proton_that_made_it()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var sb = new Sandbox();
+        var dir = Path.Combine(sb.Root, "avp");
+        Directory.CreateDirectory(Path.Combine(dir, "bin"));
+        File.WriteAllText(Path.Combine(dir, "GAME.REZ"), "data");
+        File.WriteAllText(Path.Combine(dir, "Play Game.exe"), "MZ");
+        File.WriteAllText(Path.Combine(dir, "bin", "tool.sh"), "#!/bin/sh");
+        Environment.SetEnvironmentVariable("GDIMM_PREFIX", null);
+        var game = GameAt(sb, dir, "Play Game.exe");
+
+        // no prefix is known: it says what to do, in words a plugin can show as they are
+        Assert.Contains("Select Wine prefix", Assert.Throws<GdimmException>(() => GameStart.Command(game.Context!, "Play Game.exe")).Message);
+        Assert.Contains("There is no nothing.exe", Assert.Throws<GdimmException>(() => GameStart.Command(game.Context!, "nothing.exe")).Message);
+
+        // a prefix that Proton made is run by that Proton, and capitals in the program's name don't matter
+        var compat = Path.Combine(sb.Root, "compatdata", "1");
+        var proton = Path.Combine(sb.Root, "Proton 10");
+        Directory.CreateDirectory(Path.Combine(compat, "pfx", "drive_c"));
+        Directory.CreateDirectory(Path.Combine(proton, "files"));
+        File.WriteAllText(Path.Combine(compat, "pfx", "user.reg"), "WINE REGISTRY Version 2\n");
+        File.WriteAllText(Path.Combine(proton, "proton"), "#!/usr/bin/env python3");
+        File.WriteAllText(Path.Combine(compat, "config_info"), $"10.0\n{proton}/files/share/fonts/\n");
+        sb.Manager.SetChosenPrefix(game.Game, compat);
+        var start = GameStart.Command(sb.Manager.Game("game:startgame").Context!, "play game.EXE", ["-windowed", "two words"], new Dictionary<string, string> { ["ROOM"] = "7" });
+        Assert.Equal(Path.Combine(proton, "proton"), start.FileName);
+        Assert.Equal(["run", Path.Combine(dir, "Play Game.exe"), "-windowed", "two words"], start.ArgumentList);
+        Assert.Equal(compat, start.Environment["STEAM_COMPAT_DATA_PATH"]);
+        Assert.Equal("7", start.Environment["ROOM"]);
+        Assert.Equal(dir, start.WorkingDirectory);
+        Assert.False(start.UseShellExecute);
+
+        // a program for Linux is started as it is
+        Assert.Equal(Path.Combine(dir, "bin", "tool.sh"), GameStart.Command(sb.Manager.Game("game:startgame").Context!, "bin/tool.sh").FileName);
+    }
+}

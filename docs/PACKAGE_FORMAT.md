@@ -327,6 +327,8 @@ the game's Proton prefix, and "All off" puts back what was there. Write the name
 ```
 
 The step is only done when all of it holds. `platform` is any of `windows`, `proton`, `linux`.
+`proton` is a Windows game on Linux, whatever runs it there (Proton or plain Wine): the game's `probe`
+is an .exe or a .dll, or its folder has .exe files and no program for Linux beside them.
 `setting` compares settings with values. One package can serve Windows and Linux this way.
 
 ## Settings

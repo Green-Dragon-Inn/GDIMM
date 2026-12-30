@@ -135,6 +135,19 @@ public sealed class PluginHost(MainWindow window, PluginRuntime.Loaded plugin, G
     public bool Busy => Working > 0 || _dialog is not null;
 
     public GameFacts Game { get; } = new(game.Game.Name, game.GameDir, game.Platform, game.PrefixDir, game.BuildId);
+
+    public System.Diagnostics.Process Start(string program, IEnumerable<string>? arguments = null, IReadOnlyDictionary<string, string>? environment = null)
+    {
+        try
+        {
+            return GameStart.Run(game, program, arguments, environment);
+        }
+        catch (GdimmException e)
+        {
+            // a plugin shows what it catches: the sentence is for the player as it is
+            throw new InvalidOperationException(e.Message);
+        }
+    }
     public string DataDir => dataDir;
     public string PluginVersion => plugin.Info.Version.ToString();
     public string ManagerVersion => ManagerInfo.Version;

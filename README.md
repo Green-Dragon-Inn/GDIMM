@@ -103,7 +103,7 @@ real ones. `gdimm-cli help` lists every command (the manager's own are there too
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 133 tests, about a second
+dotnet test tests/Gdimm.Tests     # 135 tests, about a second
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 scripts/modkit.sh                 # after publish: a zip for a mod maker on Windows, the two programs with the guides,
                                   # the examples, the games' pictures and the plugin API (docs/MODKIT.md is its README)

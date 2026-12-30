@@ -147,6 +147,20 @@ public interface IPluginHost
     /// <summary>Opens a small window over the manager with its own content; Refresh draws it again too.</summary>
     void ShowDialog(string title, Func<View> build);
     void CloseDialog();
+
+    /// <summary>
+    /// Starts one of the game's programs the way this PC needs it. Use this and not Process.Start: on Linux a Windows
+    /// program runs inside Wine or Proton, in the game's own prefix, and the manager knows which. A plugin that was
+    /// written on Windows then starts the game on Linux too, without knowing anything about either.
+    /// Throws with a sentence for the player when the program can't be started here (the file isn't there, the game's
+    /// Wine prefix isn't chosen yet, Wine isn't installed).
+    /// </summary>
+    /// <param name="program">The program: a path from the game's folder ("bin/game.exe"), or a whole path. An .exe, or a .bat.</param>
+    /// <param name="arguments">What comes after the program's name, one entry each: no quoting needed.</param>
+    /// <param name="environment">Environment variables for the program, on top of the manager's own.</param>
+    /// <returns>The running program, to wait for or to forget.</returns>
+    System.Diagnostics.Process Start(string program, IEnumerable<string>? arguments = null, IReadOnlyDictionary<string, string>? environment = null) =>
+        throw new NotSupportedException("This host can't start programs.");
 }
 
 public sealed class View
