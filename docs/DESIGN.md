@@ -78,12 +78,30 @@ mods'. Anything else is something new (a game update): *that* is the original no
 restores it, not the old one. Is it gone, and the game never had it? Then something deleted it, and
 the manager says that antivirus programs do that.
 
-Two limits of this, known. A file that a mod replaced whole and that the game then wrote over is
-taken for the game's own, with the mod's content in it. And for a while 0.7.0 was going to say "a
-Steam game whose build number hasn't changed wasn't updated, so the saved original stays": that was
-taken out before it shipped, because a game can patch itself under an unchanged build number (Final
-Fantasy XIV's own launcher does), and then the patched file would have been thrown away. Between
-keeping a mod's leftovers and losing a game's file, the manager keeps.
+**A mod is held after a game update changed a file it replaces** (0.8.1). The game owns its files, so
+a file the update brought is the game's. What was wrong was the next step: the mod's old copy went
+straight back over it. A byte patch, a delta, an ini or a lines step carries what it expects; a whole
+file doesn't. So when Steam's build number is another one than on record, and a file that a mod
+replaced or removed is neither what the manager put there nor the saved original, every mod that was
+in the game and replaces or removes it is held, and so is what requires it. It counts as not in the
+game, all of it, because half a mod in an updated game is worse than none; its switch stays on. This
+is worked out before anything is planned, from the mods' steps and not from who owned the file, so a
+mod that had lost by ranking doesn't step in with its own old file. A changed build number is
+evidence that an update happened; an unchanged one says nothing, because a game can patch itself
+under it (a rule built on that was taken out of 0.7.0 before it shipped). And the update is only
+blamed for a file that was written while Steam was at it: one written well after Steam's own
+"last updated" is the game's or the player's doing, and is taken for the game's own as before. After
+the Apply that takes the mod out nothing in the game tells of it, so the hold is kept in config.json
+(`held`, for that build of the mod), also for a mod that was switched off when it went out. It ends
+when the player says "apply anyway" (good for that build of the game), removes the mod, or uses
+another build of it; switching it off and on again doesn't end it, because that is what one tries
+first. A mod that wasn't in the game is the player's choice for the game as it is, and isn't held.
+`expect` is stricter and comes first: such a mod is refused. An update that touched none of these
+files leaves nothing to apply, so state.json keeps the old build; the manager notes in config.json
+that the build was seen with the files untouched (`seen_build`, tied to the hash of the records).
+Games that aren't Steam's are never held: there is no build number, and a plugin may switch between
+the game's patches on purpose. Still as it was: a file a mod replaced whole and that the game writes
+over without any update is the game's own, with the mod's content in it.
 
 **The record lives in the game folder**, so it survives the manager being moved, updated, or run
 from a second copy on the Desktop. The mod files and the ticks live with the user.

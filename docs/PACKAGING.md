@@ -120,7 +120,7 @@ same way, or players see two games.
   `.exe` is also how the manager knows, on Linux, that the game runs under Proton. A game with a
   Windows and a Linux version lists both: `["bin/linux_x64/amtrucks", "bin/win_x64/amtrucks.exe"]`.
 - `"tested_builds": ["26010708"]` (Steam build ids, from `gdimm-cli steam`) makes the manager warn on
-  another build. It doesn't refuse.
+  another build. It doesn't refuse. When the mod is held after a game update, the player is told them, too.
 
 **The game's pictures.** Add `"icon": "art/icon.png", "banner": "art/banner.jpg"` to `"game"`. Ours are
 in [`../art/`](../art), a folder per game, 128×128 and 924×348: use those, so that every mod for a game
@@ -144,7 +144,9 @@ A game file that is replaced is kept and comes back when the mod is switched off
 any backup logic. When your file only fits one version of the game's, give the step
 `"expect": ["<sha256 of the original>"]` and the mod `"min_manager": "0.8.0"`: after a game update the
 mod is refused, instead of putting the old file over the new one. That works for a step that copies a
-single file, and for `remove`.
+single file, and for `remove`. Without it, a mod that replaces or removes a file which a Steam update
+changed is held: it is kept out of the game until the player applies it anyway or adds a newer version.
+So after a game update, release a new version, with `tested_builds` or `expect` for the new game.
 
 **A loader mod (BepInEx, UnityDoorstop, an ASI loader, a proxy DLL).** Copy the loader and the
 plugin, and tell Proton to load the proxy:

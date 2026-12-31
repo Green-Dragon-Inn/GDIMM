@@ -119,7 +119,8 @@ public static class Fingerprint
     }
 
     /// <summary>What differs between my game and a friend's pasted report, in plain sentences. Empty when you can play together.</summary>
-    public static IReadOnlyList<string> Compare(IReadOnlyList<AppliedMod> mine, Reported theirs)
+    /// <param name="held">the mods that are on here and kept out of the game (Plan.Held): "you don't have it" would be hard to understand then</param>
+    public static IReadOnlyList<string> Compare(IReadOnlyList<AppliedMod> mine, Reported theirs, IReadOnlyList<HeldMod>? held = null)
     {
         var differences = new List<string>();
         var my = mine.Where(a => a.Counts).ToDictionary(a => a.Id);
@@ -137,6 +138,8 @@ public static class Fingerprint
             else if (a is null && mine.Any(m => m.Id == id))
                 differences.Add($"{b!.Name}: in their game it {(b.ChangesFilesOf.Count > 0 ? Whose(b, theirs.Mods) : "is one that everyone needs")}, so it counts; in yours it doesn't count.");
             else if (b is null) differences.Add($"You have {a!.Name} {a.Version}{Which(a, mine)}; they don't.");
+            else if (a is null && held?.FirstOrDefault(h => h.Id == id) is { } kept)
+                differences.Add($"They have {b.Name} {b.Version}{Which(b, theirs.Mods)}. Yours is on, but held since the game was updated, so it isn't in your game.");
             else if (a is null) differences.Add($"They have {b.Name} {b.Version}{Which(b, theirs.Mods)}; you don't.");
             else if (a.Version != b.Version && a.ContentId != b.ContentId) differences.Add($"{a.Name}: you have {a.Version}, they have {b.Version}.");
             else if (a.ContentId != b.ContentId)
@@ -216,8 +219,12 @@ public sealed record ModInfo(Package Package, bool Enabled, AppliedMod? Applied,
 {
     public Manifest Manifest => Package.Manifest;
     public string Id => Package.Manifest.Id;
+    /// <summary>It is on, and kept out of the game since an update; null for every other mod.</summary>
+    public HeldMod? Held { get; init; }
 
-    public string Status => Applied is null
+    public string Status => Held is not null
+        ? Applied is null ? "held since a game update" : "held since a game update, will be taken out"
+        : Applied is null
         ? Enabled ? "will be put in" : "off"
         : !Enabled ? "will be taken out"
         : Applied.ContentId != Package.ContentId ? (Applied.Version == Manifest.Version.ToString() ? "other build (Apply updates it)" : $"{Applied.Version} in the game (Apply updates it)")
@@ -668,6 +675,13 @@ public sealed class Manager
         {
             SetEnabled(gameKey, modId, false);
             SetRanking(gameKey, Ranking(gameKey).Where(id => id != modId));
+            // a mod that is added again later is a new choice
+            foreach (var name in new[] { "held", "anyway" })
+            {
+                if (GameConfig(gameKey)[name] is not JsonObject kept) continue;
+                kept.Remove(modId);
+                if (kept.Count == 0) GameConfig(gameKey).Remove(name);
+            }
         }
         // the chosen version is gone: back to the newest of what is left. Any other one leaves the choice as it is
         if (GameConfig(gameKey)["use"] is JsonObject use && (going.Count == versions.Count || going.Any(p => p.Manifest.Version.ToString() == use[modId]?.GetValue<string>()))) use.Remove(modId);
@@ -786,12 +800,135 @@ public sealed class Manager
             foreach (var def in inGame.Manifest.Settings)
                 SetSetting(key, mod.Id, def.Id, mod.Settings.TryGetValue(def.Id, out var value) ? value : null);
         }
-        SetEnabledIds(key, applied.Select(a => a.Id));
+        // a mod that is held isn't in the game, but that is not the player's switch
+        foreach (var (id, build) in (GameConfig(key)["held"] as JsonObject ?? []).Select(h => (h.Key, h.Value?["mod_build"]?.GetValue<string>())).ToList())
+            if (VersionsOf(key, id).FirstOrDefault(p => p.ContentId == build) is { } kept && ModsFor(key).FirstOrDefault(p => p.Manifest.Id == id)?.ContentId != build)
+                UseVersion(key, id, kept.Manifest.Version.ToString());
+        SetEnabledIds(key, applied.Select(a => a.Id).Concat(Held(game).Select(h => h.Id)));
     }
 
     public void SetEnabledIds(string gameKey, IEnumerable<string> ids)
     {
-        GameConfig(gameKey)["enabled"] = new JsonArray([.. ids.Distinct().OrderBy(i => i, StringComparer.Ordinal).Select(i => (JsonNode)i)]);
+        var on = ids.ToHashSet();
+        GameConfig(gameKey)["enabled"] = new JsonArray([.. on.OrderBy(i => i, StringComparer.Ordinal).Select(i => (JsonNode)i)]);
+        // a held mod that is switched off stays held: off and on again is what one tries when a mod "isn't in the game",
+        // and it mustn't put the old file over the update without a word. "Apply anyway" is what lifts a hold
+        SaveConfig();
+    }
+
+    /// <summary>What puts the switches back to how they are now, with the mods that are held: for a change that turns out not to be possible, or that is only tried.</summary>
+    public Action SwitchesAsNow(string gameKey)
+    {
+        var (ids, held) = (EnabledIds(gameKey), GameConfig(gameKey)["held"]?.DeepClone() as JsonObject);
+        return () =>
+        {
+            var choices = GameConfig(gameKey);
+            if (held is not null && choices["held"] is not JsonObject) choices["held"] = new JsonObject();
+            foreach (var mod in held ?? []) choices["held"]![mod.Key] ??= mod.Value?.DeepClone();
+            SetEnabledIds(gameKey, ids);
+        };
+    }
+
+    // ---- mods that are held since a game update changed files they replace (Holds)
+
+    /// <summary>The mods that are held now, in the order they were found: those whose own files were changed first, then those that need one of them.</summary>
+    public IReadOnlyList<HeldMod> Held(GameInfo game)
+    {
+        if (game.Context is null) return [];
+        try { return FindHeld(game.Context, State(game.Context), out _); }
+        catch (GdimmException) { return []; }
+    }
+
+    IReadOnlyList<HeldMod> FindHeld(GameContext ctx, GameState state, out bool leftAlone) => FindHeld(ctx, state, EnabledMods(ctx.Game.Key), out leftAlone);
+
+    /// <summary>The mods that are switched off and held all the same: in the game still and hit by the update, or held from before.</summary>
+    IReadOnlyList<HeldMod> FindHeldOff(GameContext ctx, GameState state)
+    {
+        var key = ctx.Game.Key;
+        var on = EnabledIds(key).ToHashSet();
+        var kept = GameConfig(key)["held"] as JsonObject;
+        var off = ModsFor(key).Where(p => !on.Contains(p.Manifest.Id) && (kept?.ContainsKey(p.Manifest.Id) == true || state.Applied.Any(a => a.Id == p.Manifest.Id)))
+            .Select(p => EnabledMod.Of(p, SettingsOf(key, p.Manifest.Id))).ToList();
+        return off.Count == 0 ? [] : [.. FindHeld(ctx, state, off, out _).Where(h => h.Needs is null)];
+    }
+
+    IReadOnlyList<HeldMod> FindHeld(GameContext ctx, GameState state, List<EnabledMod> mods, out bool leftAlone)
+    {
+        var choices = GameConfig(ctx.Game.Key);
+        // an update that was seen to leave the mods' files alone counts as on record, for as long as the records are the same
+        var seen = choices["seen_build"] as JsonObject;
+        var known = seen?["records"]?.GetValue<string>() == state.Stamp ? seen["build"]?.GetValue<string>() : state.BuildId;
+        return Holds.Find(ctx, state, known, mods, Hashes, choices["held"] as JsonObject, choices["anyway"] as JsonObject, out leftAlone);
+    }
+
+    /// <summary>
+    /// The player wants a held mod in the game all the same: it is planned like any other again, until another update changes
+    /// its files. The held mods that it needs come with it. Returns the mods that this was said for.
+    /// </summary>
+    public IReadOnlyList<HeldMod> ApplyAnyway(GameInfo game, string modId)
+    {
+        var key = game.Game.Key;
+        if (ModsFor(key).All(p => p.Manifest.Id != modId)) throw new GdimmException($"There is no mod '{modId}' in the list.");
+        var held = Held(game);
+        var lifted = new List<HeldMod>();
+        void Lift(string id)
+        {
+            if (lifted.Any(l => l.Id == id) || held.FirstOrDefault(h => h.Id == id) is not { } mod) return;
+            lifted.Add(mod);
+            foreach (var requirement in ModsFor(key).First(p => p.Manifest.Id == id).Manifest.Requires) Lift(requirement.Id);
+        }
+        Lift(modId);
+        if (lifted.Count == 0) throw new GdimmException($"{ModsFor(key).First(p => p.Manifest.Id == modId).Manifest.Name} isn't held.");
+        var choices = GameConfig(key);
+        if (choices["anyway"] is not JsonObject anyway) choices["anyway"] = anyway = new JsonObject();
+        foreach (var mod in lifted)
+        {
+            (choices["held"] as JsonObject)?.Remove(mod.Id);
+            if (game.Context!.BuildId is { Length: > 0 } build) anyway[mod.Id] = build;
+        }
+        if (choices["held"] is JsonObject { Count: 0 }) choices.Remove("held");
+        SaveConfig();
+        return lifted;
+    }
+
+    /// <summary>What Apply does by itself without holdsLater: after it is done, or (failed) after it stopped.</summary>
+    public void RememberHolds(Plan plan, bool failed = false)
+    {
+        if (!failed) { if (!plan.NothingToDo) KeepHeld(plan, whole: true); }
+        else if (plan.Held.Count + plan.HeldOff.Count > 0 && RecordsChanged(plan)) KeepHeld(plan, whole: false);
+    }
+
+    /// <summary>After an Apply: the mods it left out stay held, though nothing of them is on record in the game any more.</summary>
+    /// <param name="whole">false when it stopped halfway: then the game's records still have the build from before</param>
+    void KeepHeld(Plan plan, bool whole)
+    {
+        var key = plan.Context.Game.Key;
+        var choices = GameConfig(key);
+        var before = choices["held"]?.DeepClone();
+        var on = EnabledIds(key);
+        var held = whole ? [] : before?.DeepClone() as JsonObject ?? [];
+        foreach (var mod in plan.Held.Where(h => h.Needs is null && on.Contains(h.Id)).Concat(plan.HeldOff.Where(h => !on.Contains(h.Id)))) held[mod.Id] = mod.ToJson();
+        if (JsonNode.DeepEquals(before ?? new JsonObject(), held) && !(whole && (choices.ContainsKey("anyway") || choices.ContainsKey("seen_build")))) return;
+        if (held.Count == 0) choices.Remove("held");
+        else choices["held"] = held;
+        if (whole)
+        {
+            // the game's records have its build now, so neither says anything more
+            choices.Remove("anyway");
+            choices.Remove("seen_build");
+        }
+        SaveConfig();
+    }
+
+    /// <summary>
+    /// For a plan that was just made and isn't a dry run: when the game was updated and the update left the files alone that mods replace, that is
+    /// remembered, so that a later change of such a file isn't taken for that update's. The game's own records only say
+    /// it after an Apply, and here there is nothing to apply; they stay as they are, and so do the plans made from them.
+    /// </summary>
+    public void NoteUpdate(Plan plan)
+    {
+        if (!plan.LeftAlone) return;
+        GameConfig(plan.Context.Game.Key)["seen_build"] = new JsonObject { ["build"] = plan.Context.BuildId, ["records"] = plan.StateStamp };
         SaveConfig();
     }
 
@@ -1035,6 +1172,13 @@ public sealed class Manager
                 foreach (var pair in keepFrom.ToList())
                     merged[pair.Key] = new JsonArray([.. (merged[pair.Key] as JsonArray ?? []).Concat(pair.Value as JsonArray ?? []).Select(n => n!.GetValue<string>()).Distinct().Select(v => (JsonNode)v)]);
             }
+            foreach (var name in new[] { "held", "anyway" })
+            {
+                if (from[name] is not JsonObject said) continue;
+                if (to[name] is not JsonObject merged) to[name] = merged = new JsonObject();
+                foreach (var pair in said.ToList())
+                    if (merged[pair.Key] is null) merged[pair.Key] = pair.Value?.DeepClone();
+            }
             // one list after the other: what the mods of each were ranked as among themselves stays
             if (from["ranking"] is JsonArray)
                 to["ranking"] = new JsonArray([.. (to["ranking"] as JsonArray ?? []).Concat((JsonArray)from["ranking"]!).Select(n => n!.GetValue<string>()).Distinct().Select(i => (JsonNode)i)]);
@@ -1246,7 +1390,21 @@ public sealed class Manager
     {
         var applied = Applied(game);
         var enabled = EnabledIds(game.Game.Key);
-        return [.. ModsFor(game.Game.Key).Select(p => new ModInfo(p, enabled.Contains(p.Manifest.Id), applied.FirstOrDefault(a => a.Id == p.Manifest.Id), SettingsOf(game.Game.Key, p.Manifest.Id)))];
+        var held = Held(game);
+        return [.. ModsFor(game.Game.Key).Select(p => new ModInfo(p, enabled.Contains(p.Manifest.Id), applied.FirstOrDefault(a => a.Id == p.Manifest.Id), SettingsOf(game.Game.Key, p.Manifest.Id))
+        {
+            Held = held.FirstOrDefault(h => h.Id == p.Manifest.Id),
+        })];
+    }
+
+    /// <summary>The mods that are switched on, with their settings.</summary>
+    List<EnabledMod> EnabledMods(string gameKey)
+    {
+        var enabled = new List<EnabledMod>();
+        var packages = ModsFor(gameKey).ToDictionary(p => p.Manifest.Id);
+        foreach (var id in EnabledIds(gameKey))
+            if (packages.TryGetValue(id, out var package)) enabled.Add(EnabledMod.Of(package, SettingsOf(gameKey, id)));
+        return enabled;
     }
 
     /// <summary>For the tests: stands in for a plugin that makes files, so a test needs no compiled plugin.</summary>
@@ -1259,22 +1417,26 @@ public sealed class Manager
     {
         var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
         var state = State(ctx);
-        var enabled = new List<EnabledMod>();
-        if (!allOff)
-        {
-            var packages = ModsFor(game.Game.Key).ToDictionary(p => p.Manifest.Id);
-            foreach (var id in EnabledIds(game.Game.Key))
-                if (packages.TryGetValue(id, out var package)) enabled.Add(EnabledMod.Of(package, SettingsOf(game.Game.Key, id)));
-        }
+        // a held mod counts as not in the game. With allOff that is worked out too: the switches stay on, and Apply takes the records away that show it
+        var held = FindHeld(ctx, state, out var leftAlone);
+        List<EnabledMod> enabled = allOff ? [] : [.. EnabledMods(game.Game.Key).Where(m => held.All(h => h.Id != m.Id))];
         var plan = Planner.Build(ctx, state, enabled, Hashes, ModsFor(game.Game.Key).ToDictionary(p => p.Manifest.Id, p => p.Manifest.Name), Canon,
             (pluginId, name) => TestMakers?.Invoke(pluginId, name) ?? (PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId) is { } plugin ? PluginCode.Maker(plugin, name) : null),
             (pluginId, name) => TestBuilders?.Invoke(pluginId, name) ?? (PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId) is { } builder ? PluginCode.Builder(builder, name) : null),
             pluginId => PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId), Ranking(game.Game.Key));
+        (plan.Held, plan.LeftAlone) = (held, leftAlone);
+        plan.HeldOff = FindHeldOff(ctx, state);
+        foreach (var off in plan.HeldOff.Where(h => state.Applied.Any(a => a.Id == h.Id)))
+            plan.Notes.Add($"{off.Name} is switched off and goes out of the game. The game was updated (build {off.From} to {off.To}) and a file it replaces is no longer what was there, so it is held: switched on again, it stays out until you apply it anyway.");
+        if (!allOff && !(state.OtherPrefix is not null && ctx.Platform == "proton"))      // in another prefix only one thing is true, and it is said already
+            plan.Problems.AddRange(held.Select(h => new Problem(Severity.Warning, h.Message, [h.Id], ProblemKind.GameFiles)));
         // a mod that is in the game but no longer in the list can still be taken out: its files and originals are on record
         return plan;
     }
 
-    public void Apply(Plan plan, Action<string>? progress = null)
+    /// <param name="holdsLater">the caller writes the holds down itself, with <see cref="RememberHolds"/>: for a window that applies on
+    /// another thread than the one its settings are changed on</param>
+    public void Apply(Plan plan, Action<string>? progress = null, bool holdsLater = false)
     {
         var state = State(plan.Context);
         // made from other records than the game has now: another GDIMM has applied in between, and what this plan takes
@@ -1282,8 +1444,24 @@ public sealed class Manager
         if (state.Stamp != plan.StateStamp && !plan.NothingToDo)
             throw new GdimmException($"Something else has changed {plan.Context.Game.Name}'s mods since this was worked out (another GDIMM window, or the command line). Nothing was changed now. Look again, then apply.");
         _applying = true;
-        try { Applier.Execute(plan, state, Hashes, progress); }
+        try
+        {
+            Applier.Execute(plan, state, Hashes, progress);
+            if (!plan.NothingToDo && !holdsLater) KeepHeld(plan, whole: true);
+        }
+        catch (GdimmException) when (!holdsLater && plan.Held.Count + plan.HeldOff.Count > 0 && RecordsChanged(plan))
+        {
+            // it stopped halfway, and what showed that the update changed a file can be off the record already
+            KeepHeld(plan, whole: false);
+            throw;
+        }
         finally { _applying = false; }
+    }
+
+    bool RecordsChanged(Plan plan)
+    {
+        try { return State(plan.Context).Stamp != plan.StateStamp; }
+        catch (GdimmException) { return true; }
     }
 
     public string Report(GameInfo game)

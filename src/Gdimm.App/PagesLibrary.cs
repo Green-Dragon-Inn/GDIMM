@@ -110,6 +110,7 @@ public partial class MainWindow
             try
             {
                 plan = key == _gameKey ? _plan : _manager.Plan(game);
+                if (plan is not null) _manager.NoteUpdate(plan);
                 applied = _manager.State(game.Context).Applied;
             }
             catch (GdimmException) { }
@@ -137,6 +138,7 @@ public partial class MainWindow
         if (game.Context is null) Pill(Ui.Pill("Not found on this PC", "crit", "warn", game.WhyNot));
         else if (plan is not { CanApply: true }) Pill(Ui.Pill("Needs attention", "warn", "warn", plan is null ? "“Manage mods” says what is wrong" : PlanReport.Brief(plan)));
         else if (plan is { NothingToDo: false }) Pill(Ui.Pill("Changes not applied", "warn", "info"));
+        if (plan is { Held.Count: > 0 and var held }) Pill(Ui.Pill($"{held} mod{(held == 1 ? "" : "s")} held", "warn", "warn", "A game update changed files that mods replace. “Manage mods” says more"));
         if (updates > 0) Pill(Ui.Pill($"{updates} update{(updates == 1 ? "" : "s")}", icon: "down"));
         if (pills.Children.Count == 0) Pill(Ui.Pill("All good", "ok", "check"));
         body.Children.Add(pills);

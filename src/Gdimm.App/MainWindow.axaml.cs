@@ -203,7 +203,11 @@ public partial class MainWindow : Window
         try
         {
             _mods = _manager.Mods(_game);
-            if (_game.Context is not null) _plan = _manager.Plan(_game);
+            if (_game.Context is not null)
+            {
+                _plan = _manager.Plan(_game);
+                _manager.NoteUpdate(_plan);
+            }
         }
         catch (GdimmException e)
         {
@@ -305,6 +309,7 @@ public partial class MainWindow : Window
     const double ReadingWidth = 932;      // lines of text and settings get no longer than is easy to read
     const double NavWide = 240, NavNarrow = 48;
     bool _navNarrow;
+    bool _barRoomy = true;      // whether the bar has room for more than what every change needs
     /// <summary>How the page that shows arranges itself in a given width; null for a page that needs nothing done.</summary>
     Action<double>? _fit;
 
@@ -317,6 +322,12 @@ public partial class MainWindow : Window
             _navNarrow = narrow;
             Shell.ColumnDefinitions[0].Width = new GridLength(narrow ? NavNarrow : NavWide);
             RenderNav();
+        }
+        var roomy = (Bounds.Width > 0 ? Bounds.Width : Width) >= 1280;
+        if (roomy != _barRoomy)
+        {
+            _barRoomy = roomy;
+            RenderBar();
         }
         // before the window is on screen nothing has a size yet: go by the one it is going to have
         var room = MainScroll.Bounds.Width > 0 ? MainScroll.Bounds.Width : Width - NavWide;
@@ -647,6 +658,7 @@ public partial class MainWindow : Window
         Plan plan;
         try
         {
+            _manager.CatchUp();      // what the command line changed meanwhile (a hold that was lifted, a ranking) counts
             plan = _manager.Plan(game);
         }
         catch (GdimmException e)
@@ -668,11 +680,20 @@ public partial class MainWindow : Window
         RefreshMods();
         try
         {
-            await Task.Run(() => _manager.Apply(plan, step => Dispatcher.UIThread.Post(() =>
+            try
             {
-                if (_barStep is not null) _barStep.Text = step;
-                Say("Applying…  " + step);
-            })));
+                await Task.Run(() => _manager.Apply(plan, step => Dispatcher.UIThread.Post(() =>
+                {
+                    if (_barStep is not null) _barStep.Text = step;
+                    Say("Applying…  " + step);
+                }), holdsLater: true));
+            }
+            catch (GdimmException)
+            {
+                _manager.RememberHolds(plan, failed: true);
+                throw;
+            }
+            _manager.RememberHolds(plan);      // here and not in Apply: the settings are changed on this thread only
             var applied = _manager.State(plan.Context).Applied;
             var said = applied.Count == 0 ? $"{game.Game.Name} is the normal game again." : $"Applied {applied.Count} mod{(applied.Count == 1 ? "" : "s")} to {game.Game.Name}.";
             // what a mod has to say once it is in the game stays longer than a plain "done"

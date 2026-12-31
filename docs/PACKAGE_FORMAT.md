@@ -30,7 +30,8 @@ A package can't run anything. The manager carries out the steps, records what it
     "steam_appid": 111900,      // the number in the game's Steam store address
     "name": "Guardians of Middle-earth",
     "probe": "x86/GOME.exe",    // a file that is always in the game folder; one, or a list (any of them)
-    "tested_builds": ["2345"],  // optional: Steam build ids it was tested with; another build only warns
+    "tested_builds": ["2345"],  // optional: Steam build ids it was tested with; another build only warns.
+                                // A player whose mod is held after a game update is told these, too
     "icon": "art/icon.png",     // optional: pictures of the game for the manager's window. See below
     "banner": "art/banner.jpg"
   },                            // a game that isn't on Steam: "id": "my-game" instead of steam_appid
@@ -238,6 +239,11 @@ version", instead of putting its old file over the new one. `"absent"` in the li
 that doesn't have the file; without it, a missing file is refused, too. It is always the game's own file
 that is compared, whatever other mods do to it. The step has to copy a single file, and it doesn't go
 with `"mode": "config"`. An older manager ignores `expect` here, so add `"min_manager": "0.8.0"`.
+
+Without `expect`, the mod is *held* after a Steam update that changed a file it replaces (or removes):
+all of it is kept out of the game, and the player is told and can apply it anyway, or add a newer
+version of the mod. That goes by Steam's build number, so for a game that isn't Steam's, or that patches
+itself, only `expect` keeps an old file from going over a new one.
 
 The same file from two mods (same path, same contents) is shared: it stays while either mod is on.
 Different contents for one path is a conflict, and Apply refuses, until `overrides` or the player's

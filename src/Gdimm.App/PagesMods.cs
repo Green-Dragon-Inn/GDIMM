@@ -397,7 +397,7 @@ public partial class MainWindow
         var mine = AppliedNow;
         if (Fingerprint.ParseReport(text) is { } theirs)
         {
-            var differences = Fingerprint.Compare(mine, theirs);
+            var differences = Fingerprint.Compare(mine, theirs, _plan?.Held);
             if (differences.Count == 0) return theirs.All == Fingerprint.OfAll(mine) ? Ui.Pill("All mods the same", "ok", "check") : Ui.Pill("Same multiplayer mods", "ok", "check");
             details = Ui.Column(6, Ui.Rich(true, $"Theirs is {theirs.Fingerprint}.", " What differs:").With(t => t.Classes.Add("small")),
                 Ui.Bullets(differences.Select(d => (d, false)), small: true));
@@ -422,7 +422,11 @@ public partial class MainWindow
         var waiting = new List<(ModInfo, string)>();
         foreach (var mod in _mods)
         {
-            if (mod.Applied is not { } inGame)
+            if (mod.Held is not null)
+            {
+                if (mod.Applied is not null) waiting.Add((mod, "held"));
+            }
+            else if (mod.Applied is not { } inGame)
             {
                 if (mod.Enabled) waiting.Add((mod, "on"));
             }
@@ -439,8 +443,9 @@ public partial class MainWindow
         if (_mods.All(m => !m.Enabled) && waiting.All(w => w.Kind == "off")) return "Every mod comes out: Apply makes it the normal game again.";
         if (waiting.Count <= 3) return string.Join(" · ", waiting.Select(w => $"{w.Mod.Manifest.Name} {w.Kind}"));
         var (on, off) = (waiting.Count(w => w.Kind == "on"), waiting.Count(w => w.Kind == "off"));
-        var changed = waiting.Count - on - off;
-        return string.Join(" · ", new[] { (on, "on"), (off, "off"), (changed, "changed") }.Where(x => x.Item1 > 0).Select(x => $"{x.Item1} {x.Item2}"));
+        var held = waiting.Count(w => w.Kind == "held");
+        var changed = waiting.Count - on - off - held;
+        return string.Join(" · ", new[] { (on, "on"), (off, "off"), (changed, "changed"), (held, "held") }.Where(x => x.Item1 > 0).Select(x => $"{x.Item1} {x.Item2}"));
     }
 
     /// <summary>The mod that a mod which is switched on needs, and that is in the list but switched off: what one click can put right.</summary>
@@ -467,9 +472,12 @@ public partial class MainWindow
         {
             Button ShowsDetails() => Ui.Btn("Show details", click: ShowDetails);
             var waiting = Waiting();
-            Control[] Cancels() => waiting.Count > 0 && game.Context is not null
+            Control[] Cancels() => waiting.Any(w => w.Kind != "held") && game.Context is not null
                 ? [Ui.Btn("Cancel", classes: "ghost", click: CancelChanges, tip: "Puts your switches and settings back to what is in the game")]
                 : [];
+            // a button for each mod that is held. When they are many, or there is no room, the details name them all and say where the button is
+            var held = _mods.Where(m => m.Held is { Needs: null }).ToList();
+            Control[] Anyway(bool detailsToo = false) => held.Count <= 2 && (_barRoomy || !detailsToo) ? [.. held.Select(AnywayButton)] : detailsToo ? [] : [ShowsDetails()];
             var remarks = _plan is null ? 0 : _plan.Warnings.Count() + _plan.Notes.Count;
 
             if (_applying)
@@ -497,7 +505,7 @@ public partial class MainWindow
                     ? [Ui.Btn($"Switch on {needed.Manifest.Name}", classes: "accent", click: () => ToggleMod(needed.Id, true, at: null))]
                     : (kinds.Contains(ProblemKind.UnexpectedFiles) || kinds.Contains(ProblemKind.GameFiles)) && Manager.CanRevert(game)
                         ? [Ui.Btn("Revert to the original game…", "undo", "accent", () => ShowRevert(game))]
-                        : blocked.Blocking.FirstOrDefault(p => p.CanWin.Count > 0) is { } contested ? UseOneOf(contested) : [];
+                        : blocked.Blocking.FirstOrDefault(p => p.CanWin.Count > 0) is { } contested ? UseOneOf(contested) : Anyway(detailsToo: true);
                 content = BarLine(Ui.Icon("warn", 16, "warnc"), "Can't be applied yet", PlanReport.Brief(blocked), out _, [.. Cancels(), ShowsDetails(), .. fix]);
                 tone = "warn";
             }
@@ -508,6 +516,7 @@ public partial class MainWindow
                 var title = waiting.Count == 0 ? "Changes not applied" : $"{waiting.Count} change{(waiting.Count == 1 ? "" : "s")} not applied";
                 var buttons = new List<Control>(Cancels());
                 if (remarks > 0) buttons.Add(ShowsDetails());
+                buttons.AddRange(Anyway(detailsToo: true));
                 if (Manager.PlayAddress(game) is not null) buttons.Add(Ui.Btn("Apply and play", click: async () => await Apply(thenPlay: true), tip: "Applies, then starts the game"));
                 buttons.Add(Ui.Btn("Apply", classes: "accent", click: async () => await Apply(), tip: "Makes the game match your choices").With(b =>
                 {
@@ -518,7 +527,12 @@ public partial class MainWindow
             }
             else if (_notice is { Bad: false } done)
             {
-                content = BarLine(Ui.Icon("check", 16, "okc"), done.Title.Length > 0 ? done.Title : "Done", done.Text.ReplaceLineEndings("  ·  "), out _, Closes());
+                content = BarLine(Ui.Icon("check", 16, "okc"), done.Title.Length > 0 ? done.Title : "Done", done.Text.ReplaceLineEndings("  ·  "), out _, [.. Anyway(), Closes()]);
+            }
+            else if (held.Count > 0)
+            {
+                content = BarLine(Ui.Icon("warn", 16, "warnc"), held.Count == 1 ? $"{held[0].Manifest.Name} is held" : $"{held.Count} mods are held",
+                    $"The game was updated, and that changed files {(held.Count == 1 ? "it replaces" : "they replace")}.", out _, Anyway());
             }
         }
         else if (_notice is { Bad: true } wrong)
@@ -556,6 +570,30 @@ public partial class MainWindow
             button.Content = Ui.Text($"Use {NameOf(winner)}'s", wrap: false).With(t => t.MaxWidth = 170);
             return button;
         })];
+    }
+
+    /// <summary>For a mod that is held since a game update: puts it in all the same, with the next Apply.</summary>
+    Button AnywayButton(ModInfo mod)
+    {
+        var button = Ui.Btn(null, tip: $"Puts {mod.Manifest.Name} into the updated game, over the files the update brought. If the game doesn't work with it, switch it off and apply.", click: () => LiftHold(mod));
+        button.Content = Ui.Row(4, Ui.Text("Apply", wrap: false), Ui.Text(mod.Manifest.Name, wrap: false).With(t => t.MaxWidth = 110), Ui.Text("anyway", wrap: false));
+        return button;
+    }
+
+    void LiftHold(ModInfo mod)
+    {
+        if (_game is null) return;
+        try
+        {
+            _manager.ApplyAnyway(_game, mod.Id);
+            _notice = null;
+        }
+        catch (GdimmException e)
+        {
+            _notice = new(e.Message, true);
+        }
+        LoadGame();
+        Render();
     }
 
     static Control BarLine(Control mark, string title, string text, out TextBlock words, params Control[] buttons)
@@ -625,6 +663,7 @@ public partial class MainWindow
                 ProblemKind.Conflict => "Conflict",
                 _ => "Can't be applied",
             }, "warn", "warn", false, false);
+        if (mod.Held is not null) return ("Held after update", "warn", "warn", false, false);
         // what the switch already says isn't said again: only what waits for Apply, and what is really in the game
         if (!mod.Enabled) return mod.Applied is null ? null : ("Off after Apply", null, null, true, false);
         if (mod.Applied is null) return ("On after Apply", null, null, true, false);
@@ -651,7 +690,7 @@ public partial class MainWindow
             return _filter switch
             {
                 "on" => mod.Enabled,
-                "prob" => ProblemOf(mod.Id) is not null,
+                "prob" => ProblemOf(mod.Id) is not null || mod.Held is not null,
                 "up" => UpdateFor(mod.Id) is not null,
                 _ => true,
             };
@@ -666,7 +705,7 @@ public partial class MainWindow
             ItemsSource = new[]
             {
                 $"All mods ({_mods.Count})", $"Switched on ({_mods.Count(m => m.Enabled)})",
-                $"With problems ({_mods.Count(m => ProblemOf(m.Id) is not null)})", $"With updates ({_mods.Count(m => UpdateFor(m.Id) is not null)})",
+                $"With problems ({_mods.Count(m => ProblemOf(m.Id) is not null || m.Held is not null)})", $"With updates ({_mods.Count(m => UpdateFor(m.Id) is not null)})",
             },
             SelectedIndex = Math.Max(0, Array.IndexOf(values, _filter)), VerticalAlignment = VerticalAlignment.Center, MinWidth = 136,
         };
@@ -745,7 +784,7 @@ public partial class MainWindow
             {
                 null => new Panel(),
                 { Quiet: true } quiet => Ui.Row(5, Ui.Icon("check", 12, "okc"), Ui.Text(quiet.Text, "small t3", wrap: false).With(t => t.VerticalAlignment = VerticalAlignment.Center)),
-                { } said => Ui.Pill(said.Text, said.Tone, said.Icon, ProblemOf(id)?.Message, said.Dot),
+                { } said => Ui.Pill(said.Text, said.Tone, said.Icon, ProblemOf(id)?.Message ?? mod.Held?.Message, said.Dot),
             };
             Cell(status);
             if (_adv && !_listNarrow)
@@ -946,6 +985,10 @@ public partial class MainWindow
         }
         if (m.Version.Label is { } label && label.StartsWith("dev", StringComparison.Ordinal))
             about.Children.Add(Ui.Note("warn", Ui.Rich(true, "A test build, not a release. ", "Friends need this exact file to get the same fingerprint.").With(t => t.Classes.Add("small"))));
+        if (mod.Held is { } held)
+            about.Children.Add(Ui.Note("warn", Ui.Text(held.Message, "small"),
+                Ui.Btn("Apply anyway", classes: "sm", click: () => LiftHold(mod), tip: held.Needs is null ? "Puts it into the updated game, over the files the update brought" : $"Puts it into the updated game, and {held.Needs} with it")
+                    .With(b => b.HorizontalAlignment = HorizontalAlignment.Left)));
         if (mod.Applied is { } inGame && inGame.ContentId != mod.Package.ContentId && mod.Enabled)
             about.Children.Add(Ui.Note("warn", Ui.Text($"The game still has {inGame.Version}. Apply puts this one in.", "small")));
 

@@ -82,7 +82,9 @@ public partial class MainWindow
         var revert = Ui.Btn("Revert to the original game…", "undo");
         var changedByOthers = _plan is null || _plan.Blocking.Any(p => p.Kind is ProblemKind.UnexpectedFiles or ProblemKind.GameFiles);
         var copy = CopyAll(() => text.Text ?? "");
-        var window = TextWindow($"Details: {game.Game.Name}", null, text, changedByOthers && Manager.CanRevert(game) ? [revert] : [], copy, close);
+        var held = _mods.Count(m => m.Held is not null);
+        var lift = held == 0 ? null : Ui.Text($"{held} mod{(held == 1 ? " is" : "s are")} held since the game was updated. To have {(held == 1 ? "it" : "one")} in the game anyway, select it in the list of mods and click “Apply anyway” beside it.", "t2");
+        var window = TextWindow($"Details: {game.Game.Name}", lift, text, changedByOthers && Manager.CanRevert(game) ? [revert] : [], copy, close);
         close.Click += (_, _) => window.Close();
         revert.Click += (_, _) =>
         {

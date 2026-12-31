@@ -34,6 +34,7 @@ static class Program
                                                ones differently, and what it decides now
           gdimm-cli rank GAME ID over ID       the first of the two wins over the second
           gdimm-cli rank GAME ID up|down|off   move a mod in the priority, or take it out of it
+          gdimm-cli anyway GAME ID             put a mod back in that is held since a game update changed files it replaces
           gdimm-cli versions GAME ID           the versions of a mod you have, their size, and which are kept and why
           gdimm-cli use GAME ID VERSION        go back (or forward) to another version of a mod, and apply
           gdimm-cli keep GAME ID VERSION [off]   pin a version: it is kept whatever the limit for older versions; "off" unpins it
@@ -138,6 +139,7 @@ static class Program
                 case "compare": return Compare(manager, args);
                 case "option": return Option(manager, args);
                 case "rank": return Rank(manager, args);
+                case "anyway": return Anyway(manager, args);
                 case "remove":
                     Need(args, 2, "remove GAME ID [VERSION]");
                     manager.Remove(manager.FindGame(args[0]).Game.Key, args[1], args.Count > 2 ? args[2] : null);
@@ -286,6 +288,7 @@ static class Program
         foreach (var id in ids)
             if (!known.Contains(id)) throw new GdimmException($"There is no mod '{id}' for {game.Game.Name}. It has: {string.Join(", ", known)}.");
         var before = manager.EnabledIds(key);
+        var putBack = manager.SwitchesAsNow(key);
         switch (command)
         {
             case "on": manager.SetEnabledIds(key, before.Concat(ids)); break;
@@ -300,10 +303,10 @@ static class Program
         }
         catch
         {
-            manager.SetEnabledIds(key, before);      // a refused change leaves the list as it was, and so does one that went wrong
+            putBack();      // a refused change leaves the list as it was, and so does one that went wrong
             throw;
         }
-        if (code != 0 || _dryRun) manager.SetEnabledIds(key, before);
+        if (code != 0 || _dryRun) putBack();
         return code;
     }
 
@@ -313,29 +316,33 @@ static class Program
         if (!plan.CanApply)
         {
             Console.Error.WriteLine("Can't apply. Nothing was changed.\n");
-            Console.Error.Write(PlanReport.Problems(plan) + HowToSettle(game, plan));
+            Console.Error.Write(PlanReport.Problems(plan) + HowToSettle(game, plan) + HowToLift(game, plan));
             return 2;
         }
+        if (!_dryRun) manager.NoteUpdate(plan);
         foreach (var note in plan.Notes) Console.WriteLine("note: " + note);
         foreach (var warning in plan.Warnings) Console.WriteLine("warning: " + warning.Message);
         foreach (var change in plan.Changes) Console.WriteLine("  " + change);
         if (_dryRun)
         {
             Console.WriteLine(plan.Summary() + " (dry run: nothing was changed)");
+            Console.Write(HowToLift(game, plan));
             return 0;
         }
         if (plan.NothingToDo)
         {
             Console.WriteLine(plan.Summary());
+            Console.Write(HowToLift(game, plan));
             return 0;
         }
         var before = manager.State(plan.Context).Applied.Select(a => a.Id).ToHashSet();
         manager.Apply(plan);
         var applied = manager.State(plan.Context).Applied;
-        Console.WriteLine(applied.Count == 0 ? $"Done. {game.Game.Name} is the normal game again." : "Done.");
+        Console.WriteLine(applied.Count == 0 ? plan.Held.Count > 0 ? $"Done. No mods are in {game.Game.Name} now." : $"Done. {game.Game.Name} is the normal game again." : "Done.");
         foreach (var line in Fingerprints(applied)) Console.WriteLine(line);
         foreach (var mod in manager.Mods(manager.Game(game.Game.Key)).Where(m => m.Applied is not null && !before.Contains(m.Id) && m.Manifest.AfterInstall is not null))
             Console.WriteLine($"{mod.Manifest.Name}: {mod.Manifest.AfterInstall}");
+        Console.Write(HowToLift(game, plan));
         return 0;
     }
 
@@ -455,10 +462,12 @@ static class Program
         if (ctx.Platform == "proton") Console.WriteLine("prefix: " + (ctx.PrefixDir ?? "not known (gdimm-cli prefix GAME DIR)"));
         Console.Write(manager.Report(game));
         var plan = manager.Plan(game);
+        if (!_dryRun) manager.NoteUpdate(plan);
         if (PlanReport.Problems(plan) is { Length: > 0 } problems) Console.Write((plan.CanApply ? "" : "\nCan't be applied as it is.\n") + "\n" + problems + HowToSettle(game, plan) + "\n");
         if (!plan.NothingToDo && plan.CanApply) Console.WriteLine("Not applied yet: " + plan.Summary());
         var state = manager.State(ctx);
         if (state.Files.Count > 0) Console.WriteLine($"{state.Files.Count} file{(state.Files.Count == 1 ? "" : "s")} changed in the game; {state.Files.Values.Count(f => f.Original is not null)} original{(state.Files.Values.Count(f => f.Original is not null) == 1 ? "" : "s")} saved in .gdimm");
+        Console.Write(HowToLift(game, plan));
         return 0;
     }
 
@@ -470,7 +479,7 @@ static class Program
         var text = args.Count > 1 ? File.ReadAllText(args[1]) : Console.In.ReadToEnd();
         var theirs = Fingerprint.ParseReport(text) ?? throw new GdimmException("That isn't a GDIMM status. Ask your friend for what gdimm-cli status gives (in the window: \"Copy mod list\", with the advanced details on).");
         var mine = manager.State(ctx).Applied;
-        var differences = Fingerprint.Compare(mine, theirs);
+        var differences = Fingerprint.Compare(mine, theirs, manager.Held(game));
         Console.WriteLine($"You: {Fingerprint.Of(mine)}   They: {theirs.Fingerprint}");
         if (differences.Count == 0) Console.WriteLine("The same mods that everyone needs. You can play together.");
         if (differences.Count == 0 && theirs.All is { } all) Console.WriteLine(all == Fingerprint.OfAll(mine) ? "All the other mods are the same, too." : "The mods that not everyone needs differ, which doesn't matter for playing together.");
@@ -485,6 +494,29 @@ static class Program
         var name = game.Game.SteamAppId?.ToString() ?? game.Game.Key;
         var commands = plan.Blocking.SelectMany(p => p.CanWin.Select(id => $"  gdimm-cli rank {name} {id} over {p.ModIds.First(m => m != id)}")).Distinct().ToList();
         return commands.Count == 0 ? "" : $"\nTo have both on, choose whose is used, then try again:\n{string.Join('\n', commands)}\n";
+    }
+
+    /// <summary>For mods that are held: which they are, and the commands that put them in all the same.</summary>
+    static string HowToLift(GameInfo game, Plan plan)
+    {
+        if (plan.Held.Count == 0) return "";
+        var name = game.Game.SteamAppId?.ToString() ?? game.Game.Key;
+        return $"\nHeld since the game was updated: {string.Join(", ", plan.Held.Select(h => h.Name))}. To put {(plan.Held.Count == 1 ? "it" : "one")} into the game all the same, say so with this, and then apply:\n" +
+               string.Concat(plan.Held.Where(h => h.Needs is null).Select(h => $"  gdimm-cli anyway {name} {h.Id}\n"));
+    }
+
+    static int Anyway(Manager manager, List<string> args)
+    {
+        Need(args, 2, "anyway GAME ID");
+        if (_dryRun) throw new GdimmException("anyway changes nothing in the game, so there is no dry run of it. See what it comes to with: gdimm-cli apply GAME --dry-run");
+        var game = manager.FindGame(args[0]);
+        if (game.Context is null) throw new GdimmException(game.WhyNot);
+        foreach (var mod in manager.ApplyAnyway(game, args[1])) Console.WriteLine($"{mod.Name} isn't held any more. It stays like that until another game update changes its files.");
+        var plan = manager.Plan(game);
+        Console.Write(HowToSettle(game, plan) + HowToLift(game, plan));
+        if (!plan.CanApply) Console.WriteLine("It can't be applied as it is: gdimm-cli status " + args[0]);
+        else if (!plan.NothingToDo) Console.WriteLine("Not applied yet: gdimm-cli apply " + args[0]);
+        return 0;
     }
 
     static int Rank(Manager manager, List<string> args)

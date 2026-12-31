@@ -89,6 +89,12 @@ public sealed class Plan
     public List<string> Notes { get; } = [];
     public List<AppliedMod> NewApplied { get; init; } = [];
     internal List<FileAction> Actions { get; } = [];
+    /// <summary>The mods that are switched on and were left out of this plan because a game update changed files they replace.</summary>
+    public IReadOnlyList<HeldMod> Held { get; internal set; } = [];
+    /// <summary>Mods that are switched off and go out with this plan, or are out already, and are held all the same for when they are switched on again.</summary>
+    internal IReadOnlyList<HeldMod> HeldOff { get; set; } = [];
+    /// <summary>The game was updated since its records were written, and the update left the files alone that mods replace (Manager.NoteUpdate).</summary>
+    internal bool LeftAlone { get; set; }
     /// <summary>The records this plan was made from (GameState.Stamp).</summary>
     internal string StateStamp { get; set; } = "";
     internal Dictionary<string, FileEntry?> EntryUpdates { get; } = [];
@@ -227,7 +233,7 @@ public static class Planner
         }
     }
 
-    static bool Holds(Condition? when, GameContext ctx, EnabledMod mod)
+    internal static bool Holds(Condition? when, GameContext ctx, EnabledMod mod)
     {
         if (when is null) return true;
         if (when.Platforms is { Count: > 0 } platforms && !platforms.Contains(ctx.Platform)) return false;

@@ -11,6 +11,8 @@ public sealed class GameContext
     public string Platform { get; }
     public string? PrefixDir { get; }
     public string? BuildId { get; }
+    /// <summary>When Steam last finished updating the game; null for a game that isn't Steam's, or when Steam doesn't say.</summary>
+    public DateTime? UpdatedAt { get; init; }
     public string StateDir => Path.Combine(GameDir, ".gdimm");
 
     public GameContext(GameRef game, string gameDir, string platform, string? prefixDir, string? buildId)
@@ -58,13 +60,14 @@ public sealed class GameContext
             if (!Directory.Exists(chosenDir)) { whyNot = $"The folder chosen for {game.Name} is gone: {chosenDir}"; return null; }
             dir = chosenDir;
         }
+        DateTime? updatedAt = null;
         if (game.SteamAppId is { } appId)
         {
             var steam = Steam.Games().FirstOrDefault(g => g.AppId == appId);
             if (steam is not null)
             {
                 dir ??= steam.Dir;
-                if (SamePath(dir, steam.Dir)) buildId = steam.BuildId;
+                if (SamePath(dir, steam.Dir)) (buildId, updatedAt) = (steam.BuildId, steam.UpdatedAt);
             }
         }
         if (dir is null)
@@ -101,7 +104,7 @@ public sealed class GameContext
                 if (string.IsNullOrEmpty(prefix)) prefix = game.SteamAppId is { } id ? Steam.ProtonPrefix(id) : null;
             }
         }
-        return new GameContext(game, dir, platform, prefix, buildId);
+        return new GameContext(game, dir, platform, prefix, buildId) { UpdatedAt = updatedAt };
     }
 
     /// <summary>

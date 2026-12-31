@@ -332,7 +332,7 @@ public class RewrittenTests
         var plan = game.Plan("a.mod");
         Assert.Contains(plan.Notes, n => n.Contains("counts as the game's own"));
         game.Box.Manager.Apply(plan);
-        Assert.Equal("modded engine", game.Read("engine.dll"));
+        Assert.Equal(recorded ? "engine v2" : "modded engine", game.Read("engine.dll"));      // after an update the mod is held: HoldTests
         game.Apply();
         Assert.Equal("engine v2", game.Read("engine.dll"));
     }

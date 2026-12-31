@@ -78,7 +78,11 @@ public sealed class VdfNode
     }
 }
 
-public sealed record SteamGame(int AppId, string Name, string Dir, string BuildId, string Library);
+public sealed record SteamGame(int AppId, string Name, string Dir, string BuildId, string Library)
+{
+    /// <summary>When Steam last finished installing or updating it, as its record says; null when it doesn't.</summary>
+    public DateTime? UpdatedAt { get; init; }
+}
 
 public static class Steam
 {
@@ -196,7 +200,10 @@ public static class Steam
                     if (string.IsNullOrEmpty(installDir)) continue;
                     var dir = Path.Combine(library, "steamapps", "common", installDir);
                     if (!Directory.Exists(dir)) continue;
-                    games.TryAdd(appId, new SteamGame(appId, state["name"]?.Value ?? installDir, dir, state["buildid"]?.Value ?? "", library));
+                    games.TryAdd(appId, new SteamGame(appId, state["name"]?.Value ?? installDir, dir, state["buildid"]?.Value ?? "", library)
+                    {
+                        UpdatedAt = long.TryParse(state["LastUpdated"]?.Value, out var seconds) && seconds > 0 ? DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime : null,
+                    });
                 }
                 catch (Exception e) when (e is IOException or GdimmException or UnauthorizedAccessException) { }
             }
