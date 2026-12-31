@@ -14,7 +14,11 @@ static class Program
         FOR PLAYERS
           gdimm-cli games                      the games on this PC that have mods in the list
           gdimm-cli add FILE...                add mods (.gdimod files, or a zip of them) and plugins (.gdiplugin)
+          gdimm-cli add URL...                 the same from an address: one of those files, a feed.json, or a GitHub
+                                               repository (its latest release). Shows what it found and asks first. With
+                                               --yes it adds mods; a plugin is a program, and needs --trust-plugins as well
           gdimm-cli updates [--install]        look for newer versions of your mods and plugins; with --install, get them
+                                               (mods only: a plugin's newer version needs --trust-plugins as well)
           gdimm-cli update-check               whether there is a newer GDIMM, and where. It only looks. Ends with 0 when
                                                there is none, 1 when there is one, 2 when it couldn't tell
           gdimm-cli list [GAME]                the mods and whether each is on
@@ -126,16 +130,23 @@ static class Program
             {
                 case "games": return Games(manager);
                 case "add":
+                {
+                    var trust = Flag(args, "--trust-plugins");
                     if (args.Count == 0) throw new GdimmException("add: name the mod files");
+                    var code = 0;
                     foreach (var file in args)
-                        foreach (var result in manager.Add(file)) Console.WriteLine(result.Message);
-                    return 0;
+                    {
+                        if (FromAddress.IsAddress(file)) code = Math.Max(code, AddFrom(manager, file, trust).GetAwaiter().GetResult());
+                        else foreach (var result in manager.Add(file)) Console.WriteLine(result.Message);
+                    }
+                    return code;
+                }
                 case "list": return List(manager, args);
                 case "plugins":
                     foreach (var plugin in manager.Plugins()) Console.WriteLine($"{plugin.Id,-28} {plugin.Version,-12} {plugin.Name}  (for {plugin.Game.Name})");
                     if (manager.Plugins().Count == 0) Console.WriteLine("No plugins.");
                     return 0;
-                case "updates": return CheckUpdates(manager, Flag(args, "--install"));
+                case "updates": return CheckUpdates(manager, Flag(args, "--install"), Flag(args, "--trust-plugins"));
                 case "on" or "off" or "set" or "alloff" or "apply": return Switch(manager, command, args);
                 case "revert": return RevertGame(manager, args, Flag(args, "--put-back"), Flag(args, "--verify"));
                 case "status": return Status(manager, args);
@@ -366,15 +377,68 @@ static class Program
         return newer is null ? 0 : 1;
     }
 
-    static int CheckUpdates(Manager manager, bool install)
+    /// <summary>Adds what is at an address, after showing it. Ends with 1 when something was left out that nobody said no to.</summary>
+    static async Task<int> AddFrom(Manager manager, string address, bool trustPlugins)
     {
-        var (found, problems) = Updates.Check(manager.NewestOfEach(), manager.Plugins()).GetAwaiter().GetResult();
+        var code = 0;
+        // the same question before the download, where the address tells all there is to know, and after it where it didn't
+        List<Offered> Choose(IEnumerable<Offered> items)
+        {
+            var chosen = new List<Offered>();
+            foreach (var item in items)
+            {
+                var (have, needed) = item.Have(manager);
+                Console.WriteLine($"{item.Label}\n  {item.Facts}{(have is null ? "" : "\n  " + have)}");
+                if (item.Kind == "plugin") Console.WriteLine("  " + FromAddress.Warning);
+                if (_dryRun) chosen.Add(item);
+                else if (_yes && item.Kind == "plugin" && !trustPlugins)
+                {
+                    Console.Error.WriteLine($"  Not added: --yes alone doesn't add a plugin. If you know who made it, say --trust-plugins as well.");
+                    code = 1;
+                }
+                else if (_yes ? needed : Agreed(!item.Described ? "  Download it?" : item.Kind == "plugin" ? "  Add this plugin?" : "  Add it?")) chosen.Add(item);
+            }
+            return chosen;
+        }
+
+        var found = await FromAddress.Look(address);
+        var asked = found.Files.Count > 1 || found.Files[0].Described;
+        var chosen = asked ? Choose(found.Files) : found.Files;
+        if (_dryRun && chosen.All(c => c.Described) || chosen.Count == 0)
+        {
+            Console.WriteLine(_dryRun ? "Nothing was downloaded or added (--dry-run)." : "Nothing was added.");
+            return code;
+        }
+        using var place = new FromAddress.Landing(manager.DownloadsDir);
+        foreach (var item in chosen) Console.WriteLine($"Downloading {item.Label}{(item.Size > 0 ? $" ({ByteSize.Of(item.Size)})" : "")} from {item.Where}…");
+        var (here, problems) = await FromAddress.Get(chosen, place);
+        foreach (var problem in problems) Console.Error.WriteLine(problem);
+        if (problems.Count > 0) code = 1;
+        var sure = here.Where(h => h.AsSaid).ToList();
+        if (here.Count > sure.Count) sure.AddRange(Choose(here.Where(h => !h.AsSaid)));
+        if (_dryRun) Console.WriteLine("Nothing was added (--dry-run).");
+        else if (sure.Count == 0) Console.WriteLine("Nothing was added.");
+        else
+            foreach (var result in sure.SelectMany(item => manager.Add(item.File!)))
+                Console.WriteLine(result.Message + (manager.RememberSource(result, found.Again) is { } once ? " " + once : ""));
+        return code;
+    }
+
+    static int CheckUpdates(Manager manager, bool install, bool trustPlugins)
+    {
+        var (found, problems) = Updates.Check(manager.NewestOfEach(), manager.Plugins(), manager.SourceOf).GetAwaiter().GetResult();
         foreach (var problem in problems) Console.Error.WriteLine("note: " + problem);
         if (found.Count == 0) Console.WriteLine("Nothing newer than what you have.");
         foreach (var item in found)
         {
             Console.WriteLine($"{item.Name}: {item.Current} → {item.Version}   ({item.GameName})");
             if (!install) continue;
+            if (item.Kind == "plugin" && !trustPlugins)
+            {
+                // a plugin is a program: a newer one is as much a decision as the first was
+                Console.WriteLine("  Not installed: a plugin is only updated with  gdimm-cli updates --install --trust-plugins");
+                continue;
+            }
             var file = Updates.Download(item, manager.DownloadsDir).GetAwaiter().GetResult();
             foreach (var result in manager.Add(file)) Console.WriteLine("  " + result.Message);
             File.Delete(file);
@@ -771,6 +835,7 @@ static class Program
                               (releasedAs is not null ? " --bump patch   (" + manifest.Version + " is already out)" : ""));
         else if (release) Console.WriteLine($"  Released. {Path.GetFileName(LedgerFile(dir))} records it: commit that file with the mod.");
         ArtNotes(package.Manifest.Game, package.ReadFile);
+        foreach (var unused in package.Unused()) Console.WriteLine("  note: " + unused);
         if (hint is not null) Console.WriteLine("\nnote: " + hint);
         return 0;
     }

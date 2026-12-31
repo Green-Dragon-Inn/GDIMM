@@ -79,7 +79,7 @@ public partial class MainWindow
     /// <summary>Something would be cut short by starting again: an Apply, here or in another GDIMM, a download, a plugin's work.</summary>
     bool InTheMiddle()
     {
-        if (_applying || _downloads.Any(d => d.State == "running") || _manager.Plugins().Any(p => _plugins.Busy(p.Id))) return true;
+        if (_applying || _fromStop is not null || _downloads.Any(d => d.State == "running") || _manager.Plugins().Any(p => _plugins.Busy(p.Id))) return true;
         foreach (var game in _manager.Games())
         {
             try

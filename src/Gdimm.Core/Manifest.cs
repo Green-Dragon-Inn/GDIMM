@@ -103,12 +103,21 @@ public sealed record TargetPath(string Root, string Rel)
 
     public TargetPath Combine(string relative) => new(Root, Rel.Length == 0 ? relative : Rel + "/" + relative);
 
+    /// <summary>". Did you mean {game}?" for a folder that isn't one; nothing when none is like it.</summary>
+    static string Nearest(string name)
+    {
+        var word = Regex.Replace(name.ToLowerInvariant(), "[^a-z]", "");
+        // {gamedir}, {docs}, {mydocuments}: more than a slip, and still clear
+        var root = Roots.FirstOrDefault(r => r == word) ?? KnownKeys.Nearest(word, Roots) ?? (word.Length < 3 ? null : Roots.FirstOrDefault(r => r != "data" && word.Contains(r) || r.StartsWith(word[..3], StringComparison.Ordinal)));
+        return root is null ? "" : $". Did you mean {{{root}}}?";
+    }
+
     public static TargetPath Parse(string text, bool allowRootItself = false)
     {
-        var match = Regex.Match(text, @"^\{([a-z]+)\}(?:[/\\](.*))?$", RegexOptions.Singleline);
+        var match = Regex.Match(text, @"^\{([^{}/\\]+)\}(?:[/\\](.*))?$", RegexOptions.Singleline);
         if (!match.Success) throw new GdimmException($"'{text}': a path starts with the folder it is in, like {{game}}/bin/file.dll");
         var root = match.Groups[1].Value;
-        if (!Roots.Contains(root)) throw new GdimmException($"'{text}': unknown folder {{{root}}} (known: {string.Join(", ", Roots.Select(r => "{" + r + "}"))})");
+        if (!Roots.Contains(root)) throw new GdimmException($"'{text}': unknown folder {{{root}}}{Nearest(root)} (known: {string.Join(", ", Roots.Select(r => "{" + r + "}"))})");
         var rel = match.Groups[2].Success ? PathRules.Normalize(match.Groups[2].Value, text) : "";
         if (rel.Length == 0 && !allowRootItself) throw new GdimmException($"'{text}': name a file or folder inside {{{root}}}");
         return new TargetPath(root, rel);
@@ -238,7 +247,7 @@ public sealed class Manifest
     public string? Updates { get; init; }
     public required JsonObject Json { get; init; }
 
-    public static readonly Regex IdPattern = new(@"^[a-z0-9][a-z0-9._-]{1,63}$");
+    public static readonly Regex IdPattern = new(@"^[a-z0-9][a-z0-9._-]{1,63}\z");      // \z and not $: a line break at the end is no part of an id
 
     /// <param name="making">for whoever makes the mod: a key the format doesn't know is a mistake, not something to leave alone</param>
     public static Manifest Parse(string json, string shownAs, bool making = false)
@@ -255,7 +264,11 @@ public sealed class Manifest
         if (node is not JsonObject root) throw new GdimmException($"{shownAs}: expected a JSON object");
         var reader = new Reader();
         var manifest = reader.Read(root);
-        if (making && reader.FormatIs(root, ManagerInfo.Format)) KnownKeys.Check(root, plugin: false, reader.Error);
+        if (making && reader.FormatIs(root, ManagerInfo.Format))
+        {
+            KnownKeys.Check(root, plugin: false, reader.Error);
+            KnownKeys.CheckSettings(root, reader.Errors);
+        }
         // an older manager passes these over in silence (and the mod then does something else there), or reads them as a mistake of the file
         if (making && manifest is not null)
         {
@@ -276,6 +289,23 @@ public sealed class Manifest
         if (reader.Errors.Count > 0)
             throw new GdimmException($"{shownAs} has {(reader.Errors.Count == 1 ? "a problem" : reader.Errors.Count + " problems")}:\n  " + string.Join("\n  ", reader.Errors));
         return manifest!;
+    }
+
+    /// <summary>
+    /// A name as it can be shown and printed: no control characters, none that turn the direction of the text round, and
+    /// not endless. It comes from whoever made the file, and since 0.8.5 that can be whoever is behind a pasted address.
+    /// </summary>
+    internal static string Clean(string text)
+    {
+        var clean = new System.Text.StringBuilder();
+        foreach (var rune in text.Trim().EnumerateRunes())
+        {
+            if (clean.Length >= 100) return clean + "…";
+            if (System.Text.Rune.GetUnicodeCategory(rune) is System.Globalization.UnicodeCategory.Control or System.Globalization.UnicodeCategory.Format
+                or System.Globalization.UnicodeCategory.LineSeparator or System.Globalization.UnicodeCategory.ParagraphSeparator) continue;
+            clean.Append(rune);
+        }
+        return clean.ToString();
     }
 
     internal sealed class Reader
@@ -405,7 +435,7 @@ public sealed class Manifest
             if (root["build"] is JsonObject build) commit = Str(build, "commit", "build.");
             return new Manifest
             {
-                Id = id, Name = name.Trim(), Version = version,
+                Id = id, Name = Clean(name), Version = version,
                 Authors = StrList(root, "authors", ""),
                 Description = Str(root, "description", "") ?? "",
                 Changes = StrList(root, "changes", ""),
@@ -577,7 +607,7 @@ public sealed class Manifest
                         {
                             foreach (var s in so)
                             {
-                                if (settings.All(d => d.Id != s.Key)) Error(where + "when.setting", $"there is no setting '{s.Key}'");
+                                if (settings.All(d => d.Id != s.Key)) Error(where + "when.setting", KnownKeys.NoSetting(s.Key, settings.Select(x => x.Id)));
                                 wanted[s.Key] = Scalar(s.Value);
                             }
                         }
@@ -717,7 +747,7 @@ public sealed class Manifest
                                 {
                                     var value = Scalar(kv.Value);
                                     foreach (Match m in Regex.Matches(value, @"\{setting\.([A-Za-z0-9_]+)\}"))
-                                        if (settings.All(s => s.Id != m.Groups[1].Value)) Error($"{where}set.{section.Key}.{kv.Key}", $"there is no setting '{m.Groups[1].Value}'");
+                                        if (settings.All(s => s.Id != m.Groups[1].Value)) Error($"{where}set.{section.Key}.{kv.Key}", KnownKeys.NoSetting(m.Groups[1].Value, settings.Select(d => d.Id)));
                                     set.Add((section.Key, kv.Key, value));
                                 }
                             }
@@ -738,7 +768,7 @@ public sealed class Manifest
                             if (line.Trim().Length == 0 || line.Contains('\n') || line.Contains('\r')) Error(where + "add", $"'{line}' must be one line with something in it");
                             if (section is not null && line.TrimStart().StartsWith('[')) Error(where + "add", $"'{line}' would begin another section: name that one in \"section\"");
                             foreach (Match m in Regex.Matches(line, @"\{setting\.([A-Za-z0-9_]+)\}"))
-                                if (settings.All(s => s.Id != m.Groups[1].Value)) Error(where + "add", $"there is no setting '{m.Groups[1].Value}'");
+                                if (settings.All(s => s.Id != m.Groups[1].Value)) Error(where + "add", KnownKeys.NoSetting(m.Groups[1].Value, settings.Select(d => d.Id)));
                         }
                         var create = true;
                         if (o["create"] is { } make && !(make is JsonValue mv && mv.TryGetValue(out create))) Error(where + "create", "must be true or false");
@@ -775,7 +805,7 @@ public sealed class Manifest
                                 if (text is not null && !textOk) { Error(ew + "text", "only an added entry can be a text; a replaced one comes from a file"); continue; }
                                 if (text is not null)
                                     foreach (Match m in Regex.Matches(text, @"\{setting\.([A-Za-z0-9_]+)\}"))
-                                        if (settings.All(st => st.Id != m.Groups[1].Value)) Error(ew + "text", $"there is no setting '{m.Groups[1].Value}'");
+                                        if (settings.All(st => st.Id != m.Groups[1].Value)) Error(ew + "text", KnownKeys.NoSetting(m.Groups[1].Value, settings.Select(d => d.Id)));
                                 var packed = Str(eo, "packed", ew);
                                 if (packed is not (null or "deflate")) Error(ew + "packed", "can only be \"deflate\": the file is already compressed the way a zip stores it. Leave it out for an ordinary file");
                                 if (packed is not null && text is not null) Error(ew + "packed", "is for a file, not for a text");

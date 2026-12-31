@@ -32,7 +32,8 @@ public static class SelfUpdate
     internal const long LargestArchive = 300L << 20;
     const long LargestProgram = 500L << 20;
     const int LargestAnswer = 1 << 20, LargestSums = 64 << 10, LargestSignature = 64 << 10;
-    static readonly TimeSpan Patience = TimeSpan.FromSeconds(20), LongestDownload = TimeSpan.FromHours(1);
+    internal static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
+    static readonly TimeSpan LongestDownload = TimeSpan.FromHours(1);
 
     // no cookies: GitHub's download pages hand some out, and they would be sent back. Where an answer leads on to is looked at in Get
     static readonly HttpClient Http = MakeClient();
@@ -49,7 +50,7 @@ public static class SelfUpdate
     /// whoever can set an environment variable for the program can already run programs as the player. And what comes from there
     /// must be signed with a built-in key all the same; the tests hand theirs over in code.
     /// </summary>
-    static string? OtherPlace => Environment.GetEnvironmentVariable("GDIMM_RELEASES") is { Length: > 0 } other ? other.TrimEnd('/') : null;
+    internal static string? OtherPlace => Environment.GetEnvironmentVariable("GDIMM_RELEASES") is { Length: > 0 } other ? other.TrimEnd('/') : null;
 
     /// <summary>GitHub by https and nothing else; or the one server that GDIMM_RELEASES names, by https or on this PC.</summary>
     internal static bool Allowed(Uri address)
@@ -62,11 +63,14 @@ public static class SelfUpdate
     }
 
     /// <summary>Asks for an address, and goes where the answer leads on to, looking at every step first.</summary>
-    static async Task<HttpResponseMessage> Get(Uri address, CancellationToken cancel)
+    /// <param name="allowed">for what isn't the manager's own (FromAddress): which addresses may be asked</param>
+    internal static async Task<HttpResponseMessage> Get(Uri address, CancellationToken cancel, Func<Uri, bool>? allowed = null)
     {
         for (var step = 0; step < 6; step++)
         {
-            if (!Allowed(address)) throw new HttpRequestException($"{address.GetLeftPart(UriPartial.Authority)} is not a place GDIMM gets its updates from");
+            if (!(allowed ?? Allowed)(address))
+                throw new HttpRequestException(allowed is null ? $"{address.GetLeftPart(UriPartial.Authority)} is not a place GDIMM gets its updates from"
+                    : $"it leads on to {address.Scheme}://{address.IdnHost}, and only https addresses without a name or password in them are used");
             var response = await Http.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, cancel);
             if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308) || response.Headers.Location is not { } next) return response;
             response.Dispose();
@@ -76,11 +80,11 @@ public static class SelfUpdate
     }
 
     /// <summary>A small file, whole. Null when there is none.</summary>
-    static async Task<byte[]?> GetSmall(Uri address, int most, CancellationToken cancel)
+    internal static async Task<byte[]?> GetSmall(Uri address, int most, CancellationToken cancel, Func<Uri, bool>? allowed = null)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         limit.CancelAfter(Patience);
-        using var response = await Get(address, limit.Token);
+        using var response = await Get(address, limit.Token, allowed);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
         await using var input = await response.Content.ReadAsStreamAsync(limit.Token);
@@ -90,7 +94,7 @@ public static class SelfUpdate
     }
 
     /// <summary>What went wrong, as a sentence among others.</summary>
-    static string Said(Exception e) => e is OperationCanceledException ? "there was no answer in time." : e.Message.TrimEnd('.', ' ') + ".";
+    internal static string Said(Exception e) => e is OperationCanceledException ? "there was no answer in time." : e.Message.TrimEnd('.', ' ') + ".";
 
     // ---- is there a newer one
 

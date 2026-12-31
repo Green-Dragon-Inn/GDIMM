@@ -7,6 +7,9 @@ namespace Gdimm.Core;
 /// <summary>A newer version of a mod or plugin that its feed announces.</summary>
 public sealed record Available(string Kind, string Id, string Name, ModVersion Version, ModVersion Current, string Url, string? Sha256, long Size, string GameKey, string GameName)
 {
+    /// <summary>Set when it was found by asking the address it was once installed from (FromAddress): then it is fetched by those rules.</summary>
+    internal Offered? Pasted { get; init; }
+
     public string FileName
     {
         get
@@ -18,6 +21,9 @@ public sealed record Available(string Kind, string Id, string Name, ModVersion V
         }
     }
 }
+
+/// <summary>One line of a feed. Url is as it stands there; the name and the game are what the feed calls them.</summary>
+record FeedEntry(string Kind, string Id, string Name, ModVersion Version, string? Game, string Url, string? Sha256, long Size);
 
 /// <summary>
 /// Updates work without a server of our own. Whoever makes mods keeps a small "feed" file next to the mod files, anywhere
@@ -40,8 +46,10 @@ public static class Updates
     static string LocalPath(string address) => Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.IsFile ? uri.LocalPath : address;
 
     /// <summary>The address a feed entry's "url" stands for: as it is when complete, else next to the feed.</summary>
-    static string Resolve(string feed, string url)
+    internal static string Resolve(string feed, string url)
     {
+        // a file that is uploaded to a GitHub release gets dots for the spaces in its name
+        if (!IsWeb(url) && FromAddress.InRelease(feed)) url = url.Replace(' ', '.');
         if (IsWeb(url) || Path.IsPathRooted(url) || url.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) return url;
         if (IsWeb(feed)) return new Uri(new Uri(feed), string.Join('/', url.Split('/').Select(Uri.EscapeDataString))).ToString();
         return Path.Combine(Path.GetDirectoryName(LocalPath(feed)) ?? "", url);
@@ -59,7 +67,12 @@ public static class Updates
         {
             throw new GdimmException($"Couldn't read {address}: {e.Message}");
         }
-        var entries = new List<(string, string, ModVersion, string, string?, long)>();
+        return [.. Parse(text, address).Select(e => (e.Kind, e.Id, e.Version, Resolve(address, e.Url), e.Sha256, e.Size))];
+    }
+
+    internal static List<FeedEntry> Parse(string text, string address)
+    {
+        var entries = new List<FeedEntry>();
         try
         {
             if (JsonNode.Parse(text) is not JsonObject root || root["format"]?.GetValue<string>() != ManagerInfo.FeedFormat) throw new JsonException();
@@ -70,10 +83,10 @@ public static class Updates
                 var id = o["id"]?.GetValue<string>();
                 var url = o["url"]?.GetValue<string>();
                 if (id is null || url is null || !ModVersion.TryParse(o["version"]?.GetValue<string>(), out var version)) continue;
-                entries.Add((kind, id, version, Resolve(address, url), o["sha256"]?.GetValue<string>(), o["size"]?.GetValue<long>() ?? 0));
+                entries.Add(new(kind, id, o["name"]?.GetValue<string>() ?? id, version, o["game"]?.GetValue<string>(), url, o["sha256"]?.GetValue<string>(), o["size"]?.GetValue<long>() ?? 0));
             }
         }
-        catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException)
+        catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException or ArgumentException)
         {
             throw new GdimmException($"{address} is not a GDIMM feed (made with: gdimm-cli feed FOLDER).");
         }
@@ -81,15 +94,38 @@ public static class Updates
     }
 
     /// <summary>Asks every feed that the installed mods and plugins name, once each. Feeds that can't be read are reported, not fatal.</summary>
-    public static async Task<(List<Available> Found, List<string> Problems)> Check(IEnumerable<Package> mods, IEnumerable<PluginInfo> plugins, CancellationToken cancel = default)
+    /// <param name="source">for one that names no feed: the address it was installed from (Manager.SourceOf), which is asked instead</param>
+    public static async Task<(List<Available> Found, List<string> Problems)> Check(IEnumerable<Package> mods, IEnumerable<PluginInfo> plugins, Func<string, string, string, string?>? source = null, CancellationToken cancel = default)
     {
         var wanted = new List<(string Kind, string Id, string Name, ModVersion Current, string Feed, GameRef Game)>();
         foreach (var mod in mods)
             if (mod.Manifest.Updates is { } feed) wanted.Add(("mod", mod.Manifest.Id, mod.Manifest.Name, mod.Manifest.Version, feed, mod.Manifest.Game));
         foreach (var plugin in plugins)
             if (plugin.Updates is { } feed) wanted.Add(("plugin", plugin.Id, plugin.Name, plugin.Version, feed, plugin.Game));
+        var pasted = new List<(string Kind, string Id, string Name, ModVersion Current, string From, GameRef Game)>();
+        foreach (var mod in mods)
+            if (mod.Manifest.Updates is null && source?.Invoke("mod", mod.Manifest.Id, mod.Manifest.Game.Key) is { } from) pasted.Add(("mod", mod.Manifest.Id, mod.Manifest.Name, mod.Manifest.Version, from, mod.Manifest.Game));
+        foreach (var plugin in plugins)
+            if (plugin.Updates is null && source?.Invoke("plugin", plugin.Id, plugin.Game.Key) is { } from) pasted.Add(("plugin", plugin.Id, plugin.Name, plugin.Version, from, plugin.Game));
         var found = new List<Available>();
         var problems = new List<string>();
+        foreach (var group in pasted.GroupBy(p => p.From))
+        {
+            try
+            {
+                var there = await FromAddress.Look(group.Key, cancel);
+                foreach (var have in group)
+                {
+                    var newest = there.Files.Select(f => (File: f, Version: f.VersionOf(have.Kind, have.Id, have.Name))).Where(f => f.Version is { Label: null }).OrderByDescending(f => f.Version).FirstOrDefault();
+                    if (newest.Version is { } version && version > have.Current)
+                        found.Add(new Available(have.Kind, have.Id, have.Name, version, have.Current, newest.File.Url, newest.File.Sha256, newest.File.Size, have.Game.Key, have.Game.Name) { Pasted = newest.File });
+                }
+            }
+            catch (GdimmException e)
+            {
+                problems.Add(e.Message);
+            }
+        }
         foreach (var group in wanted.GroupBy(w => w.Feed))
         {
             List<(string Kind, string Id, ModVersion Version, string Url, string? Sha256, long Size)> entries;
@@ -117,6 +153,16 @@ public static class Updates
     {
         Directory.CreateDirectory(folder);
         var target = Path.Combine(folder, item.FileName);
+        if (item.Pasted is { } pasted)
+        {
+            using var place = new FromAddress.Landing(folder);
+            var (here, problems) = await FromAddress.Get([pasted], place, progress is null ? null : (_, done, total) => progress(done, total), cancel);
+            if (problems.Count > 0) throw new GdimmException(problems[0]);
+            // the same id for another game is another maker's mod, not a newer version of this one
+            if (here[0].Kind != item.Kind || here[0].Id != item.Id || !item.Version.Equals(here[0].Version) || here[0].GameKey is { } forGame && forGame != item.GameKey) throw new GdimmException($"What was downloaded as {item.Name} {item.Version} is {here[0].Name} {here[0].Version} instead. It was deleted.");
+            File.Move(here[0].File!, target, overwrite: true);
+            return target;
+        }
         var partial = target + ".part";
         try
         {
@@ -174,19 +220,19 @@ public static class Updates
     /// </summary>
     public static (string File, int Count) WriteFeed(string folder, string? outputFile, string? baseUrl)
     {
-        var newest = new Dictionary<string, (string Kind, string Id, string Name, ModVersion Version, string File)>(StringComparer.Ordinal);
+        var newest = new Dictionary<string, (string Kind, string Id, string Name, ModVersion Version, string Game, string File)>(StringComparer.Ordinal);
         foreach (var file in Directory.EnumerateFiles(folder).OrderBy(f => f, StringComparer.Ordinal))
         {
-            (string Kind, string Id, string Name, ModVersion Version, string File) entry;
+            (string Kind, string Id, string Name, ModVersion Version, string Game, string File) entry;
             if (file.EndsWith(ManagerInfo.PackageExtension, StringComparison.OrdinalIgnoreCase))
             {
                 var package = Package.Open(file);
-                entry = ("mod", package.Manifest.Id, package.Manifest.Name, package.Manifest.Version, file);
+                entry = ("mod", package.Manifest.Id, package.Manifest.Name, package.Manifest.Version, package.Manifest.Game.Name, file);
             }
             else if (file.EndsWith(ManagerInfo.PluginExtension, StringComparison.OrdinalIgnoreCase))
             {
                 var plugin = PluginInfo.Open(file);
-                entry = ("plugin", plugin.Id, plugin.Name, plugin.Version, file);
+                entry = ("plugin", plugin.Id, plugin.Name, plugin.Version, plugin.Game.Name, file);
             }
             else continue;
             if (entry.Version.Label is not null) continue;      // test builds are not announced
@@ -199,7 +245,7 @@ public static class Updates
             var name = Path.GetFileName(entry.File);
             packages.Add((JsonNode)new JsonObject
             {
-                ["kind"] = entry.Kind, ["id"] = entry.Id, ["name"] = entry.Name, ["version"] = entry.Version.ToString(),
+                ["kind"] = entry.Kind, ["id"] = entry.Id, ["name"] = entry.Name, ["version"] = entry.Version.ToString(), ["game"] = entry.Game,
                 ["url"] = baseUrl is null ? name : baseUrl.TrimEnd('/') + "/" + Uri.EscapeDataString(name),
                 ["sha256"] = Hashing.Sha256File(entry.File), ["size"] = new FileInfo(entry.File).Length,
             });

@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Gdimm.Core;
 
@@ -217,6 +218,7 @@ public sealed class Package
                 else if (def.Normalize(value) != value) yield return $"a step's \"when\" compares the setting '{id}' with '{value}': write the key's code there, \"{def.Normalize(value)}\"";
             }
         }
+        foreach (var overwritten in Overwritten()) yield return overwritten;
         foreach (var id in Manifest.Requires.Select(r => r.Id).Concat(Manifest.Conflicts))
             if (!Manifest.IdPattern.IsMatch(id)) yield return $"requires or conflicts names '{id}', which can't be the id of a mod (2-64 of a-z 0-9 . _ -)";
         foreach (var id in Manifest.Overrides)
@@ -227,6 +229,68 @@ public sealed class Package
         }
         if (Manifest.Conflicts.Contains(Manifest.Id)) yield return "conflicts names the mod itself, so it could never be switched on";
     }
+
+    /// <summary>
+    /// Copy steps that put different files in one place: the later one's is the one that is there, and nothing would say so.
+    /// Two steps that are never both done are fine, and so is a step that is done in fewer cases than the one before it:
+    /// that is the way to write "this file, but another one when …".
+    /// </summary>
+    IEnumerable<string> Overwritten()
+    {
+        string[] all = ["windows", "proton", "linux"];
+        IReadOnlyList<string> On(CopyOp op) => op.When?.Platforms is { Count: > 0 } platforms ? platforms : all;
+        IReadOnlyDictionary<string, string> With(CopyOp op) => op.When?.Settings ?? new Dictionary<string, string>();
+        bool BothDone(CopyOp a, CopyOp b) => On(a).Intersect(On(b)).Any() && With(a).All(s => !With(b).TryGetValue(s.Key, out var other) || other == s.Value);
+        bool Within(CopyOp a, CopyOp b) => On(a).All(On(b).Contains) && With(b).All(s => With(a).TryGetValue(s.Key, out var same) && same == s.Value);
+
+        var before = new Dictionary<string, List<(int Step, PayloadFile File)>>(StringComparer.Ordinal);
+        var pairs = new Dictionary<(int, int), (string First, int Count)>();
+        var steps = Manifest.Install.OfType<CopyOp>().ToList();
+        for (var step = 0; step < steps.Count; step++)
+        {
+            var op = steps[step];
+            foreach (var (file, relative) in Expand(op.From))
+            {
+                var target = (relative.Length == 0 ? op.To : op.To.Combine(relative)).ToString();      // as it is spelled: "pack" has a message of its own for capitals
+                if (!before.TryGetValue(target, out var there)) before[target] = there = [];
+                foreach (var (at, other) in there)
+                {
+                    if (other.Sha256 == file.Sha256 || !BothDone(steps[at], op) || Within(op, steps[at]) && !Within(steps[at], op)) continue;
+                    pairs[(at, step)] = pairs.TryGetValue((at, step), out var known) ? (known.First, known.Count + 1) : ($"'{other.Path}' and '{file.Path}' are different files, and both are copied to {target}", 1);
+                }
+                there.Add((step, file));
+            }
+        }
+        foreach (var (first, count) in pairs.Values)
+            yield return $"{first}{(count > 1 ? $" (and so it is with {count - 1} more of these two steps' files)" : "")}. Only the later one would be there: take one out, or say in each step's \"when\" when it is done";
+    }
+
+    /// <summary>For whoever makes the mod: what is in it and does nothing. It may be meant, so it is no reason to refuse the mod.</summary>
+    public IReadOnlyList<string> Unused()
+    {
+        var notes = new List<string>();
+        var written = Manifest.Install.SelectMany(op => op switch
+        {
+            IniOp ini => ini.Set.Select(s => s.Value),
+            LinesOp lines => lines.Add,
+            ArchiveOp archive => archive.Add.Select(e => e.Text).OfType<string>(),
+            _ => [],
+        }).ToList();
+        var settings = Manifest.Settings.Select(s => s.Id)
+            .Where(id => !Manifest.Install.Any(op => op.When?.Settings?.ContainsKey(id) == true) && !written.Any(text => text.Contains("{setting." + id + "}", StringComparison.Ordinal))).ToList();
+        if (settings.Count > 0)
+            notes.Add($"no step uses the setting{(settings.Count == 1 ? "" : "s")} {string.Join(", ", settings.Select(id => $"'{id}'"))}: the player can change {(settings.Count == 1 ? "it" : "them")} and nothing happens. Write {{setting.{settings[0]}}} into a step, ask for it in a \"when\", or take {(settings.Count == 1 ? "it" : "them")} out.");
+
+        const int named = 3;
+        var files = Files.Keys.Where(f => !NamedByStep(Manifest, f) && Manifest.Docs.All(d => d.File != f) && Art.Values.All(a => a.Path != f) && !IsLicence(f)).Order(StringComparer.Ordinal).ToList();
+        if (files.Count > 0)
+            notes.Add($"no step uses {(files.Count == 1 ? "a file" : $"{files.Count} files")} of the package: {string.Join(", ", files.Take(named))}{(files.Count > named ? ", …" : "")}. Name {(files.Count == 1 ? "it in a step or in \"docs\", or leave it" : "them in a step or in \"docs\", or leave them")} out.");
+        return notes;
+    }
+
+    /// <summary>A licence goes with what it is about, and nothing has to use it.</summary>
+    static bool IsLicence(string path) =>
+        Regex.IsMatch(path[(path.LastIndexOf('/') + 1)..], @"^(licen[cs]es?|copying|notices?|third[ _-]?party[ _-]?(notices?|licen[cs]es?))([ ._-].*)?$", RegexOptions.IgnoreCase);
 
     /// <summary>Files of the package that a step can't use as they are. Applying says so too, but then it is a player who reads it.</summary>
     void CheckContents()

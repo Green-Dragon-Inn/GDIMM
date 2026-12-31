@@ -381,12 +381,30 @@ JSON file listing the newest release of each of its maker's mods with their hash
 reads it. `gdimm-cli feed FOLDER` writes one.
 
 - Anything that serves files can host it: a GitHub release, a web folder, a folder on a network
-  share. No API of any one site is used.
+  share. No API of any one site is used for a feed (GitHub's is asked only for a repository the player pasted that has no feed; see below).
 - The manager only ever fetches files. It sends nothing about the player or their games.
 - A download is announced, fetched and installed in three steps the player sees, and the new version
   goes into the game only with Apply. No mod updates itself.
-- There is no catalogue and no searching for mods. Finding a mod is still someone sending a file;
+- There is no catalogue and no searching for mods. Finding a mod is still someone sending a file or, since 0.8.5, an address;
   the feed is for the second version of it.
+
+**From an address** (0.8.5, FromAddress.cs). The player can paste an address under Downloads: a file, a
+feed, or a GitHub repository, which stands for its latest release (its feed.json, or else its .gdimod
+and .gdiplugin files). There is still no catalogue: somebody has to give the player the address. What
+is there is shown with its game, size and host before anything is added. Where the address can't say
+what a file is, the file is downloaded first and asked about then, and a file that isn't what was
+announced is asked about again. A plugin always needs a yes of its own, and that is never the
+highlighted button; on the command line `--yes` alone never adds one. The server is not trusted:
+https at every redirect, limits on size, number and time, files under names of ours, and a file opens
+only as the kind it came as. Nothing says who made a file, though: a mod or plugin is only as good as
+the address, which is why the manager's own updates are signed and these are asked about. A package
+that names no feed is looked for at the address it came from, from then on (config.json, "sources",
+by game and id: two games can each have a mod of one id from different makers); a link to one file
+can't be asked again, and the player is told so. The first address stays the one that is asked:
+another address that brings the same file, or a later version, doesn't take its place, and says so.
+What comes back from a remembered address has to be for the same game. On the command line a
+plugin's update needs `--trust-plugins` like its first install. Names from a package are cleaned of
+control and direction characters where they are read, because they are now shown from anywhere.
 
 **The manager itself** (0.8.4) is updated from its releases on GitHub. At start, at most once a day,
 and when the player asks, it sends one plain request with nothing in it but the program's name and
@@ -750,6 +768,18 @@ time: the journal is in use until the state is saved, a second Apply is refused,
 carried out against the records it was made from (it carries their hash), so one that was worked out
 before or while somebody else applied is refused and has to be made again. Before that, the second
 one took the first one's files for the game's own, and the saved originals were lost.
+
+**What a held mod looks like from outside, and what a maker is told** (0.8.5). A held mod is on and
+not in the game, which a plugin couldn't tell from one that waits for Apply. `GameMod` has `Held` and
+the manager's own sentence, as properties beside the record's constructor and not in it, because a
+compiled plugin asks for the constructor by its exact form. A hold is no unapplied change; its files
+still being in the game is. `pack` also refuses what would silently end up wrong in the game: a
+`{setting.x}` that is misspelt or stands where nothing is put in, and two copy steps of one mod that
+put different files in one place (a later step that is done in fewer cases than the earlier is
+allowed: that is how a setting swaps a file). What may be meant, a setting or a file that nothing
+uses, is only noted. And "Revert to the original game" refuses while the mods are in another Wine
+prefix, and while another manager is applying: the records are good then, but Revert took "can't be
+planned" for "can't be read" and moved them out with the saved originals.
 
 ## Back to the original game
 

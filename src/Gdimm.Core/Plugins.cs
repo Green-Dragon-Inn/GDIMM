@@ -98,7 +98,7 @@ public sealed class PluginInfo
         foreach (var file in files.Values.Where(f => !pictures.Contains(f.Path)).OrderBy(f => f.Path, StringComparer.Ordinal)) hash.Append(file.Path).Append('|').Append(file.Size).Append('|').Append(file.Sha256).Append('\n');
         return new PluginInfo
         {
-            Id = id, Name = name.Trim(), Version = version!, Authors = reader.StrList(root, "authors", ""), Description = reader.Str(root, "description", "") ?? "",
+            Id = id, Name = Manifest.Clean(name), Version = version!, Authors = reader.StrList(root, "authors", ""), Description = reader.Str(root, "description", "") ?? "",
             Game = game!, AssemblyFile = cleanAssembly!, TypeName = type!, MinManager = minManager, Updates = reader.Str(root, "updates", ""),
             Location = location, Files = files, ContentId = Hashing.Sha256Text(hash.ToString())[..8],
         };

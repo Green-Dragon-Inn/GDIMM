@@ -105,6 +105,10 @@ The releases are at <https://github.com/Green-Dragon-Inn/GDIMM/releases>. Player
 `GDIMM-<version>-windows.zip` or `GDIMM-<version>-linux.tar.gz`: one program, nothing to install. Mod makers
 take the `modkit` for their system as well: the command line, the guides, the examples and the plugin API.
 
+Paste the address of a mod or plugin under **Downloads** (a GitHub repository, a feed.json or the file itself)
+and GDIMM shows what is there, downloads what you choose and adds it. On the command line:
+`gdimm-cli add https://github.com/OWNER/REPO`.
+
 The manager tells you when there is a newer version and, if you click *Update now*, replaces itself and starts
 again; it accepts only releases signed with our key. *Check for updates on start* in Settings turns the looking off,
 and `gdimm-cli update-check` looks from the command line (the mod kit doesn't update itself).
@@ -118,7 +122,7 @@ MIT: see [LICENSE](LICENSE). Mods and plugins are their authors' own.
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 341 tests, about ten seconds
+dotnet test tests/Gdimm.Tests     # 486 tests, about twenty seconds
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 scripts/modkit.sh                 # after publish: the kit for mod makers, for Windows and for Linux: gdimm-cli with the
                                   # guides, the examples, the games' pictures and the plugin API (docs/MODKIT.md is its README)

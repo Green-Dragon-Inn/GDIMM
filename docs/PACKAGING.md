@@ -314,6 +314,10 @@ different fingerprints.
   to look in.
 - `updates` names a feed. `gdimm-cli feed FOLDER` writes `feed.json` for a folder of released files;
   upload it next to them. Leave `updates` out if there is nowhere to publish yet.
+- Players get it by address: tell them "In GDIMM, paste `https://github.com/OWNER/REPO` under
+  Downloads". That takes the latest release: what its `feed.json` lists, or without one its `.gdimod`
+  and `.gdiplugin` files (keep the names `pack` gives them: newer versions are recognised by them). The
+  address of a `feed.json` or of one file, on any https server, works too.
 
 ## Check it before handing it out
 
@@ -338,6 +342,25 @@ a look at the package in the window without touching anything real:
 ```
 cd ~/Modding/GDIMM && eval "$(scripts/sandbox.sh)"     # a pretend Steam library; the window says so
 ```
+
+`pack` refuses a mod with a mistake in it, and so do `try` and `inspect` on a folder. Besides the form of the
+`mod.json` it looks for:
+
+- a key the format doesn't know, and a file that a step or `docs` names and that isn't in the package;
+- a step that could never do anything: a `when` that waits for a value the setting never has, a delta or a
+  packed entry that can't be read;
+- `{setting.x}` for a setting the mod doesn't have, written another way (`{settings.x}`, `{setting x}`,
+  `{setting:x}`), or in a place where nothing is put in for it. It works in the values of an `ini` step, the
+  lines of a `lines` step and the `text` of an entry that is added to an archive, and nowhere else: not in a
+  path, a section's or a key's name. There, write one step for each value, with `when`;
+- a path in a folder that doesn't exist: `{gamedir}` for `{game}`, `{docs}` for `{documents}`;
+- two `copy` steps that put different files in one place, when both are done. A step that is done in fewer
+  cases than the one before it is fine: that is how a setting swaps a file.
+
+Two things it only notes, because they may be meant: a setting that no step and no `when` uses, and files that
+no step, document, icon or banner uses. Licences (`LICENSE`, `COPYING`, `NOTICE`, …) aren't noted, and what
+begins with a dot isn't packed at all. A finished `.gdimod` isn't checked for any of the mistakes that leave it
+usable.
 
 What `try` can't tell you is whether the game runs with the mod. That is still tested the way the
 project tests its mod.
@@ -381,6 +404,8 @@ Keep `mod.json` (and `.gdimm-releases.json`) in git; the staged `files/`, `docs/
   mod has a line in, use `lines`.
 - **A `patch` without `expect`, tested against one version of the game.** It will "apply" to any
   file whose bytes at that place happen to match. Give the original's hash.
+- **Two steps of one mod that install the same path.** The later one's file would be there and the other
+  never, so `pack` refuses it, unless `when` tells them apart.
 - **Folder capitals.** Write paths as the game has them. On Linux the manager matches a path to the
   spelling that exists, but a folder the mod newly creates is created as written (the first spelling
   counts, when steps or mods differ).

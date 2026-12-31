@@ -1309,6 +1309,10 @@ public static class Planner
             !plan.NewOverrides.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(listed)) plan.AppliedChanged = true;
     }
 
+    /// <summary>Why nothing can be done while the game's mods are in another prefix than the one it has now; null when they aren't.</summary>
+    internal static string? InOtherPrefix(GameContext ctx, GameState state) => state.OtherPrefix is not { } other || ctx.Platform != "proton" ? null
+        : $"The mods of {ctx.Game.Name} are in another Wine prefix: {other}. Choose that one again and switch all mods off there first; after that, change the prefix.";
+
     /// <summary>The game was given another Wine prefix since the last Apply (GameState.CheckPrefix).</summary>
     static void PlanPrefix(GameContext ctx, GameState state, Plan plan)
     {
@@ -1317,13 +1321,12 @@ public static class Planner
             plan.Notes.Add($"The Wine prefix the mods were put into is gone ({lost}), so what they had changed in it is off the record. {(ctx.PrefixDir is null ? "" : $"From here on it is {ctx.PrefixDir}.")}".TrimEnd());
             plan.AppliedChanged = true;
         }
-        if (state.OtherPrefix is not { } other || ctx.Platform != "proton") return;
+        if (InOtherPrefix(ctx, state) is not { } elsewhere) return;
         // everything above was worked out against the wrong folders: only this one thing is true
         plan.Problems.Clear();
         plan.Notes.Clear();
         plan.Changes.Clear();
-        plan.Problems.Add(new Problem(Severity.Blocking,
-            $"The mods of {ctx.Game.Name} are in another Wine prefix: {other}. Choose that one again and switch all mods off there first; after that, change the prefix.", [], ProblemKind.NotReady));
+        plan.Problems.Add(new Problem(Severity.Blocking, elsewhere, [], ProblemKind.NotReady));
     }
 
     /// <summary>Files a mod wants to be programs. One that is in the game already without being one is something to do.</summary>

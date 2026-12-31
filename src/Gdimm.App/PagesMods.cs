@@ -1264,7 +1264,7 @@ public partial class MainWindow
             ("File", System.IO.Path.GetFileName(mod.Package.Location)),
             ("Commit", m.SourceCommit ?? "not recorded"),
             ("In the game", mod.Applied is null ? "no" : $"{mod.Applied.Version} (build {mod.Applied.ContentId})"),
-            ("Updates", m.Updates ?? "no address given")));
+            ("Updates", m.Updates ?? _manager.SourceOf("mod", m.Id, m.Game.Key) ?? "no address given")));
         return files;
     }
 

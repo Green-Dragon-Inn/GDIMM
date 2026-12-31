@@ -235,7 +235,11 @@ public sealed record ModInfo(Package Package, bool Enabled, AppliedMod? Applied,
 public sealed record GameInfo(GameRef Game, GameContext? Context, string WhyNot, int ModCount);
 
 /// <summary>What adding a file did. ModId is null for a plugin.</summary>
-public sealed record AddResult(string Message, string GameKey, string? ModId, PluginInfo? Plugin = null);
+public sealed record AddResult(string Message, string GameKey, string? ModId, PluginInfo? Plugin = null)
+{
+    /// <summary>False when this very file was there already: nothing was put in.</summary>
+    public bool New { get; init; } = true;
+}
 
 /// <summary>Everything the window and the command line do goes through here.</summary>
 public sealed class Manager
@@ -494,7 +498,7 @@ public sealed class Manager
         var existing = Plugins().FirstOrDefault(p => p.Id == plugin.Id);
         string message;
         if (existing is null) message = $"Added the plugin {plugin.Label} for {plugin.Game.Name}.";
-        else if (existing.ContentId == plugin.ContentId && existing.Version.Equals(plugin.Version)) return new AddResult($"{plugin.Label} is already there.", plugin.Game.Key, null, existing);
+        else if (existing.ContentId == plugin.ContentId && existing.Version.Equals(plugin.Version)) return new AddResult($"{plugin.Label} is already there.", plugin.Game.Key, null, existing) { New = false };
         else if (plugin.Version > existing.Version) message = $"Updated the plugin {plugin.Name}: {existing.Version} → {plugin.Version}.";
         else if (plugin.Version.Equals(existing.Version)) message = $"Replaced the plugin {plugin.Label} with another build of the same version number ({existing.ContentId} → {plugin.ContentId}).";
         else message = $"Went back from the plugin {plugin.Name} {existing.Version} to {plugin.Version}.";
@@ -517,7 +521,43 @@ public sealed class Manager
             File.WriteAllText(Path.Combine(plugin.Location, "plugin.json"), "");
             throw new GdimmException($"{plugin.Name} is in use. Close the manager and start it again: it will be gone then.");
         }
+        SetSource("plugin", id, "", null);
         Refresh();
+    }
+
+    // ---- where a mod or plugin that names no feed of its own was installed from: asked for newer versions in the feed's place
+
+    /// <param name="kind">"mod" or "plugin"</param>
+    /// <param name="gameKey">the mod's game: two games can each have a mod of one id, from different makers. A plugin's id is its own</param>
+    public string? SourceOf(string kind, string id, string gameKey) => (_config["sources"] as JsonObject)?[SourceKey(kind, id, gameKey)]?.GetValue<string>();
+
+    string SourceKey(string kind, string id, string gameKey) => kind == "plugin" ? "plugin:" + id : "mod:" + Canon(gameKey) + "/" + id;
+
+    void SetSource(string kind, string id, string gameKey, string? address)
+    {
+        if (SourceOf(kind, id, gameKey) == address) return;
+        if (_config["sources"] is not JsonObject sources) _config["sources"] = sources = new JsonObject();
+        if (address is null) sources.Remove(SourceKey(kind, id, gameKey));
+        else sources[SourceKey(kind, id, gameKey)] = address;
+        SaveConfig();
+    }
+
+    static string HostOf(string address) => Uri.TryCreate(address, UriKind.Absolute, out var uri) ? uri.Host : address;
+
+    /// <summary>After something was added from an address. Returns what the player should know about newer versions of it, if anything.</summary>
+    /// <param name="again">the address, when it can be asked again; null for a link to one file</param>
+    public string? RememberSource(AddResult added, string? again)
+    {
+        var (kind, id) = added.Plugin is { } plugin ? ("plugin", plugin.Id) : ("mod", added.ModId!);
+        var feed = kind == "plugin" ? added.Plugin!.Updates : ModsFor(added.GameKey).FirstOrDefault(p => p.Manifest.Id == id)?.Manifest.Updates;
+        if (feed is not null) return null;
+        var before = SourceOf(kind, id, added.GameKey);
+        // the address something came from first stays the one that is asked: another address that brings the same thing, or
+        // a later version of it, doesn't take its place without the player having been told
+        if (again is not null && before is not null && before != again)
+            return $"Newer versions of it are still looked for where it came from first ({HostOf(before)}), not at this address.";
+        if (again is not null && added.New) SetSource(kind, id, added.GameKey, again);
+        return SourceOf(kind, id, added.GameKey) is null && added.New ? "Newer versions won't be looked for automatically: it names no address for them, and it came from a link to one file." : null;
     }
 
     // ---- what the player chose for the manager itself
@@ -624,7 +664,7 @@ public sealed class Manager
                 UseVersion(key, m.Id, m.Version.ToString());
                 message = $"{package.Label} was already in the list, and is the version in use again. {inUse!.Manifest.Version} is kept.";
             }
-            results.Add(new AddResult(message, key, m.Id));
+            results.Add(new AddResult(message, key, m.Id) { New = false });
             return results;
         }
         if (inUse is null) message = $"Added {package.Label} for {m.Game.Name}.";
@@ -682,6 +722,7 @@ public sealed class Manager
                 kept.Remove(modId);
                 if (kept.Count == 0) GameConfig(gameKey).Remove(name);
             }
+            SetSource("mod", modId, gameKey, null);
         }
         // the chosen version is gone: back to the newest of what is left. Any other one leaves the choice as it is
         if (GameConfig(gameKey)["use"] is JsonObject use && (going.Count == versions.Count || going.Any(p => p.Manifest.Version.ToString() == use[modId]?.GetValue<string>()))) use.Remove(modId);
@@ -1295,6 +1336,10 @@ public sealed class Manager
             allOff = Plan(game, allOff: true);
         }
         catch (GdimmException) { }
+        // the records are good, and what they say about the other prefix is nowhere else: they can't go out with the rest
+        if (state is not null && Planner.InOtherPrefix(ctx, state) is { } elsewhere) throw new GdimmException(elsewhere);
+        // another GDIMM is in the middle of an Apply: its journal, the records and the originals are in use, not broken
+        if (state is { Busy: true }) throw new GdimmException($"Another GDIMM (a window, or the command line) is applying mods to {ctx.Game.Name} right now. Wait until it is done, then look again.");
         var usable = allOff is { CanApply: true };
         if (!usable) allOff = null;
         return Core.Revert.Look(ctx, usable ? state : null);
@@ -1428,7 +1473,7 @@ public sealed class Manager
         plan.HeldOff = FindHeldOff(ctx, state);
         foreach (var off in plan.HeldOff.Where(h => state.Applied.Any(a => a.Id == h.Id)))
             plan.Notes.Add($"{off.Name} is switched off and goes out of the game. The game was updated (build {off.From} to {off.To}) and a file it replaces is no longer what was there, so it is held: switched on again, it stays out until you apply it anyway.");
-        if (!allOff && !(state.OtherPrefix is not null && ctx.Platform == "proton"))      // in another prefix only one thing is true, and it is said already
+        if (!allOff && Planner.InOtherPrefix(ctx, state) is null)      // in another prefix only one thing is true, and it is said already
             plan.Problems.AddRange(held.Select(h => new Problem(Severity.Warning, h.Message, [h.Id], ProblemKind.GameFiles)));
         // a mod that is in the game but no longer in the list can still be taken out: its files and originals are on record
         return plan;

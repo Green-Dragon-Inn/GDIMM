@@ -126,12 +126,24 @@ public sealed record GameFacts(string Name, string GameDir, string Platform, str
 /// <summary>A mod of the plugin's game, as the manager knows it.</summary>
 /// <param name="Id">The mod's id, which never changes: what to look for a certain mod by.</param>
 /// <param name="Version">The version that is in use in the manager's list.</param>
-/// <param name="On">It is switched on: with the next Apply it is in the game.</param>
+/// <param name="On">It is switched on: with the next Apply it is in the game, unless it is <see cref="Held"/>.</param>
 /// <param name="VersionInGame">The version that is in the game now, or null when the mod isn't in it.</param>
 public sealed record GameMod(string Id, string Name, string Version, bool On, string? VersionInGame)
 {
     /// <summary>Its files are in the game now, whether it is switched on or not.</summary>
     public bool InGame => VersionInGame is not null;
+
+    // ---- since 0.8.5: a plugin that uses one of these says "min_manager": "0.8.5" in its plugin.json.
+    // They are not in the list above on purpose: plugins that were built before call the constructor as it is.
+
+    /// <summary>
+    /// It is switched on and kept out of the game all the same, because a game update changed a file it replaces (or it needs
+    /// a mod that is held). That lasts until the player says "apply anyway" or uses another build of it. Until the next Apply
+    /// it can still be in the game: <see cref="InGame"/> says whether it is.
+    /// </summary>
+    public bool Held => HeldBecause is not null;
+    /// <summary>For a mod that is held, what the manager tells the player about it: whole sentences, with the mod's name. Otherwise null.</summary>
+    public string? HeldBecause { get; init; }
 }
 
 /// <summary>What the manager does for a plugin. All of it is called from the window's own thread, as the callbacks are.</summary>
@@ -181,7 +193,9 @@ public interface IPluginHost
 
     /// <summary>
     /// Pressing Apply would change something, or can't be done as things are: the game isn't what the manager's list says. Also
-    /// true while mods are being applied, and when the manager's records of the game can't be read. It compares the
+    /// true while mods are being applied, and when the manager's records of the game can't be read. A mod that is held
+    /// (<see cref="GameMod.Held"/>) counts as one that has to be out: this is true while files of it are still in the
+    /// game, and false once they are out, though the mod is switched on. It compares the
     /// game's files with the list, so ask it when a page is built or a button is pressed, not many times a second.
     /// </summary>
     bool HasUnappliedChanges => throw new NotSupportedException("This host doesn't know the game's mods.");

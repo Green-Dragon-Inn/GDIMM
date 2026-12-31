@@ -150,7 +150,7 @@ its own command.
 
 ## What the host knows about the game
 
-Since 0.8.0: a plugin that uses any of these says `"min_manager": "0.8.0"` in its plugin.json. Don't
+Since 0.8.0 (`Held` since 0.8.5): a plugin that uses any of these says `"min_manager": "0.8.0"` in its plugin.json. Don't
 read the manager's own files (`.gdimm/state.json`) for this; they change without notice.
 
 **The mods.** `host.Mods` is every mod of the game with its `Id`, `Name`, `Version` (the one in use in
@@ -167,6 +167,19 @@ public View Build()
         new Button("Play", Play) { Accent = true, Enabled = ready }));
 }
 ```
+
+**A mod that is held** (since 0.8.5: `"min_manager": "0.8.5"`). After a game update changed a file that a mod
+replaces, the mod is switched on and kept out of the game until the player says “apply anyway”. `Held` says
+that, and `HeldBecause` is the text the manager shows for it, with the mod's name.
+
+```csharp
+foreach (var mod in host.Mods.Where(m => m.Held))
+    section.Add(new Text(mod.HeldBecause!, Tone.Warn));
+```
+
+A held mod is no reason for `HasUnappliedChanges`: nothing waits for Apply just because a mod is held. It is `true`
+only while files of the held mod are still in the game, because Apply takes those out (`InGame` says so, too).
+So a page that needs a certain mod asks for `InGame`, not for `On`.
 
 `HasUnappliedChanges` compares the game's files with the list. Ask it in `Build()` or in a button, and not
 from a timer that ticks many times a second. It is `true` while mods are being applied.
@@ -212,8 +225,8 @@ gdimm-cli inspect "My Plugin 0.1.0.gdiplugin"
 ```
 
 `pack` refuses a plugin.json with a key it doesn't know, a `type` that isn't a plugin in the `assembly`,
-and a `min_manager` that is older than what the plugin uses (`host.Start`, `IFileBuilder`, what came with 0.8.0). It reads the
-library for that and doesn't run it.
+and a `min_manager` that is older than what the plugin uses (`host.Start`, `IFileBuilder`, what came
+with 0.8.0, `Held` from 0.8.5). It reads the library for that and doesn't run it.
 
 `plugins/ats-convoy/build.sh` does exactly this. The version rules are the same as for mods: a test
 build is labelled, and a released version number can't be used again for other contents.

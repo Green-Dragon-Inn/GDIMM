@@ -17,7 +17,7 @@ public sealed class PluginView(Manager manager, GameContext ctx)
             var listed = manager.Mods(_game);
             return
             [
-                .. listed.Select(m => new GameMod(m.Id, m.Manifest.Name, m.Manifest.Version.ToString(), m.Enabled, m.Applied?.Version)),
+                .. listed.Select(m => new GameMod(m.Id, m.Manifest.Name, m.Manifest.Version.ToString(), m.Enabled, m.Applied?.Version) { HeldBecause = m.Held?.Message }),
                 .. manager.Applied(_game).Where(a => listed.All(m => m.Id != a.Id)).Select(a => new GameMod(a.Id, a.Name, a.Version, false, a.Version)),
             ];
         }

@@ -249,6 +249,10 @@ The same file from two mods (same path, same contents) is shared: it stays while
 Different contents for one path is a conflict, and Apply refuses, until `overrides` or the player's
 ranking says whose is used.
 
+Two steps of one mod can name the same path when they are never both done (`when`), or when the later one is
+done in fewer cases than the earlier: "this file, but another one with that setting". Otherwise the later
+file would always take the earlier one's place, and `pack` refuses the mod.
+
 ### remove
 
 ```json
@@ -506,7 +510,7 @@ It lists the newest release of each (test builds are left out), with its hash:
 
 ```json
 { "format": "gdimm-feed-1",
-  "packages": [ { "kind": "mod", "id": "gome.randomai", "name": "RandomAI", "version": "1.5.1",
+  "packages": [ { "kind": "mod", "id": "gome.randomai", "name": "RandomAI", "version": "1.5.1", "game": "…",
                   "url": "RandomAI 1.5.1.gdimod", "sha256": "…", "size": 82514 } ] }
 ```
 
@@ -518,8 +522,12 @@ for files that are kept somewhere else. One feed can serve all of someone's mods
 A download is checked against the feed's hash, and again against the mod's own index when it is
 installed. Installing puts the new version in the list; Apply puts it in the game.
 
-On GitHub, check the names it gives the uploaded files (it changes some characters, spaces among
-them): the feed must name them as they end up. This hasn't been tried yet.
+`game` is the game's name, shown to a player who pastes the feed's address under Downloads. A feed
+without it works too: the game is then shown after the download, before anything is added.
+
+GitHub puts dots for the spaces in the names of uploaded files. The manager looks for them there under
+that name, so a feed can stay as it was written. It changes other unusual characters too: keep to
+letters, digits, dots, dashes and underscores.
 
 ## Versions
 

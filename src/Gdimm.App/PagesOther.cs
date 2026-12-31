@@ -113,7 +113,9 @@ public partial class MainWindow
             Ui.Btn("Open downloads folder", "folder", click: () => OpenFolder(_manager.DownloadsDir)),
         ]));
 
-        var feeds = _manager.Library().Count(p => p.Manifest.Updates is not null) + _manager.Plugins().Count(p => p.Updates is not null);
+        page.Children.Add(AddressBox());
+
+        var feeds = _manager.Library().Count(p => (p.Manifest.Updates ?? _manager.SourceOf("mod", p.Manifest.Id, p.Manifest.Game.Key)) is not null) + _manager.Plugins().Count(p => (p.Updates ?? _manager.SourceOf("plugin", p.Id, p.Game.Key)) is not null);
         var all = _manager.Library().Count + _manager.Plugins().Count;
 
         StackPanel Section(string title, IEnumerable<DownloadItem> items, string empty)
@@ -170,7 +172,7 @@ public partial class MainWindow
         var nothingNew = feeds == 0
             ? all == 0 ? "You have no mods yet." : "None of your mods says where its updates are published, so there is nothing to look for. New versions come as files, as before."
             : $"Nothing newer than what you have. ({feeds} of your {all} mods and plugins say where their updates are.)";
-        page.Children.Add(Section("Newer versions", _downloads.Where(d => d.State is "available" or "failed"), nothingNew).With(c => ((TextBlock)c.Children[0]).Margin = new Thickness(0, 0, 0, 8)));
+        page.Children.Add(Section("Newer versions", _downloads.Where(d => d.State is "available" or "failed"), nothingNew));
         if (_downloads.Any(d => d.State == "running")) page.Children.Add(Section("In progress", _downloads.Where(d => d.State == "running"), ""));
         page.Children.Add(Section("Ready to install", _downloads.Where(d => d.State == "ready"), "Nothing waiting. Installed mods are on their game's page."));
         return page;

@@ -578,7 +578,9 @@ public partial class MainWindow : Window
 
     // ---- adding mods and plugins
 
-    internal async Task AddFiles(IEnumerable<string> paths)
+    /// <param name="from">where the files were downloaded from, when they came from an address</param>
+    /// <param name="agreed">ids of plugins the player has already said yes to</param>
+    internal async Task AddFiles(IEnumerable<string> paths, Found? from = null, IReadOnlySet<string>? agreed = null)
     {
         var messages = new List<string>();
         var bad = false;
@@ -594,6 +596,7 @@ public partial class MainWindow : Window
                 var declined = new HashSet<string>();
                 foreach (var plugin in _manager.PluginsIn(path))
                 {
+                    if (agreed?.Contains(plugin.Id) == true) continue;
                     var by = plugin.Authors.Count > 0 ? " by " + string.Join(", ", plugin.Authors) : "";
                     if (!await Confirm("Add a plugin?",
                             $"{plugin.Label}{by} is a plugin for {plugin.Game.Name}.\n\nA mod is only a list of file changes. A plugin is a program: it runs inside the manager and can do anything you can do on this PC. Add it only if you know who made it.",
@@ -605,6 +608,7 @@ public partial class MainWindow : Window
                     key = result.GameKey;
                     modId = result.ModId ?? modId;
                     pluginAdded |= result.Plugin is not null;
+                    if (from is not null && _manager.RememberSource(result, from.Again) is { } once) messages[^1] += " " + once;
                     if (result.Plugin is { } added)
                     {
                         // a newer build of a plugin that is running takes its place at once, unless the old one is in the middle of something
@@ -806,7 +810,7 @@ public partial class MainWindow : Window
     internal async Task CheckUpdates(bool quiet = false)
     {
         if (!quiet) Say("Looking for newer versions…");
-        var (found, problems) = await Updates.Check(_manager.NewestOfEach(), _manager.Plugins());
+        var (found, problems) = await Updates.Check(_manager.NewestOfEach(), _manager.Plugins(), _manager.SourceOf);
         _downloads.RemoveAll(d => d.State is "available" or "failed");
         foreach (var announced in found)
         {

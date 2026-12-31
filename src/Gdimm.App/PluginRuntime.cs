@@ -838,7 +838,7 @@ public partial class MainWindow
             ("Library", info.AssemblyFile),
             ("Class", info.TypeName),
             ("Files", info.Files.Count.ToString()),
-            ("Updates", info.Updates ?? "no address given")));
+            ("Updates", info.Updates ?? _manager.SourceOf("plugin", info.Id, info.Game.Key) ?? "no address given")));
         about.Children.Add(PathLine(folder, "Where the plugin's files are").Margin(0, 10, 0, 0));
         pane.Children.Add(about);
         return pane;

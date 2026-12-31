@@ -9,7 +9,7 @@ namespace Gdimm.Tests;
 public class RevertTests
 {
     /// <summary>A Steam library with one game in it, as Steam writes it: the game, its appmanifest and its depot's list of files.</summary>
-    sealed class SteamBox : IDisposable
+    internal sealed class SteamBox : IDisposable
     {
         public Sandbox Box { get; } = new();
         public string Steam => Path.Combine(Box.Root, "steam");

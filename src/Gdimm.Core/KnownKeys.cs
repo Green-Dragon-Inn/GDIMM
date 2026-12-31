@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Gdimm.Core;
 
@@ -97,10 +98,92 @@ static class KnownKeys
     }
 
     /// <summary>" Did you mean 'when'?", or null when nothing known is close to it.</summary>
-    public static string? Suggest(string key, IEnumerable<string> known)
+    public static string? Suggest(string key, IEnumerable<string> known) => Nearest(key, known) is { } nearest ? $" Did you mean '{nearest}'?" : null;
+
+    /// <summary>The known word that this one was probably meant to be, or null.</summary>
+    public static string? Nearest(string key, IEnumerable<string> known)
     {
-        var (nearest, distance) = known.Select(k => (k, Distance(key.ToLowerInvariant(), k))).MinBy(k => k.Item2);
-        return distance <= (key.Length < 5 ? 1 : 2) ? $" Did you mean '{nearest}'?" : null;
+        var (nearest, distance) = known.Select(k => (k, Distance(key.ToLowerInvariant(), k.ToLowerInvariant()))).DefaultIfEmpty(("", int.MaxValue)).MinBy(k => k.Item2);
+        return distance <= (key.Length < 5 ? 1 : 2) ? nearest : null;
+    }
+
+    public static string NoSetting(string id, IEnumerable<string> settings) => $"there is no setting '{id}'.{Suggest(id, settings) ??
+        (settings.Any() ? $" The mod has: {string.Join(", ", settings)}." : " The mod has no \"settings\".")}";
+
+    // {setting.x} as it has to be, and what is written when it goes wrong: {settings.x}, {setting x}, {setting:x}, {Setting.x}
+    static readonly Regex Right = new(@"^\{setting\.[A-Za-z0-9_]+\}$"), Likely = new(@"\{\s*settings?(?:\s*[.:]\s*|\s+)([A-Za-z0-9_-]+)\s*\}", RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Reports every {setting.x} that would stay in the game's files as it is written: a misspelt one, and one in a place
+    /// where the player's value is not put in. (That a rightly written one names a setting, reading the step has checked.)
+    /// </summary>
+    public static void CheckSettings(JsonObject root, List<string> errors)
+    {
+        var ids = (root["settings"] as JsonArray ?? []).Select(s => (s as JsonObject)?["id"] is JsonValue v && v.TryGetValue<string>(out var id) ? id : null).OfType<string>().ToList();
+        void NotHere(string text, string where)
+        {
+            var found = Likely.Matches(text).DistinctBy(m => m.Value).ToList();
+            // a path with this in it is refused for its form, too, which says less
+            if (found.Count > 0) errors.RemoveAll(e => e.StartsWith(where + ": '", StringComparison.Ordinal));
+            foreach (var m in found)
+                errors.Add($"{where}: '{m.Value}' would stay as it is written: a setting's value is only put into the values of an \"ini\" step, the lines of a \"lines\" step and the \"text\" of an entry that is added to an archive." +
+                           (where.StartsWith("install[", StringComparison.Ordinal) ? $" Here, write one step for each value, with \"when\": {{ \"setting\": {{ \"{m.Groups[1].Value}\": … }} }}" : ""));
+        }
+        // code: the text goes into a file as it is, and in Lua {settings.x} is a table. It is a mistake when the mod has such a setting
+        void Here(string text, string where, bool code = false)
+        {
+            foreach (var m in Likely.Matches(text).Where(m => !Right.IsMatch(m.Value)).DistinctBy(m => m.Value))
+            {
+                var name = m.Groups[1].Value;
+                var id = ids.Contains(name) ? name : Nearest(name, ids);
+                // a file's own text can have such a thing in it for itself (Lua's "{ settings.width }"): it is a slip only when
+                // the mod has a setting of that name, or nearly
+                if (!code && id is not null) errors.Add($"{where}: '{m.Value}' would stay as it is written. Did you mean '{{setting.{id}}}'?");
+                else if (id == name) errors.Add($"{where}: '{m.Value}' would stay as it is written. Did you mean '{{setting.{id}}}'? If the file really has to say that, bring it as a file, with \"from\"");
+            }
+        }
+        // inserted: the player's values are put into the texts in there. Never into a name
+        void Look(JsonNode? node, string where, bool inserted = false)
+        {
+            if (node is JsonObject o)
+                foreach (var (key, value) in o)
+                {
+                    NotHere(key, where + "." + key);
+                    Look(value, where + "." + key, inserted);
+                }
+            else if (node is JsonArray list)
+                for (var i = 0; i < list.Count; i++) Look(list[i], $"{where}[{i}]", inserted);
+            else if (node is JsonValue v && v.TryGetValue<string>(out var text))
+            {
+                if (inserted) Here(text, where);
+                else NotHere(text, where);
+            }
+        }
+        // these are shown to the player as they are. (The description and the changes are, too, but they can speak of such a thing.)
+        foreach (var key in new[] { "settings" }) Look(root[key], key);
+        // what the player reads after installing may speak of anything in braces (a file called {settings.ini}); it is a slip
+        // only when it names one of the mod's own settings, whose value will not be put in
+        if (root["after_install"] is JsonValue after && after.TryGetValue<string>(out var afterText))
+            foreach (var m in Likely.Matches(afterText).Where(m => ids.Contains(m.Groups[1].Value)).DistinctBy(m => m.Value))
+                errors.Add($"after_install: '{m.Value}' would stay as it is written: the player's value isn't put into this text.");
+        if (root["install"] is not JsonArray install) return;
+        for (var i = 0; i < install.Count; i++)
+        {
+            if (install[i] is not JsonObject step) continue;
+            var op = step["op"] is JsonValue said && said.TryGetValue<string>(out var name) ? name : "";
+            foreach (var (key, value) in step)
+            {
+                var where = $"install[{i}].{key}";
+                if ((op, key) is ("archive", "add") && value is JsonArray entries)
+                {
+                    for (var n = 0; n < entries.Count; n++)
+                        foreach (var (part, content) in entries[n] as JsonObject ?? [])
+                            if (part == "text" && content is JsonValue t && t.TryGetValue<string>(out var text)) Here(text, $"{where}[{n}].text", code: true);
+                            else Look(content, $"{where}[{n}].{part}");
+                }
+                else Look(value, where, inserted: (op, key) is ("ini", "set") or ("lines", "add"));
+            }
+        }
     }
 
     /// <summary>How many letters have to be added, left out, changed or swapped with the next one to make one word of the other.</summary>
