@@ -511,8 +511,11 @@ It lists the newest release of each (test builds are left out), with its hash:
 ```json
 { "format": "gdimm-feed-1",
   "packages": [ { "kind": "mod", "id": "gome.randomai", "name": "RandomAI", "version": "1.5.1", "game": "…",
-                  "url": "RandomAI 1.5.1.gdimod", "sha256": "…", "size": 82514 } ] }
+                  "url": "RandomAI 1.5.1.gdimod", "sha256": "…", "size": 82514, "keys": [ "…" ] } ] }
 ```
+
+`keys` are the fingerprints of the keys the file is signed with (see "Signatures"), an empty list when it isn't signed.
+It is only shown, before a download; what counts is the file. Managers before signing ignore it.
 
 Put `feed.json` and the files anywhere that serves plain files: a GitHub release, a web folder, a
 folder on a network share (then the address is the path to `feed.json`). A `url` without an address
@@ -528,6 +531,92 @@ without it works too: the game is then shown after the download, before anything
 GitHub puts dots for the spaces in the names of uploaded files. The manager looks for them there under
 that name, so a feed can stay as it was written. It changes other unusual characters too: keep to
 letters, digits, dots, dashes and underscores.
+
+## Signatures
+
+A `.gdimod` or `.gdiplugin` can be signed by its maker (PACKAGING.md, "Signing your releases"). The signatures are in the **zip
+file's comment**, the text at the very end of a zip (at most 65535 bytes). It is no part of the contents, so the build id is
+the same with and without it, and managers that don't know signatures ignore it. The comment is this JSON text, in UTF-8:
+
+```json
+{ "format": "gdimm-signatures-1",
+  "signatures": [ { "algorithm": "rsa-pss-sha256",
+                    "key": "-----BEGIN PUBLIC KEY-----\n…\n-----END PUBLIC KEY-----",
+                    "signature": "base64" } ] }
+```
+
+There are one to eight signatures, each with another key. `rsa-pss-sha256` is RSA with at least 3072 bits, PSS padding,
+SHA-256 (also for MGF1) and a salt of 32 bytes. Each signs the same text, in UTF-8, every line ended by one line feed:
+
+```
+gdimm-signed-1
+kind=mod
+content=<the build id's whole hash, 64 hex digits>
+manifest=<SHA-256 of mod.json or plugin.json, as it is in the zip>
+files=<SHA-256 of the list of files>
+key=<fingerprint of a key>
+```
+
+- `kind` is `mod` or `plugin`. All hashes are in lower-case hex.
+- `content` is the SHA-256 whose first eight digits are the build id; see "The content hash" below.
+- The list of files has a line `path|size|sha256` and a line feed for every file, sorted by the characters' code units: for a
+  mod every file that `index.json` lists under `files`, and the game's pictures that `mod.json` names; for a plugin
+  every file in the zip but `plugin.json` and `index.json`.
+- There is one `key=` line for **each** key in the comment, sorted. A fingerprint is the SHA-256 of the public key's
+  DER form, the bytes inside its PEM text. So every signer agrees to every key, and none can be added or taken away.
+
+A signature with an algorithm the manager doesn't know, or with a smaller key, counts as none; its key still has its
+line in the text. If one that counts doesn't fit, or the comment says `gdimm-signatures` and can't be read, the file is refused.
+Any other comment, and a `format` with a later number, is a file that isn't signed.
+
+**The content hash** is the SHA-256 of a text in UTF-8, every line ended by one line feed. For a plugin:
+
+```
+gdimm-plugin-content-1
+<id>
+<path>|<size>|<sha256>      a line for each file, as in the list of files, without the game's pictures
+```
+
+For a mod:
+
+```
+gdimm-content-1
+id=<id>
+game=<steam:NUMBER, or game:ID for a game that isn't named by its Steam number>
+multiplayer=<JSON>
+requires=<JSON>
+conflicts=<JSON>
+settings=<JSON>
+install=<JSON>
+<path>|<size>|<sha256>      a line for each file that counts, sorted like the list of files
+```
+
+- `<JSON>` is what `mod.json` has under that key, or `null` when the key isn't there, written in one way: no white space,
+  the keys of every object sorted by their code units, lists in their order, numbers as they stand in `mod.json`. In
+  strings, `"`, `&`, `'`, `+`, `<`, `>`, `` ` `` and everything outside printable ASCII are written as `\uXXXX` with upper-case hex
+  digits (a character beyond U+FFFF as two), except `\\`, `\b`, `\t`, `\n`, `\f` and `\r`.
+- The files that count are those under `files` in `index.json`, except the documents that `docs` names and the game's
+  icon and banner. A document counts all the same when a `copy`, `delta` or `archive` step names it (a `copy` of a
+  folder names everything in it), and a picture when a `copy`, `delta`, `archive` or `build` step does.
+
+**The names in the zip.** In a `.gdiplugin` every name is in normal form: parts divided by single `/`, none at the start, no `.`
+or `..`, no backslash, none of `: * ? " < > |` or control characters, no part that begins with a space or ends with a space or dot, and
+no name that Windows keeps for itself (`CON`, `NUL`, …). No name is there twice, also not in other capitals, and that
+goes for `plugin.json` and `index.json` too. A plugin that breaks this is refused, and so is one with files or folders that
+begin with a dot, which `pack` leaves out. In a `.gdimod` the names in `index.json` are in the same form; the manager
+only ever reads the files that are listed there, and ignores others in the zip.
+
+**What the manager remembers**, for each mod (by game and id) and plugin (by id), in `config.json` under `keys`: the keys of the
+newest version that was added, and which version that was.
+
+- A file with one of those keys is added without a question. One without is a question for a person, also when it isn't signed at all.
+- Only a file with a **newer** version changes what is remembered: its keys are the ones that count from then on, or none
+  after a yes to a file that isn't signed. An older file, or another one of the same version, never does, so a key that
+  was given up doesn't come back with an old release.
+- While nothing is remembered, the first signed file that is newer than what is there sets the keys.
+
+On the command line `--trust-key-change` says the yes, and without it a file that nobody can be asked about is left out and
+the command ends with 1.
 
 ## Versions
 
@@ -549,7 +638,7 @@ letters, digits, dots, dashes and underscores.
   before you go on, and test builds are `1.5.1-dev.…`, newer than what friends have.
 - When the mod's folder is in a git repository, the commit goes into the package's `mod.json` as
   `"build": { "commit": "…", "dirty": false }`; `gdimm-cli inspect` shows it.
-- The same folder always packs to the same file, byte for byte.
+- The same folder always packs to the same file, byte for byte. (Signed, all but the signature is the same: that is another one each time.)
 
 What a player's manager does with versions: it keeps the versions of a mod that were added. The one in
 use, the newest, the one before it and the ones the player pinned always stay; older ones stay while

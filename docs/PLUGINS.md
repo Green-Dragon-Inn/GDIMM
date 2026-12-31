@@ -231,6 +231,10 @@ with 0.8.0, `Held` from 0.8.5). It reads the library for that and doesn't run it
 `plugins/ats-convoy/build.sh` does exactly this. The version rules are the same as for mods: a test
 build is labelled, and a released version number can't be used again for other contents.
 
+**Sign your plugin** (`gdimm-cli keygen` once, then `pack dist --release --sign`). A plugin is a program that runs on
+every player's PC, and without a signature whoever takes over the place you publish it at can run theirs there
+as your next version. PACKAGING.md, "Signing your releases", has the rest.
+
 A friend adds the file like a mod (drops it on the window, or `gdimm-cli add`). The plugin's game then
 has its pages under it in the list on the left. A new plugin works at once. So does a newer version
 of one that is running: the manager starts it afresh in the old one's place, without being started

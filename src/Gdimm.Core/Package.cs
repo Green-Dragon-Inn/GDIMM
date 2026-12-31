@@ -25,7 +25,13 @@ public sealed class Package
     /// The name, description, pictures and version number are not part of it, so two builds that say "1.5.0" but differ are told apart,
     /// and a re-release with only a new description is the same build.
     /// </summary>
-    public string ContentId { get; }
+    public string ContentId => ContentHash[..8];
+    /// <summary>The whole of what the build id is the beginning of.</summary>
+    internal string ContentHash { get; }
+
+    /// <summary>What the maker signed, when this file is signed (never a folder).</summary>
+    public Signatures Signatures { get; private set; } = Signatures.None;
+    internal string About { get; private set; } = "";
 
     public string Label => $"{Manifest.Name} {Manifest.Version}";
     /// <summary>How much the mod puts into the game, and in how many files.</summary>
@@ -56,7 +62,7 @@ public sealed class Package
             else if (op is ArchiveOp archive) used.UnionWith(archive.Replace.Concat(archive.Add).Select(e => e.From).OfType<string>());
         }
         var docs = manifest.Docs.Select(d => d.File).ToHashSet(StringComparer.Ordinal);
-        ContentId = ComputeContentId(manifest, files.Values.Where(f => used.Contains(f.Path) || !docs.Contains(f.Path)));
+        ContentHash = ComputeContentHash(manifest, files.Values.Where(f => used.Contains(f.Path) || !docs.Contains(f.Path)));
         InstalledSize = files.Values.Where(f => used.Contains(f.Path)).Sum(f => f.Size);
         InstalledFiles = files.Values.Count(f => used.Contains(f.Path));
     }
@@ -116,7 +122,11 @@ public sealed class Package
                 }
                 return files;
             }
-            return new Package(Path.GetFullPath(path), false, manifest, Listed(list), Listed(index["art"] as JsonObject ?? []));
+            var package = new Package(Path.GetFullPath(path), false, manifest, Listed(list), Listed(index["art"] as JsonObject ?? []));
+            using var written = manifestEntry.Open();
+            package.About = Signatures.About("mod", package.ContentHash, Hashing.Sha256(written), package.Files.Values.Concat(package.Art.Values));
+            package.Signatures = Signatures.Read(zip.Comment, package.About);
+            return package;
         }
         catch (InvalidDataException)
         {
@@ -147,7 +157,7 @@ public sealed class Package
         }
     }
 
-    static string ComputeContentId(Manifest manifest, IEnumerable<PayloadFile> files)
+    static string ComputeContentHash(Manifest manifest, IEnumerable<PayloadFile> files)
     {
         var sb = new StringBuilder("gdimm-content-1\n");
         sb.Append("id=").Append(manifest.Id).Append('\n');
@@ -156,7 +166,7 @@ public sealed class Package
             sb.Append(key).Append('=').Append(CanonicalJson.Of(manifest.Json[key])).Append('\n');
         foreach (var file in files.OrderBy(f => f.Path, StringComparer.Ordinal))
             sb.Append(file.Path).Append('|').Append(file.Size).Append('|').Append(file.Sha256).Append('\n');
-        return Hashing.Sha256Text(sb.ToString())[..8];
+        return Hashing.Sha256Text(sb.ToString());
     }
 
     /// <summary>The package's files a "copy" step names: the file itself, or everything below the folder.</summary>
@@ -392,6 +402,7 @@ public sealed class Package
         var source = Open(folder);
         ArtRules.CheckForPacking(source.Label, source.Manifest.Game, path => source.Find(path) is null ? null : source.ReadFile(path));
         source.CheckContents();
+        MakerKey.NotAmong(source.Label, source.Files.Values.Concat(source.Art.Values).Select(f => (f.Path, (Func<Stream>)(() => source.OpenFile(f.Path)))));
         // Windows has one name for Data/Readme.txt and data/readme.txt. A mod that installs both would lose one there,
         // and the manager on Linux follows the same rule, so nobody would see it happen.
         var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

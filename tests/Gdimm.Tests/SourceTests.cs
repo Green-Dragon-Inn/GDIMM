@@ -76,3 +76,66 @@ public class SourceTests
         Assert.Equal(101, Manifest.Clean(new string('x', 500)).Length);
     }
 }
+
+/// <summary>From the second review of signing: the same id under another game's name, a version that is gone, a plugin left aside.</summary>
+public class SigningReviewTests
+{
+    const string CopyAll = """[ { "op": "copy", "from": "files", "to": "{game}" } ]""";
+
+    static string Packed(Sandbox sb, string version, string text, MakerKey? key, string? otherGame = null)
+    {
+        var folder = sb.ModFolder("test.mod", version, CopyAll, Sandbox.Files(("files/a.txt", text)));
+        var manifest = Path.Combine(folder, "mod.json");
+        // another name for a game, with a way to the same folder: the manager takes the two for one
+        if (otherGame is not null) File.WriteAllText(manifest, File.ReadAllText(manifest).Replace(Sandbox.GameJson,
+            $$"""{ "id": "{{otherGame}}", "name": "Test Game", "probe": "game.exe", "look_in": ["{{sb.GameDir.Replace("\\", "/")}}"] }"""));
+        var file = Path.Combine(sb.Root, $"test.mod-{version}-{otherGame ?? "own"}.gdimod");
+        Package.Pack(folder, file);
+        if (key is not null) Signatures.Sign(file, [key]);
+        return file;
+    }
+
+    [Fact]
+    public void A_file_with_a_signed_mods_id_under_another_name_for_the_game_is_asked_about()
+    {
+        using var sb = new Sandbox();
+        var maker = MakerKey.Make(Path.Combine(sb.Root, "maker.pem"));
+        sb.Manager.Add(Packed(sb, "3.0.0", "the real one", maker), _ => true);
+        var evil = Packed(sb, "9.0.0", "somebody else's", null, otherGame: "aaa");
+        OtherSigner? asked = null;
+        Assert.Empty(sb.Manager.Add(evil, other => { asked = other; return false; }));
+        Assert.NotNull(asked);
+        Assert.Contains("another game", asked!.Question);
+        // and the automatic ways never answer it
+        Assert.Throws<GdimmException>(() => sb.Manager.Add(evil));
+        Assert.Equal("3.0.0", sb.Manager.ModsFor(Sandbox.Key).Single(p => p.Manifest.Id == "test.mod").Manifest.Version.ToString());
+    }
+
+    [Fact]
+    public void A_mod_of_the_same_id_for_another_game_with_the_same_key_is_not_asked_about()
+    {
+        using var sb = new Sandbox();
+        var maker = MakerKey.Make(Path.Combine(sb.Root, "maker.pem"));
+        sb.Manager.Add(Packed(sb, "3.0.0", "one", maker), _ => true);
+        var asked = false;
+        Assert.NotEmpty(sb.Manager.Add(Packed(sb, "1.0.0", "the same maker's, for another game", maker, otherGame: "zzz"), _ => { asked = true; return false; }));
+        Assert.False(asked);
+    }
+
+    [Fact]
+    public void When_the_version_the_keys_came_from_is_removed_the_newest_that_is_left_stands_for_it()
+    {
+        using var sb = new Sandbox();
+        var (maker, other) = (MakerKey.Make(Path.Combine(sb.Root, "maker.pem")), MakerKey.Make(Path.Combine(sb.Root, "other.pem")));
+        sb.Manager.Add(Packed(sb, "3.0.0", "real", maker), _ => true);
+        sb.Manager.Add(Packed(sb, "999999999.9.0", "a wrong file, taken once", other), _ => true);
+        sb.Manager.Remove(Sandbox.Key, "test.mod", "999999999.9.0");
+        // a version after 3.0.0 is "newer" again, so a yes to it counts, and one with a remembered key needs none
+        var asked = 0;
+        Assert.NotEmpty(sb.Manager.Add(Packed(sb, "3.1.0", "wrong again", other), _ => { asked++; return true; }));
+        Assert.Equal(0, asked);
+        Assert.NotEmpty(sb.Manager.Add(Packed(sb, "3.2.0", "real", maker), _ => { asked++; return true; }));
+        Assert.Equal(1, asked);
+        Assert.Empty(sb.Manager.Add(Packed(sb, "3.3.0", "wrong", other), _ => false));
+    }
+}

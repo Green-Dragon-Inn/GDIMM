@@ -1034,7 +1034,8 @@ public partial class MainWindow
             ("Version", version),
             ("Who needs it", new SelectableTextBlock { Text = WhoNeeds(m.Multiplayer).Long, TextWrapping = TextWrapping.Wrap }),
             ("Size", new SelectableTextBlock { Text = Ui.Size(mod.Package.InstalledSize) }),
-            ("Needs", needs)).Margin(0, 14, 0, 0));
+            ("Needs", needs),
+            ("Signature", new SelectableTextBlock { Text = _manager.SignatureOf(mod.Package), TextWrapping = TextWrapping.Wrap })).Margin(0, 14, 0, 0));
 
         if (m.AfterInstall is { Length: > 0 } after)
         {

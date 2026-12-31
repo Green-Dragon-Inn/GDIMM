@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Gdimm.Core;
 
@@ -23,7 +24,7 @@ public sealed record Available(string Kind, string Id, string Name, ModVersion V
 }
 
 /// <summary>One line of a feed. Url is as it stands there; the name and the game are what the feed calls them.</summary>
-record FeedEntry(string Kind, string Id, string Name, ModVersion Version, string? Game, string Url, string? Sha256, long Size);
+record FeedEntry(string Kind, string Id, string Name, ModVersion Version, string? Game, string Url, string? Sha256, long Size, IReadOnlyList<string>? Keys = null);
 
 /// <summary>
 /// Updates work without a server of our own. Whoever makes mods keeps a small "feed" file next to the mod files, anywhere
@@ -83,7 +84,8 @@ public static class Updates
                 var id = o["id"]?.GetValue<string>();
                 var url = o["url"]?.GetValue<string>();
                 if (id is null || url is null || !ModVersion.TryParse(o["version"]?.GetValue<string>(), out var version)) continue;
-                entries.Add(new(kind, id, o["name"]?.GetValue<string>() ?? id, version, o["game"]?.GetValue<string>(), url, o["sha256"]?.GetValue<string>(), o["size"]?.GetValue<long>() ?? 0));
+                entries.Add(new(kind, id, o["name"]?.GetValue<string>() ?? id, version, o["game"]?.GetValue<string>(), url, o["sha256"]?.GetValue<string>(), o["size"]?.GetValue<long>() ?? 0,
+                    o["keys"] is JsonArray { Count: <= 8 } keys && keys.All(k => k is JsonValue v && v.TryGetValue<string>(out var text) && Regex.IsMatch(text, "^[0-9a-f]{64}\\z")) ? [.. keys.Select(k => k!.GetValue<string>()).Order(StringComparer.Ordinal)] : null));
             }
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException or ArgumentException)
@@ -149,8 +151,17 @@ public static class Updates
     }
 
     /// <summary>Fetches the file into the folder. It is checked against the feed's hash; the manager checks its insides again when it is added.</summary>
-    public static async Task<string> Download(Available item, string folder, Action<long, long>? progress = null, CancellationToken cancel = default)
+    /// <param name="canon">Manager.Canon: a game can have more than one id</param>
+    public static async Task<string> Download(Available item, string folder, Action<long, long>? progress = null, CancellationToken cancel = default, Func<string, string>? canon = null)
     {
+        // what is another mod, or an older version under a newer number, is no update of this one, and no signature would be missed in it
+        void Expect(string kind, string id, string name, ModVersion version, string game)
+        {
+            canon ??= key => key;
+            // the same id for another game is another maker's mod, not a newer version of this one
+            if (kind != item.Kind || id != item.Id || !version.Equals(item.Version) || canon(game) != canon(item.GameKey))
+                throw new GdimmException($"What was downloaded as {item.Name} {item.Version} is {name} {version}{(id == item.Id && version.Equals(item.Version) ? " for another game" : "")} instead. It was deleted.");
+        }
         Directory.CreateDirectory(folder);
         var target = Path.Combine(folder, item.FileName);
         if (item.Pasted is { } pasted)
@@ -158,8 +169,7 @@ public static class Updates
             using var place = new FromAddress.Landing(folder);
             var (here, problems) = await FromAddress.Get([pasted], place, progress is null ? null : (_, done, total) => progress(done, total), cancel);
             if (problems.Count > 0) throw new GdimmException(problems[0]);
-            // the same id for another game is another maker's mod, not a newer version of this one
-            if (here[0].Kind != item.Kind || here[0].Id != item.Id || !item.Version.Equals(here[0].Version) || here[0].GameKey is { } forGame && forGame != item.GameKey) throw new GdimmException($"What was downloaded as {item.Name} {item.Version} is {here[0].Name} {here[0].Version} instead. It was deleted.");
+            Expect(here[0].Kind, here[0].Id!, here[0].Name, here[0].Version!, here[0].GameKey!);
             File.Move(here[0].File!, target, overwrite: true);
             return target;
         }
@@ -201,12 +211,18 @@ public static class Updates
             }
             if (item.Sha256 is { Length: > 0 } wanted && !Hex.Of(hash.GetHashAndReset()).Equals(wanted, StringComparison.OrdinalIgnoreCase))
                 throw new GdimmException($"{item.Name} {item.Version} arrived damaged (it is not the file its feed describes). Try again.");
+            if (item.Kind == "plugin" && PluginInfo.Open(partial) is var plugin) Expect("plugin", plugin.Id, plugin.Name, plugin.Version, plugin.Game.Key);
+            else if (Package.Open(partial).Manifest is var mod) Expect("mod", mod.Id, mod.Name, mod.Version, mod.Game.Key);
             File.Move(partial, target, overwrite: true);
             return target;
         }
         catch (Exception e) when (e is HttpRequestException or IOException or UnauthorizedAccessException)
         {
             throw new GdimmException($"Couldn't download {item.Name} {item.Version}: {e.Message}");
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException or ArgumentException)
+        {
+            throw new GdimmException($"What was downloaded as {item.Name} {item.Version} is no {item.Kind} for GDIMM, or is damaged. It was deleted.");
         }
         finally
         {
@@ -220,21 +236,22 @@ public static class Updates
     /// </summary>
     public static (string File, int Count) WriteFeed(string folder, string? outputFile, string? baseUrl)
     {
-        var newest = new Dictionary<string, (string Kind, string Id, string Name, ModVersion Version, string Game, string File)>(StringComparer.Ordinal);
+        var newest = new Dictionary<string, (string Kind, string Id, string Name, ModVersion Version, string Game, string File, Signatures Signed)>(StringComparer.Ordinal);
         foreach (var file in Directory.EnumerateFiles(folder).OrderBy(f => f, StringComparer.Ordinal))
         {
-            (string Kind, string Id, string Name, ModVersion Version, string Game, string File) entry;
+            (string Kind, string Id, string Name, ModVersion Version, string Game, string File, Signatures Signed) entry;
             if (file.EndsWith(ManagerInfo.PackageExtension, StringComparison.OrdinalIgnoreCase))
             {
                 var package = Package.Open(file);
-                entry = ("mod", package.Manifest.Id, package.Manifest.Name, package.Manifest.Version, package.Manifest.Game.Name, file);
+                entry = ("mod", package.Manifest.Id, package.Manifest.Name, package.Manifest.Version, package.Manifest.Game.Name, file, package.Signatures);
             }
             else if (file.EndsWith(ManagerInfo.PluginExtension, StringComparison.OrdinalIgnoreCase))
             {
                 var plugin = PluginInfo.Open(file);
-                entry = ("plugin", plugin.Id, plugin.Name, plugin.Version, plugin.Game.Name, file);
+                entry = ("plugin", plugin.Id, plugin.Name, plugin.Version, plugin.Game.Name, file, plugin.Signatures);
             }
             else continue;
+            entry.Signed.Check($"{entry.Name} {entry.Version}");
             if (entry.Version.Label is not null) continue;      // test builds are not announced
             var key = entry.Kind + ":" + entry.Id;
             if (!newest.TryGetValue(key, out var have) || entry.Version > have.Version) newest[key] = entry;
@@ -248,6 +265,7 @@ public static class Updates
                 ["kind"] = entry.Kind, ["id"] = entry.Id, ["name"] = entry.Name, ["version"] = entry.Version.ToString(), ["game"] = entry.Game,
                 ["url"] = baseUrl is null ? name : baseUrl.TrimEnd('/') + "/" + Uri.EscapeDataString(name),
                 ["sha256"] = Hashing.Sha256File(entry.File), ["size"] = new FileInfo(entry.File).Length,
+                ["keys"] = new JsonArray([.. entry.Signed.Keys.Select(k => (JsonNode)k)]),      // empty: not signed
             });
         }
         var feed = new JsonObject { ["format"] = ManagerInfo.FeedFormat, ["packages"] = packages };

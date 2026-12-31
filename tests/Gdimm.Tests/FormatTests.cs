@@ -327,18 +327,16 @@ public class PluginAndUpdateTests
         using (var zip = System.IO.Compression.ZipFile.Open(bundle, System.IO.Compression.ZipArchiveMode.Create))
             foreach (var file in new[] { a, b, plugin }) System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, file, "in a folder/" + Path.GetFileName(file));
 
-        // the window asks about each plugin first: this is how it knows there is one in the zip
-        var inside = Assert.Single(sb.Manager.PluginsIn(bundle));
-        Assert.Empty(sb.Manager.PluginsIn(a));
-
-        // said no to the plugin: the mods still come in
-        Assert.Equal(2, sb.Manager.Add(bundle, new HashSet<string> { inside.Id }).Count);
+        // the window asks about each plugin, also about one in a zip. Said no to it: the mods still come in
+        PluginInfo? inside = null;
+        var added = sb.Manager.AddAsking(bundle, plugin => { inside = plugin; return Task.FromResult(false); }, _ => Task.FromResult(false), new HashSet<string>()).ToBlockingEnumerable().ToList();
+        Assert.Equal(2, added.Count);
         Assert.Empty(sb.Manager.Plugins());
         Assert.Equal(["a.mod", "b.mod"], sb.Manager.ModsFor(Sandbox.Key).Select(m => m.Manifest.Id).Order());
 
         // said yes
         Assert.Equal(3, sb.Manager.Add(bundle).Count);
-        Assert.Equal(inside.Id, Assert.Single(sb.Manager.Plugins()).Id);
+        Assert.Equal(inside!.Id, Assert.Single(sb.Manager.Plugins()).Id);
     }
 
     [Fact]

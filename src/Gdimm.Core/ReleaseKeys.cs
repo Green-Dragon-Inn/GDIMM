@@ -9,6 +9,25 @@ sealed record ReleaseKey(string Algorithm, string Pem)
     public const string RsaPssSha256 = "rsa-pss-sha256";
     const int SmallestRsa = 3072;
 
+    /// <summary>Whether a signature by this key says anything: an algorithm this build knows, and a key that is large enough.</summary>
+    public bool Counts
+    {
+        get
+        {
+            if (Algorithm != RsaPssSha256) return false;
+            try
+            {
+                using var key = RSA.Create();
+                key.ImportFromPem(Pem);
+                return key.KeySize >= SmallestRsa;
+            }
+            catch (Exception e) when (e is CryptographicException or ArgumentException)
+            {
+                return false;
+            }
+        }
+    }
+
     /// <summary>
     /// Whether this key signed exactly these bytes. Never for an algorithm this build doesn't know, for a key that is too
     /// small, or for a signature that is none.

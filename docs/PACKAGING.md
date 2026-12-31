@@ -376,7 +376,51 @@ project tests its mod.
 - [ ] One package covers Windows and Linux (`when`), and a proxy DLL has its `dll-override`.
 - [ ] No modified copy of the game's exe is in the package; a `delta` is.
 - [ ] The game has its icon and banner.
+- [ ] It is signed (`--sign`), if you sign: see "Signing your releases" below.
 - [ ] `gdimm-cli pack --release`, and `.gdimm-releases.json` is committed.
+
+## Signing your releases
+
+Without a signature, a player's manager believes a new version because of the address it came from.
+Whoever takes over that address, or your GitHub account, can hand out anything as your next version. If you
+sign, the manager knows your key from the first version it saw, and a file without that key is not
+taken as yours. It is strongly recommended, for a plugin above all, and it is never required.
+
+```
+gdimm-cli keygen                       # once: makes your key, and says where it is
+gdimm-cli pack mymod --release --sign  # signs what it packs
+gdimm-cli sign "My Mod 1.2.0.gdimod"   # or: signs a finished file
+```
+
+- **The key** is a file, `~/.config/gdimm/maker-key.pem` (Windows: `%APPDATA%\GDIMM\maker-key.pem`), or the one you
+  name: `keygen FILE`, `--sign FILE`, `sign --key FILE`. A build script can name it in `GDIMM_MAKER_KEY` instead and
+  say only `--sign`. One key does for all your mods and plugins.
+- **Keep it secret, and keep a copy** somewhere else. It never belongs in a mod's folder or a repository. `pack` refuses a
+  folder with a private key among the files it would pack, and `sign` a package with one in it. That is a guard
+  against an accident, not a guarantee. What it finds: a key as PEM text (`-----BEGIN … PRIVATE KEY-----` on a line of its own with
+  the key under it) in the first 16 MB of any file, in ASCII, UTF-8 or UTF-16; a file that is a key in DER form; and PKCS#12
+  files (`.pfx`, `.p12`, or by what is in them). It doesn't look into archives, and doesn't find a key that is written
+  any other way, like inside a string in JSON or in PuTTY's `.ppk`.
+- **Once you sign, sign every version**, test builds too: a player who has a signed version is asked about an unsigned one.
+- **Signing comes last.** Whatever changes in the package afterwards, even a word of a document, breaks the
+  signature, and no manager adds a file with a broken one. The build id and the fingerprints stay as they are, and
+  managers from before signing add a signed file like any other.
+- `gdimm-cli inspect FILE` says whether a file is signed, with which key, and whether the signature is valid.
+- Write `feed.json` after signing: signing changes the file, and with it the hash that the feed has.
+  A package that really has to bring such a file (a test server's own key, say) is packed with `--with-private-keys`,
+  which switches the check off for that run.
+
+**Replacing the key**, while you still have the old one: make another (`gdimm-cli keygen FILE`), and sign each release with
+both for a while: `gdimm-cli sign FILE --key OLD --key NEW`. It takes the old key too, because otherwise anybody
+could put their own key beside yours. Players who add such a version know the new key from then on. When most have one,
+sign with the new key alone.
+
+**If the key is lost**, make a new one and go on. Nobody is locked out.
+
+What players see: "Signed" with the first digits of the key in the mod's details, and that a new version has
+the same key as before. When a version has another key, or none although the earlier ones had one, they are asked,
+in plain words, whether to add it; "no" is the button that is offered first. Nothing adds such a version
+without that yes. So tell your players, somewhere they know you from, when you changed your key.
 
 ## In a project's build script
 

@@ -609,21 +609,21 @@ public partial class MainWindow : Window
         string? modId = null;
         var pluginAdded = false;
         var plugins = new List<string>();
+        var declined = new HashSet<string>();
         foreach (var path in paths)
         {
             try
             {
                 // a plugin is a program: it is asked about, also when it comes in a zip between mods
-                var declined = new HashSet<string>();
-                foreach (var plugin in _manager.PluginsIn(path))
+                async Task<bool> AskPlugin(PluginInfo plugin)
                 {
-                    if (agreed?.Contains(plugin.Id) == true) continue;
+                    if (agreed?.Contains(plugin.Id) == true) return true;
                     var by = plugin.Authors.Count > 0 ? " by " + string.Join(", ", plugin.Authors) : "";
-                    if (!await Confirm("Add a plugin?",
-                            $"{plugin.Label}{by} is a plugin for {plugin.Game.Name}.\n\nA mod is only a list of file changes. A plugin is a program: it runs inside the manager and can do anything you can do on this PC. Add it only if you know who made it.",
-                            "Add plugin")) declined.Add(plugin.Id);
+                    return await Confirm("Add a plugin?",
+                        $"{plugin.Label}{by} is a plugin for {plugin.Game.Name}.\n\nA mod is only a list of file changes. A plugin is a program: it runs inside the manager and can do anything you can do on this PC. Add it only if you know who made it.\n\n{_manager.SignedLine("plugin", plugin.Id, "", plugin.Signatures.Keys)}",
+                        "Add plugin");
                 }
-                foreach (var result in _manager.Add(path, declined))
+                await foreach (var result in _manager.AddAsking(path, AskPlugin, AskSigner, declined))
                 {
                     messages.Add(result.Message);
                     key = result.GameKey;
@@ -665,6 +665,26 @@ public partial class MainWindow : Window
         // what was added, or why not, is said on the page the player ends up on: in the bar under it, which can be closed
         Go(modId is not null ? "mods" : _page, new(string.Join("\n", messages), bad, bad ? "Not added" : "Added"));
         Say(messages[^1]);
+    }
+
+    /// <summary>A file that isn't signed as the earlier versions were. The button that adds it is not the one that is offered first.</summary>
+    async Task<bool> AskSigner(OtherSigner other)
+    {
+        var add = Ui.Btn("Add it anyway");
+        var cancel = Ui.Btn("Don't add it", classes: "accent");
+        var body = Ui.Column(12, Ui.Text(other.Question));
+        if (other.Kind == "plugin") body.Children.Add(Ui.Note("warn", Ui.Text(FromAddress.Warning)));
+        var window = Dialog("Not signed as before", body, add, cancel);
+        var yes = false;
+        add.Click += (_, _) =>
+        {
+            yes = true;
+            window.Close();
+        };
+        cancel.Click += (_, _) => window.Close();
+        window.Opened += (_, _) => cancel.Focus();
+        await window.ShowDialog(this);
+        return yes;
     }
 
     internal async Task PickFiles()
@@ -866,7 +886,7 @@ public partial class MainWindow : Window
                 {
                     if (_page == "downloads") Render();
                 });
-            }, download.Cancel.Token));
+            }, download.Cancel.Token, _manager.Canon));
             download.State = "ready";
             Say($"{download.Name} is here. Install it from Downloads.");
         }

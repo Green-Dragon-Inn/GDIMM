@@ -474,7 +474,15 @@ public sealed class Manager
         {
             foreach (var dir in Directory.EnumerateDirectories(PluginsDir).OrderBy(d => d, StringComparer.Ordinal))
             {
-                if (dir.EndsWith(".gdimm-new", StringComparison.Ordinal)) continue;
+                if (dir.EndsWith(".gdimm-old", StringComparison.Ordinal) && !Directory.Exists(dir[..^".gdimm-old".Length]))
+                {
+                    // an update moved the plugin aside and neither finished nor put it back: it is the plugin still
+                    try { Directory.Move(dir, dir[..^".gdimm-old".Length]); }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { continue; }
+                    try { found.Add(PluginInfo.Open(dir[..^".gdimm-old".Length])); } catch (GdimmException) { }
+                    continue;
+                }
+                if (dir.EndsWith(".gdimm-new", StringComparison.Ordinal) || dir.EndsWith(".gdimm-old", StringComparison.Ordinal)) continue;
                 try
                 {
                     found.Add(PluginInfo.Open(dir));
@@ -490,12 +498,15 @@ public sealed class Manager
 
     public IReadOnlyList<PluginInfo> PluginsFor(string gameKey) => [.. Plugins().Where(p => Canon(p.Game.Key) == Canon(gameKey))];
 
-    AddResult AddPlugin(string path)
+    AddResult? AddPlugin(string path, Func<OtherSigner, bool?>? takes)
     {
         var plugin = PluginInfo.Open(path);
+        plugin.Signatures.Check(plugin.Label);
         if (plugin.MinManager is { } min && min > ModVersion.Parse(ManagerInfo.Version))
             throw new GdimmException($"{plugin.Name} needs GDIMM {min} or newer; this is {ManagerInfo.Version}.");
         var existing = Plugins().FirstOrDefault(p => p.Id == plugin.Id);
+        var known = KnownKeys("plugin", plugin.Id, "");
+        if (OtherSignerOf(plugin) is { } other && !Takes(other, takes)) return null;
         string message;
         if (existing is null) message = $"Added the plugin {plugin.Label} for {plugin.Game.Name}.";
         else if (existing.ContentId == plugin.ContentId && existing.Version.Equals(plugin.Version)) return new AddResult($"{plugin.Label} is already there.", plugin.Game.Key, null, existing) { New = false };
@@ -504,8 +515,10 @@ public sealed class Manager
         else message = $"Went back from the plugin {plugin.Name} {existing.Version} to {plugin.Version}.";
         Directory.CreateDirectory(PluginsDir);
         var installed = plugin.InstallInto(PluginsDir);
+        Remember("plugin", plugin.Id, "", known, plugin.Signatures, plugin.Version);
+        SignedPlugin(plugin.Id, plugin.Signatures);
         Refresh();
-        return new AddResult(message, Canon(plugin.Game.Key), null, installed);
+        return new AddResult(message + SignedNote(known, plugin.Signatures, plugin.Version), Canon(plugin.Game.Key), null, installed);
     }
 
     public void RemovePlugin(string id)
@@ -519,9 +532,11 @@ public sealed class Manager
         {
             // on Windows a loaded library can't be deleted: it goes when the manager is closed
             File.WriteAllText(Path.Combine(plugin.Location, "plugin.json"), "");
+            ForgetKeys("plugin", id, "");
             throw new GdimmException($"{plugin.Name} is in use. Close the manager and start it again: it will be gone then.");
         }
         SetSource("plugin", id, "", null);
+        ForgetKeys("plugin", id, "");
         Refresh();
     }
 
@@ -560,6 +575,159 @@ public sealed class Manager
         return SourceOf(kind, id, added.GameKey) is null && added.New ? "Newer versions won't be looked for automatically: it names no address for them, and it came from a link to one file." : null;
     }
 
+    // ---- who signed what: the keys of the newest version of a mod or plugin that was added. A file is compared with them
+
+    /// <summary>What is remembered of a mod's or plugin's signatures.</summary>
+    /// <param name="Each">fingerprint → the version it was first seen with. More than one set when two games that both have a mod of
+    /// this id were joined since: they may be from different people, so a file has to fit each of them</param>
+    /// <param name="From">the version that this was taken from; null when there was none yet</param>
+    sealed record Known(IReadOnlyList<IReadOnlyDictionary<string, string>> Each, ModVersion? From)
+    {
+        public bool Any => Each.Count > 0;
+        public bool Fits(IReadOnlyList<string> keys) => Any && Each.All(set => keys.Any(set.ContainsKey));
+        /// <summary>Only a newer version than the one the keys are from changes what is remembered. With an older file a key that was given up would come back.</summary>
+        public bool Newer(ModVersion version) => From is null || version > From;
+        public string? Since(string key) => Each.Select(set => set.GetValueOrDefault(key)).FirstOrDefault(v => v is not null);
+        public string Shown => string.Join(" and ", Each.SelectMany(set => set.Keys).Distinct().Order(StringComparer.Ordinal).Select(Signatures.Short));
+    }
+
+    /// <summary>The places in config.json's "keys" that are about this one. A mod's game can have been joined with another since.</summary>
+    List<string> KeyPlaces(string kind, string id, string gameKey) =>
+        [.. (_config["keys"] as JsonObject ?? []).Select(p => p.Key).Where(k => kind == "plugin" ? k == "plugin:" + id
+            : k.StartsWith("mod:", StringComparison.Ordinal) && k.LastIndexOf('/') is > 3 and var at && k[(at + 1)..] == id && Canon(k[4..at]) == Canon(gameKey))];
+
+    /// <summary>The places about a mod of this id under any other game.</summary>
+    List<string> KeyPlacesElsewhere(string id, string gameKey) =>
+        [.. (_config["keys"] as JsonObject ?? []).Select(p => p.Key).Where(k => k.StartsWith("mod:", StringComparison.Ordinal) && k.LastIndexOf('/') is > 3 and var at && k[(at + 1)..] == id && Canon(k[4..at]) != Canon(gameKey))];
+
+    /// <param name="elsewhere">what is remembered of a mod of this id under other games, and not of this game's</param>
+    Known KnownKeys(string kind, string id, string gameKey, bool elsewhere = false)
+    {
+        var sets = new List<IReadOnlyDictionary<string, string>>();
+        var from = new List<ModVersion>();
+        var places = elsewhere ? KeyPlacesElsewhere(id, gameKey) : KeyPlaces(kind, id, gameKey);
+        var unsaid = places.Count == 0;
+        foreach (var place in places)
+        {
+            if (_config["keys"]![place] is not JsonObject entry) continue;
+            if (ModVersion.TryParse(entry["version"]?.ToString(), out var version)) from.Add(version);
+            else unsaid = true;
+            var set = entry.Where(k => k.Key != "version").ToDictionary(k => k.Key, k => k.Value?.ToString() ?? "", StringComparer.Ordinal);
+            if (set.Count > 0) sets.Add(set);
+        }
+        // nothing says it: what is there now was taken for what it is without a key
+        if (elsewhere && from.Count == 0) from.Add(ModVersion.Parse("0"));
+        if (unsaid && !elsewhere) from.AddRange(kind == "plugin" ? Plugins().Where(p => p.Id == id).Select(p => p.Version) : VersionsOf(gameKey, id).Select(p => p.Manifest.Version));
+        return new Known(sets, from.Max());
+    }
+
+    /// <summary>After a file was added. For one that never was signed nothing is written down.</summary>
+    /// <param name="known">how it was before the file was added</param>
+    void Remember(string kind, string id, string gameKey, Known known, Signatures signed, ModVersion version)
+    {
+        var places = KeyPlaces(kind, id, gameKey);
+        if (!known.Newer(version) || !signed.Signed && places.Count == 0) return;
+        if (_config["keys"] is not JsonObject all) _config["keys"] = all = new JsonObject();
+        foreach (var place in places) all.Remove(place);
+        var entry = new JsonObject { ["version"] = version.ToString() };
+        foreach (var key in signed.Keys) entry[key] = known.Since(key) ?? version.ToString();
+        all[kind == "plugin" ? "plugin:" + id : $"mod:{gameKey}/{id}"] = entry;
+        SaveConfig();
+    }
+
+    void ForgetKeys(string kind, string id, string gameKey)
+    {
+        foreach (var place in KeyPlaces(kind, id, gameKey)) ((JsonObject)_config["keys"]!).Remove(place);
+        if (kind == "plugin") (_config["signed_plugins"] as JsonObject)?.Remove(id);
+        SaveConfig();
+    }
+
+    /// <summary>An added plugin is a folder, without the file's signatures: which keys that file had is only for showing.</summary>
+    void SignedPlugin(string id, Signatures signed)
+    {
+        if (_config["signed_plugins"] is not JsonObject all)
+        {
+            if (!signed.Signed) return;
+            _config["signed_plugins"] = all = new JsonObject();
+        }
+        if (signed.Signed) all[id] = string.Join(' ', signed.Keys);
+        else all.Remove(id);
+        SaveConfig();
+    }
+
+    OtherSigner? OtherSignerOf(PluginInfo plugin) =>
+        Plugins().Any(p => p.Id == plugin.Id && p.ContentId == plugin.ContentId && p.Version.Equals(plugin.Version)) ? null      // it is there already: nothing would be put in
+        : OtherSignerOf("plugin", plugin.Id, "", plugin.Label, plugin.Version, plugin.Signatures, plugin.About);
+
+    OtherSigner? OtherSignerOf(Package package)
+    {
+        var m = package.Manifest;
+        return VersionsOf(m.Game.Key, m.Id).Any(p => p.Manifest.Version.Equals(m.Version) && p.ContentId == package.ContentId) ? null
+            : OtherSignerOf("mod", m.Id, m.Game.Key, package.Label, m.Version, package.Signatures, package.About);
+    }
+
+    OtherSigner? OtherSignerOf(string kind, string id, string gameKey, string label, ModVersion version, Signatures signed, string about)
+    {
+        var known = KnownKeys(kind, id, gameKey);
+        // A game can be named in more than one way, and the manager takes two names for one game when they lead to the same
+        // folder. So a file for "another game" with the id of a signed mod may be that mod under another name: the same
+        // question, or it would step into the signed one's place without one
+        if (kind == "mod" && KeyPlaces(kind, id, gameKey).Count == 0 && KnownKeys(kind, id, gameKey, elsewhere: true) is { Any: true } other && !other.Fits(signed.Keys))
+            return new OtherSigner(kind, id, label, signed.Contents(about),
+                $"“{label}”\n\n" +
+                $"This file is {(signed.Signed ? $"signed with another key ({signed.Shown})" : "not signed")}, and it has the id of a mod you have for another game ('{id}'), which is signed with the key {other.Shown}.\n\n" +
+                "Two mods can have one id when they are for different games. It is also what a file looks like that is made to take the other one's place: the manager takes two names for one game when they lead to the same folder. Add it only if you know that it is a mod of its own.");
+        if (!known.Any || known.Fits(signed.Keys)) return null;
+        // the label is whatever the file's maker wrote: it stands alone, so that it can't read as part of what the manager says
+        return new OtherSigner(kind, id, label, signed.Contents(about),
+            $"“{label}”\n\n" +
+            $"This file is {(signed.Signed ? $"signed with another key ({signed.Shown})" : "not signed")}. What you have is signed with the key {known.Shown}.\n\n" +
+            "That happens when a maker lost their key or stopped signing. It is also what a file from somebody else looks like. Add it only if you know why it is so.\n\n" +
+            (!known.Newer(version) ? $"It is not newer than what you have had ({known.From}). If you add it, newer versions are still expected to have the key you have."
+            : signed.Signed ? "If you add it, its key is the one that counts from then on: later versions are expected to have it."
+            : "If you add it, no key counts from then on: later versions are added without this question, whoever they are from."));
+    }
+
+    static bool Takes(OtherSigner other, Func<OtherSigner, bool?>? takes) => takes?.Invoke(other) ?? throw new GdimmException($"{other.Question}\n\nIt was not added.");
+
+    /// <summary>What adding says about a signature, after what it did.</summary>
+    static string SignedNote(Known known, Signatures signed, ModVersion version)
+    {
+        var newer = known.Newer(version);
+        if (!known.Any) return !signed.Signed ? "" : $" It is signed (key {signed.Shown})." + (newer ? " Later versions are compared with that key." : " It is not newer than what you have had, so later versions are not compared with that key.");
+        if (known.Fits(signed.Keys)) return " It is signed with the same key as before." + (newer && signed.Keys.Any(k => known.Since(k) is null) ? " It has a new key as well, which is known from now on." : "");
+        return !newer ? $" Newer versions are still expected to have the key {known.Shown}."
+            : signed.Signed ? $" Later versions are compared with its key ({signed.Shown}) from now on." : " It is not signed, so later versions are not compared with a key any more.";
+    }
+
+    /// <summary>One line about the signature of a file that isn't added yet, for a question.</summary>
+    public string SignedLine(string kind, string id, string gameKey, IReadOnlyList<string> keys)
+    {
+        var known = KnownKeys(kind, id, gameKey);
+        var shown = new Signatures(keys, false).Shown;
+        return keys.Count == 0 ? known.Any ? "Not signed, and the one you have is." : "Not signed."
+            : !known.Any ? $"Signed (key {shown}). That doesn't say who made it, but a later version from somebody else would be noticed."
+            : known.Fits(keys) ? $"Signed with the same key as the one you have ({shown})."
+            : $"Signed with another key than the one you have ({shown}).";
+    }
+
+    /// <summary>For the details of a mod in the list.</summary>
+    public string SignatureOf(Package mod) =>
+        mod.Signatures.Wrong ? "Its signature doesn't fit: the file was changed after it was signed"
+        : SignatureOf(mod.Signatures.Keys, KnownKeys("mod", mod.Manifest.Id, mod.Manifest.Game.Key), mod.Manifest.Version.ToString());
+
+    /// <summary>For the details of an added plugin.</summary>
+    public string SignatureOf(PluginInfo plugin) =>
+        SignatureOf((_config["signed_plugins"] as JsonObject)?[plugin.Id]?.ToString().Split(' ') ?? [], KnownKeys("plugin", plugin.Id, ""), plugin.Version.ToString());
+
+    static string SignatureOf(IReadOnlyList<string> keys, Known known, string version)
+    {
+        if (keys.Count == 0) return "Not signed";
+        var since = keys.Select(known.Since).OfType<string>().ToList();
+        return $"Signed, key {new Signatures(keys, false).Shown}" + (!known.Any ? "" : since.Count == 0 ? ": not the key that newer versions are expected to have"
+            : since.FirstOrDefault(v => v != version) is { } other ? $": the same key as version {other}" : ": first seen with this version");
+    }
+
     // ---- what the player chose for the manager itself
 
     public string Option(string key, string fallback) => (_config["options"] as JsonObject)?[key]?.GetValue<string>() ?? fallback;
@@ -575,88 +743,125 @@ public sealed class Manager
 
     static string SafeName(string text) => Regex.Replace(text, @"[^A-Za-z0-9._ -]", "_").Trim();
 
-    /// <summary>
-    /// The plugins a file would add: the file itself, or the ones inside a zip. A plugin is a program, so the window
-    /// asks before it adds one, also when it arrives in a zip between mods.
-    /// </summary>
-    public IReadOnlyList<PluginInfo> PluginsIn(string path)
+    static bool IsZip(string path) => path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && File.Exists(path);
+
+    /// <summary>What a hostile or damaged file makes the reading of it throw is a sentence for the player, whatever it was.</summary>
+    static T Reading<T>(string path, Func<T> read)
     {
-        if (PluginInfo.IsPluginFile(path)) return [PluginInfo.Open(path)];
-        if (!path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return [];
-        var found = new List<PluginInfo>();
-        var tmp = Path.Combine(Path.GetTempPath(), "gdimm-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tmp);
         try
         {
-            using var zip = ZipFile.OpenRead(path);
-            foreach (var entry in zip.Entries.Where(e => e.Name.EndsWith(ManagerInfo.PluginExtension, StringComparison.OrdinalIgnoreCase)))
-            {
-                var extracted = Path.Combine(tmp, Guid.NewGuid().ToString("N") + ManagerInfo.PluginExtension);
-                entry.ExtractToFile(extracted);
-                found.Add(PluginInfo.Open(extracted));
-            }
+            return read();
         }
-        catch (InvalidDataException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            throw new GdimmException($"{Path.GetFileName(path)} is damaged. Download it again.");
+            throw new GdimmException($"{Path.GetFileName(path)}: {e.Message}");
+        }
+        catch (Exception e) when (e is not (GdimmException or OutOfMemoryException))
+        {
+            throw new GdimmException($"{Path.GetFileName(path)} is damaged, or is not a file for GDIMM. Download it again.");
+        }
+    }
+
+    /// <summary>The mods and plugins inside a zip, unpacked into the folder.</summary>
+    static List<string> Unpack(string path, string folder)
+    {
+        using var zip = ZipFile.OpenRead(path);
+        var files = new List<string>();
+        foreach (var entry in zip.Entries.Where(e => e.Name.EndsWith(ManagerInfo.PackageExtension, StringComparison.OrdinalIgnoreCase) || e.Name.EndsWith(ManagerInfo.PluginExtension, StringComparison.OrdinalIgnoreCase)))
+        {
+            files.Add(Path.Combine(folder, Guid.NewGuid().ToString("N") + Path.GetExtension(entry.Name).ToLowerInvariant()));
+            entry.ExtractToFile(files[^1]);
+        }
+        return files.Count > 0 ? files : throw new GdimmException($"{Path.GetFileName(path)} has no {ManagerInfo.PackageExtension} file in it. If it is a mod made for something else, it can't be added as it is.");
+    }
+
+    static string TemporaryFolder() => Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "gdimm-" + Guid.NewGuid().ToString("N"))).FullName;
+
+    /// <summary>
+    /// Adds a file, or what is inside a zip, one after the other: each is asked about, if it has to be, as things stand when
+    /// its turn comes, because the one before it can have changed what is known. What is said no to stays out.
+    /// </summary>
+    /// <param name="plugin">a plugin is a program: whether to add it. null: it was agreed to already</param>
+    /// <param name="signer">whether to add a file that isn't signed as what is there. For a plugin this takes the other question's place</param>
+    /// <param name="declined">what was said no to; the same set for all the files that are added in one go</param>
+    public async IAsyncEnumerable<AddResult> AddAsking(string path, Func<PluginInfo, Task<bool>>? plugin, Func<OtherSigner, Task<bool>> signer, ISet<string> declined)
+    {
+        var folder = IsZip(path) ? TemporaryFolder() : null;
+        try
+        {
+            foreach (var file in folder is null ? [path] : Reading(path, () => Unpack(path, folder)))
+            {
+                OtherSigner? agreed = null;
+                while (true)
+                {
+                    var (contents, program, other) = Reading(file, () => LookAt(file));
+                    if (declined.Contains(contents)) break;
+                    if (other is null || other == agreed)
+                    {
+                        if (program is not null && agreed is null && plugin is not null && !await plugin(program)) declined.Add(contents);
+                        else foreach (var result in Add(file, o => o == agreed ? true : null)) yield return result;
+                        break;
+                    }
+                    if (!await signer(other))
+                    {
+                        declined.Add(contents);
+                        break;
+                    }
+                    agreed = other;      // and looked at once more: another GDIMM may have added something while the question stood there
+                }
+            }
         }
         finally
         {
-            Directory.Delete(tmp, recursive: true);
+            if (folder is not null) Directory.Delete(folder, recursive: true);
         }
-        return found;
+    }
+
+    /// <summary>What there is to ask about a file. One whose signature doesn't fit can't be added, so nobody is asked about it.</summary>
+    (string Contents, PluginInfo? Plugin, OtherSigner? Other) LookAt(string file)
+    {
+        CatchUp();
+        if (PluginInfo.IsPluginFile(file))
+        {
+            var plugin = PluginInfo.Open(file);
+            plugin.Signatures.Check(plugin.Label);
+            return (plugin.Signatures.Contents(plugin.About), plugin, OtherSignerOf(plugin));
+        }
+        var package = Package.Open(file);
+        package.Signatures.Check(package.Label);
+        return (package.Signatures.Contents(package.About), null, OtherSignerOf(package));
     }
 
     /// <summary>
     /// Adds a .gdimod or .gdiplugin, or every one of them inside a zip, to the library. A newer version replaces the one
-    /// that is there. <paramref name="withoutPlugins"/>: ids of plugins to leave out (the player said no to them).
+    /// that is there. It asks nobody whether a plugin is wanted: <see cref="AddAsking"/> does.
     /// </summary>
-    public IReadOnlyList<AddResult> Add(string path, IReadOnlySet<string>? withoutPlugins = null)
+    /// <param name="takes">what a person says to a file that isn't signed as what is there: true adds it, false leaves it out.
+    /// Without an answer (null, or nobody to ask) nothing is added and that is an error, so whoever adds by itself never takes one</param>
+    public IReadOnlyList<AddResult> Add(string path, Func<OtherSigner, bool?>? takes = null) => Reading(path, () =>
     {
-        var results = new List<AddResult>();
-        if (PluginInfo.IsPluginFile(path))
-        {
-            if (withoutPlugins is null || !withoutPlugins.Contains(PluginInfo.Open(path).Id)) results.Add(AddPlugin(path));
-            return results;
-        }
-        if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && File.Exists(path))
-        {
-            var tmp = Path.Combine(Path.GetTempPath(), "gdimm-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(tmp);
-            try
-            {
-                using var zip = ZipFile.OpenRead(path);
-                var inside = zip.Entries.Where(e => e.Name.EndsWith(ManagerInfo.PackageExtension, StringComparison.OrdinalIgnoreCase) ||
-                                                    e.Name.EndsWith(ManagerInfo.PluginExtension, StringComparison.OrdinalIgnoreCase)).ToList();
-                if (inside.Count == 0) throw new GdimmException($"{Path.GetFileName(path)} has no {ManagerInfo.PackageExtension} file in it. If it is a mod made for something else, it can't be added as it is.");
-                foreach (var entry in inside)
-                {
-                    var extracted = Path.Combine(tmp, Guid.NewGuid().ToString("N") + Path.GetExtension(entry.Name).ToLowerInvariant());
-                    entry.ExtractToFile(extracted);
-                    results.AddRange(Add(extracted, withoutPlugins));
-                }
-            }
-            catch (InvalidDataException)
-            {
-                throw new GdimmException($"{Path.GetFileName(path)} is damaged. Download it again.");
-            }
-            finally
-            {
-                Directory.Delete(tmp, recursive: true);
-            }
-            return results;
-        }
+        CatchUp();
+        if (PluginInfo.IsPluginFile(path)) return AddPlugin(path, takes) is { } plugin ? [plugin] : [];
+        if (!IsZip(path)) return AddMod(path, takes) is { } mod ? [mod] : (IReadOnlyList<AddResult>)[];
+        var folder = TemporaryFolder();
+        try { return [.. Unpack(path, folder).SelectMany(file => Add(file, takes))]; }
+        finally { Directory.Delete(folder, recursive: true); }
+    });
 
+    AddResult? AddMod(string path, Func<OtherSigner, bool?>? takes)
+    {
         var package = Package.Open(path);
         if (package.IsFolder) throw new GdimmException($"{path} is a folder: build it into a mod file first (gdimm-cli pack \"{path}\").");
-        package.VerifyAll();
+        package.Signatures.Check(package.Label);
         var m = package.Manifest;
         var key = Canon(m.Game.Key);
+        var known = KnownKeys("mod", m.Id, key);
         var inUse = ModsFor(key).FirstOrDefault(p => p.Manifest.Id == m.Id);
         var sameNumber = VersionsOf(key, m.Id).FirstOrDefault(p => p.Manifest.Version.Equals(m.Version));
         string message, kept = "";
         if (sameNumber is not null && sameNumber.ContentId == package.ContentId)
         {
+            package.VerifyAll();
             // this very file is here already; adding it again says "this is the one I want"
             if (inUse == sameNumber) message = $"{package.Label} is already in the list.";
             else
@@ -664,9 +869,9 @@ public sealed class Manager
                 UseVersion(key, m.Id, m.Version.ToString());
                 message = $"{package.Label} was already in the list, and is the version in use again. {inUse!.Manifest.Version} is kept.";
             }
-            results.Add(new AddResult(message, key, m.Id) { New = false });
-            return results;
+            return new AddResult(message, key, m.Id) { New = false };
         }
+        if (OtherSignerOf(package) is { } other && !Takes(other, takes)) return null;
         if (inUse is null) message = $"Added {package.Label} for {m.Game.Name}.";
         else if (sameNumber is not null)
             message = $"Replaced {package.Label} with another build of the same version number ({sameNumber.ContentId} → {package.ContentId}). Whoever made it forgot to raise the version: check that your friends have this same file.";
@@ -677,17 +882,29 @@ public sealed class Manager
         var dir = Path.Combine(ModsDir, SafeName(m.Game.Key.Replace(':', '-') + " " + m.Game.Name));
         Directory.CreateDirectory(dir);
         var destination = Path.Combine(dir, SafeName($"{m.Id} {m.Version}") + ManagerInfo.PackageExtension);
-        File.Copy(path, destination + ".gdimm-new", overwrite: true);
-        if (sameNumber is not null && File.Exists(sameNumber.Location)) File.Delete(sameNumber.Location);
-        File.Move(destination + ".gdimm-new", destination, overwrite: true);
+        var copy = destination + ".gdimm-new";
+        try
+        {
+            // checked is what was copied: the file it came from could be another one by now
+            File.Copy(path, copy, overwrite: true);
+            var copied = Package.Open(copy);
+            copied.VerifyAll();
+            if (copied.Signatures.Contents(copied.About) != package.Signatures.Contents(package.About)) throw new GdimmException($"{package.Label} was changed while it was being added. Try again.");
+            if (sameNumber is not null && File.Exists(sameNumber.Location)) File.Delete(sameNumber.Location);
+            File.Move(copy, destination, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(copy);
+        }
+        Remember("mod", m.Id, m.Game.Key, known, package.Signatures, m.Version);
         Refresh();
         // the file someone adds is the one they mean to use, whether it is newer or older than what was there
         UseVersion(key, m.Id, m.Version.ToString());
         var letGo = MakeRoom(key, m.Id);
         if (letGo.Gone.All(v => !v.Package.Manifest.Version.Equals(inUse?.Manifest.Version))) message += kept;
         if (letGo.Message() is { Length: > 0 } said) message += $" {said} Settings has the limit for older versions.";
-        results.Add(new AddResult(message, Canon(key), m.Id));      // looking for the game can find that it is another one's twin
-        return results;
+        return new AddResult(message + SignedNote(known, package.Signatures, m.Version), Canon(key), m.Id);      // looking for the game can find that it is another one's twin
     }
 
     /// <summary>
@@ -723,7 +940,17 @@ public sealed class Manager
                 if (kept.Count == 0) GameConfig(gameKey).Remove(name);
             }
             SetSource("mod", modId, gameKey, null);
+            ForgetKeys("mod", modId, gameKey);
         }
+        // the keys were taken from a version that is gone now: they count from the newest that is left, or a number that was
+        // only ever a wrong file's would stand in the way of every real version after it
+        if (going.Count != versions.Count)
+            foreach (var place in KeyPlaces("mod", modId, gameKey))
+            {
+                if (_config["keys"]![place] is not JsonObject entry || !ModVersion.TryParse(entry["version"]?.ToString(), out var from)) continue;
+                var left = versions.Except(going).Select(p => p.Manifest.Version).Max();
+                if (left is not null && from > left) entry["version"] = left.ToString();
+            }
         // the chosen version is gone: back to the newest of what is left. Any other one leaves the choice as it is
         if (GameConfig(gameKey)["use"] is JsonObject use && (going.Count == versions.Count || going.Any(p => p.Manifest.Version.ToString() == use[modId]?.GetValue<string>()))) use.Remove(modId);
         SaveConfig();

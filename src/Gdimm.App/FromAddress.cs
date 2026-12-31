@@ -147,6 +147,7 @@ public partial class MainWindow
         {
             var words = Ui.Column(0, Ui.Text(item.Label, "b"), Ui.Text(item.Facts, "cap"));
             if (item.Have(_manager).Words is { } have) words.Children.Add(Ui.Text(have, "cap"));
+            if (item.Signed(_manager) is { } signed) words.Children.Add(Ui.Text(signed, "cap"));
             Control line = words;
             if (items.Count > 1)
             {

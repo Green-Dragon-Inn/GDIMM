@@ -97,6 +97,13 @@ mkdir dist; copy out\MyPlugin.dll dist\; copy plugin.json dist\
 .\gdimm-cli.exe pack dist
 ```
 
+## Signing
+
+Sign what you hand out, so that players' managers notice a "new version" that isn't from you:
+`.\gdimm-cli.exe keygen` once, then `pack` with `--sign`. The key is a file that stays with you: keep it secret,
+keep a copy, and never put it into this folder or a mod's. It isn't required, and a lost key locks nobody
+out. `docs\PACKAGING.md`, "Signing your releases", says how to replace one and what players see.
+
 ## Keeping the kit current
 
 `gdimm-cli` doesn't update itself. Before starting on a mod, and always when an agent does the work

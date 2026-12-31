@@ -30,7 +30,12 @@ public sealed class PluginInfo
     public required string Location { get; init; }
     public required IReadOnlyDictionary<string, PayloadFile> Files { get; init; }
     /// <summary>Made from every file but the game's pictures: new pictures alone don't make another build.</summary>
-    public required string ContentId { get; init; }
+    public string ContentId => ContentHash[..8];
+    /// <summary>The whole of what the build id is the beginning of.</summary>
+    internal string ContentHash { get; private init; } = "";
+    /// <summary>What the maker signed, when this is a signed .gdiplugin. For an added plugin, which is a folder, the manager remembers it (Manager.SignatureOf).</summary>
+    public Signatures Signatures { get; private set; } = Signatures.None;
+    internal string About { get; private set; } = "";
 
     /// <summary>The game's icon or banner, when the plugin brings one.</summary>
     public PayloadFile? Art(ArtKind kind) => Game.Picture(kind) is { } path ? Files.GetValueOrDefault(path) : null;
@@ -74,6 +79,8 @@ public sealed class PluginInfo
         if (format is not null && format != ManagerInfo.PluginFormat)
             throw new GdimmException($"{shown}: this manager reads \"{ManagerInfo.PluginFormat}\", the plugin says \"{format}\": it needs a newer GDIMM");
         var id = reader.Str(root, "id", "", required: true) ?? "";
+        if (id.EndsWith(".gdimm-old", StringComparison.Ordinal) || id.EndsWith(".gdimm-new", StringComparison.Ordinal))
+            reader.Error("id", $"'{id}' can't end in .gdimm-old or .gdimm-new: those are the manager's own names for a plugin's folder while it is replaced");
         if (id.Length > 0 && !Manifest.IdPattern.IsMatch(id)) reader.Error("id", $"'{id}' must be 2-64 of a-z 0-9 . _ - (example: ats.convoy)");
         var name = reader.Str(root, "name", "", required: true) ?? "";
         ModVersion? version = null;
@@ -100,7 +107,7 @@ public sealed class PluginInfo
         {
             Id = id, Name = Manifest.Clean(name), Version = version!, Authors = reader.StrList(root, "authors", ""), Description = reader.Str(root, "description", "") ?? "",
             Game = game!, AssemblyFile = cleanAssembly!, TypeName = type!, MinManager = minManager, Updates = reader.Str(root, "updates", ""),
-            Location = location, Files = files, ContentId = Hashing.Sha256Text(hash.ToString())[..8],
+            Location = location, Files = files, ContentHash = Hashing.Sha256Text(hash.ToString()),
         };
     }
 
@@ -109,6 +116,13 @@ public sealed class PluginInfo
     {
         var shown = Path.GetFileName(path.TrimEnd('/', '\\'));
         var files = new Dictionary<string, PayloadFile>(StringComparer.Ordinal);
+        PluginInfo Opened(byte[] manifest, string named)
+        {
+            using var reader = new StreamReader(new MemoryStream(manifest), Encoding.UTF8);
+            var plugin = Parse(reader.ReadToEnd(), named, Path.GetFullPath(path), files, making);
+            plugin.About = Signatures.About("plugin", plugin.ContentHash, Hashing.Sha256(manifest), files.Values);
+            return plugin;
+        }
         if (Directory.Exists(path))
         {
             var manifest = Path.Combine(path, "plugin.json");
@@ -120,22 +134,30 @@ public sealed class PluginInfo
                 if (making) PathRules.Normalize(rel, rel);      // a name that can't be unpacked everywhere is said now, not when a friend adds the plugin
                 files[rel] = new PayloadFile(rel, new FileInfo(full).Length, Hashing.Sha256File(full));
             }
-            return Parse(File.ReadAllText(manifest), shown + "/plugin.json", Path.GetFullPath(path), files, making);
+            return Opened(File.ReadAllBytes(manifest), shown + "/plugin.json");
         }
         if (!File.Exists(path)) throw new GdimmException($"{path}: no such file");
         try
         {
             using var zip = ZipFile.OpenRead(path);
             var manifest = zip.GetEntry("plugin.json") ?? throw new GdimmException($"{shown} is not a GDIMM plugin: there is no plugin.json in it");
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in zip.Entries)
             {
-                if (entry.FullName is "plugin.json" or "index.json" || entry.FullName.EndsWith('/')) continue;
-                var clean = PathRules.Normalize(entry.FullName, entry.FullName);
+                var name = entry.FullName;
+                // what is checked under one name must not be unpacked from another: every name is as it will be on the disk, and there once (Windows has one name for A.dll and a.dll)
+                if (PathRules.Normalize(name, name) != (name.EndsWith('/') ? name[..^1] : name) || !names.Add(name.TrimEnd('/')))
+                    throw new GdimmException($"{shown} is damaged: '{name}' is in it twice, or is no proper name for a file. Download it again");
+                if (name is "plugin.json" or "index.json" || name.EndsWith('/')) continue;
                 using var stream = entry.Open();
-                files[clean] = new PayloadFile(clean, entry.Length, Hashing.Sha256(stream));
+                files[name] = new PayloadFile(name, entry.Length, Hashing.Sha256(stream));
             }
-            using var reader = new StreamReader(manifest.Open(), Encoding.UTF8);
-            return Parse(reader.ReadToEnd(), shown, Path.GetFullPath(path), files);
+            using var text = manifest.Open();
+            using var bytes = new MemoryStream();
+            text.CopyTo(bytes);
+            var plugin = Opened(bytes.ToArray(), shown);
+            plugin.Signatures = Signatures.Read(zip.Comment, plugin.About);
+            return plugin;
         }
         catch (InvalidDataException)
         {
@@ -148,6 +170,7 @@ public sealed class PluginInfo
     {
         var source = Open(folder, making: true);
         ArtRules.CheckForPacking(source.Label, source.Game, path => source.Files.ContainsKey(path) ? source.ReadFile(path) : null);
+        MakerKey.NotAmong(source.Label, source.Files.Values.Select(f => (f.Path, (Func<Stream>)(() => File.OpenRead(Path.Combine(folder, f.Path.Replace('/', Path.DirectorySeparatorChar)))))));
         var manifestBytes = File.ReadAllBytes(Path.Combine(folder, "plugin.json"));
         if (stamp is not null)
         {
@@ -174,37 +197,48 @@ public sealed class PluginInfo
         return Open(outputFile);
     }
 
-    /// <summary>Unpacks a .gdiplugin into the manager's plugins folder, in place of an older version of it.</summary>
+    /// <summary>
+    /// Unpacks a .gdiplugin into the manager's plugins folder. It takes an older version's place only when all of it is there and is
+    /// what was checked when it was opened; until then, and when anything goes wrong, the older one stays.
+    /// </summary>
     public PluginInfo InstallInto(string pluginsDir)
     {
         var target = Path.Combine(pluginsDir, Id);
-        var staging = target + ".gdimm-new";
-        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
-        Directory.CreateDirectory(staging);
-        if (IsFolder)
+        var (staging, old) = (target + ".gdimm-new", target + ".gdimm-old");
+        try
         {
-            File.Copy(Path.Combine(Location, "plugin.json"), Path.Combine(staging, "plugin.json"));
-            foreach (var file in Files.Values)
+            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+            Directory.CreateDirectory(staging);
+            using (var zip = IsFolder ? null : ZipFile.OpenRead(Location))
+                foreach (var path in Files.Keys.Prepend("plugin.json"))
+                {
+                    // the names were checked when the plugin was opened: none of them leaves the folder
+                    var to = Path.Combine(staging, path.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                    if (zip is null) File.Copy(Path.Combine(Location, path.Replace('/', Path.DirectorySeparatorChar)), to);
+                    else zip.GetEntry(path)!.ExtractToFile(to);
+                }
+            if (Open(staging).About != About) throw new GdimmException($"{Label} is damaged: what is unpacked from it is not what is in it. Download it again.");
+            if (Directory.Exists(old)) Directory.Delete(old, recursive: true);
+            if (Directory.Exists(target)) Directory.Move(target, old);
+            try { Directory.Move(staging, target); }
+            catch when (Directory.Exists(old) && !Directory.Exists(target))
             {
-                var to = Path.Combine(staging, file.Path.Replace('/', Path.DirectorySeparatorChar));
-                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                File.Copy(Path.Combine(Location, file.Path.Replace('/', Path.DirectorySeparatorChar)), to);
+                Directory.Move(old, target);
+                throw;
             }
         }
-        else
+        finally
         {
-            using var zip = ZipFile.OpenRead(Location);
-            zip.GetEntry("plugin.json")!.ExtractToFile(Path.Combine(staging, "plugin.json"));
-            foreach (var file in Files.Values)
-            {
-                // the names were checked when the plugin was opened: none of them leaves the folder
-                var to = Path.Combine(staging, file.Path.Replace('/', Path.DirectorySeparatorChar));
-                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                zip.GetEntry(file.Path)!.ExtractToFile(to);
-            }
+            Discard(staging);
         }
-        if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
-        Directory.Move(staging, target);
+        Discard(old);
         return Open(target);
+    }
+
+    static void Discard(string folder)
+    {
+        try { if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }      // the next time
     }
 }

@@ -109,6 +109,10 @@ Paste the address of a mod or plugin under **Downloads** (a GitHub repository, a
 and GDIMM shows what is there, downloads what you choose and adds it. On the command line:
 `gdimm-cli add https://github.com/OWNER/REPO`.
 
+Makers can sign their mods and plugins (`gdimm-cli keygen`, then `pack --sign`), and GDIMM then asks you before it adds
+a "new version" that doesn't come from the same maker. Signing is recommended, not required, and a lost key never
+locks anyone out.
+
 The manager tells you when there is a newer version and, if you click *Update now*, replaces itself and starts
 again; it accepts only releases signed with our key. *Check for updates on start* in Settings turns the looking off,
 and `gdimm-cli update-check` looks from the command line (the mod kit doesn't update itself).
@@ -122,7 +126,7 @@ MIT: see [LICENSE](LICENSE). Mods and plugins are their authors' own.
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 486 tests, about twenty seconds
+dotnet test tests/Gdimm.Tests     # 534 tests, about twenty-five seconds
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 scripts/modkit.sh                 # after publish: the kit for mod makers, for Windows and for Linux: gdimm-cli with the
                                   # guides, the examples, the games' pictures and the plugin API (docs/MODKIT.md is its README)

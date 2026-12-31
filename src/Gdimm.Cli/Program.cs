@@ -17,8 +17,11 @@ static class Program
           gdimm-cli add URL...                 the same from an address: one of those files, a feed.json, or a GitHub
                                                repository (its latest release). Shows what it found and asks first. With
                                                --yes it adds mods; a plugin is a program, and needs --trust-plugins as well
+                                               A file that isn't signed as the version you have is asked about too, and with
+                                               --yes it needs --trust-key-change
           gdimm-cli updates [--install]        look for newer versions of your mods and plugins; with --install, get them
-                                               (mods only: a plugin's newer version needs --trust-plugins as well)
+                                               (mods only: a plugin's newer version needs --trust-plugins as well, and one
+                                               that isn't signed as the version you have needs --trust-key-change)
           gdimm-cli update-check               whether there is a newer GDIMM, and where. It only looks. Ends with 0 when
                                                there is none, 1 when there is one, 2 when it couldn't tell
           gdimm-cli list [GAME]                the mods and whether each is on
@@ -59,8 +62,14 @@ static class Program
           gdimm-cli pack DIR [-o OUT]          build the .gdimod, or the .gdiplugin for a folder with plugin.json
                                            (a test build: its version gets a -dev label)
           gdimm-cli pack DIR --release         build a release; refuses a version number that was already used
+          gdimm-cli pack DIR --with-private-keys   pack although a private key is among the files (it is refused otherwise)
           gdimm-cli pack DIR --bump patch|minor|major [--release]   raise the version in mod.json first
-          gdimm-cli inspect FILE|DIR           what a mod is and what it would do
+          gdimm-cli pack DIR --sign [KEYFILE]  sign it as well, so that players' managers notice a later version that isn't
+                                               yours. Without KEYFILE: the file GDIMM_MAKER_KEY names, or the one keygen made
+          gdimm-cli keygen [FILE]              make the key to sign with. Once: keep it, and keep it secret
+          gdimm-cli sign FILE... [--key KEYFILE]   sign finished files. To go over to a new key, sign with both for a while:
+                                               --key OLD --key NEW
+          gdimm-cli inspect FILE|DIR           what a mod is and what it would do, and whether it is signed
           gdimm-cli try FILE... [--from DIR]   put mods into a throwaway pretend game, show what they do, take them out again
                                                and check nothing is left. --from: a real game folder to copy the files from
                                                that the mods patch or replace. Nothing real is touched. --keep leaves it there
@@ -84,6 +93,8 @@ static class Program
         string? home = Take(args, "--home");
         _dryRun = Flag(args, "--dry-run") || Flag(args, "-n");
         _yes = Flag(args, "--yes") || Flag(args, "-y");
+        _leftOut = false;
+        Declined.Clear();
         if (args.Count == 0 || args[0] is "help" or "--help" or "-h")
         {
             Console.WriteLine(Help);
@@ -98,9 +109,11 @@ static class Program
                 case "version": Console.WriteLine($"gdimm-cli {ManagerInfo.Shown}, package format {ManagerInfo.Format}"); return 0;
                 case "update-check": return UpdateCheck();
                 case "init": return Init(args);
-                case "pack": return Pack(args);
+                case "pack": MakerKey.KeysAreMeant = Flag(args, "--with-private-keys"); return Pack(args);
                 case "desktop-entry": return MenuEntry(Flag(args, "--remove"));
                 case "inspect": return Inspect(args);
+                case "keygen": return MakeKey(args);
+                case "sign": MakerKey.KeysAreMeant = Flag(args, "--with-private-keys"); return Sign(args);
                 case "try": return Try(args);
                 case "delta": return MakeDelta(args);
                 case "feed":
@@ -132,21 +145,22 @@ static class Program
                 case "add":
                 {
                     var trust = Flag(args, "--trust-plugins");
+                    var trustKeys = Flag(args, "--trust-key-change");
                     if (args.Count == 0) throw new GdimmException("add: name the mod files");
                     var code = 0;
                     foreach (var file in args)
                     {
-                        if (FromAddress.IsAddress(file)) code = Math.Max(code, AddFrom(manager, file, trust).GetAwaiter().GetResult());
-                        else foreach (var result in manager.Add(file)) Console.WriteLine(result.Message);
+                        if (FromAddress.IsAddress(file)) code = Math.Max(code, AddFrom(manager, file, trust, trustKeys).GetAwaiter().GetResult());
+                        else foreach (var result in Add(manager, file, trustKeys, ask: !_yes)) Console.WriteLine(result.Message);
                     }
-                    return code;
+                    return _leftOut ? Math.Max(code, 1) : code;
                 }
                 case "list": return List(manager, args);
                 case "plugins":
                     foreach (var plugin in manager.Plugins()) Console.WriteLine($"{plugin.Id,-28} {plugin.Version,-12} {plugin.Name}  (for {plugin.Game.Name})");
                     if (manager.Plugins().Count == 0) Console.WriteLine("No plugins.");
                     return 0;
-                case "updates": return CheckUpdates(manager, Flag(args, "--install"), Flag(args, "--trust-plugins"));
+                case "updates": return CheckUpdates(manager, Flag(args, "--install"), Flag(args, "--trust-plugins"), Flag(args, "--trust-key-change"));
                 case "on" or "off" or "set" or "alloff" or "apply": return Switch(manager, command, args);
                 case "revert": return RevertGame(manager, args, Flag(args, "--put-back"), Flag(args, "--verify"));
                 case "status": return Status(manager, args);
@@ -377,8 +391,30 @@ static class Program
         return newer is null ? 0 : 1;
     }
 
+    static bool _leftOut;
+    static readonly HashSet<string> Declined = [];
+
+    /// <summary>
+    /// Adds a file. One that isn't signed as what is there is asked about: only a person says yes to it, or the flag that is for
+    /// nothing else.
+    /// </summary>
+    /// <param name="ask">somebody is there to be asked</param>
+    static IEnumerable<AddResult> Add(Manager manager, string file, bool trustKeys, bool ask)
+    {
+        Task<bool> Signer(OtherSigner other)
+        {
+            Console.WriteLine(other.Question);
+            if (trustKeys) return Task.FromResult(true);
+            if (ask) return Task.FromResult(Agreed("  Add it all the same?"));
+            Console.Error.WriteLine("  It was not added. If you know why it is so, say --trust-key-change as well.");
+            _leftOut = true;
+            return Task.FromResult(false);
+        }
+        return manager.AddAsking(file, null, Signer, Declined).ToBlockingEnumerable();
+    }
+
     /// <summary>Adds what is at an address, after showing it. Ends with 1 when something was left out that nobody said no to.</summary>
-    static async Task<int> AddFrom(Manager manager, string address, bool trustPlugins)
+    static async Task<int> AddFrom(Manager manager, string address, bool trustPlugins, bool trustKeys)
     {
         var code = 0;
         // the same question before the download, where the address tells all there is to know, and after it where it didn't
@@ -388,7 +424,7 @@ static class Program
             foreach (var item in items)
             {
                 var (have, needed) = item.Have(manager);
-                Console.WriteLine($"{item.Label}\n  {item.Facts}{(have is null ? "" : "\n  " + have)}");
+                Console.WriteLine($"{item.Label}\n  {item.Facts}{(have is null ? "" : "\n  " + have)}{(item.Signed(manager) is { } signed ? "\n  " + signed : "")}");
                 if (item.Kind == "plugin") Console.WriteLine("  " + FromAddress.Warning);
                 if (_dryRun) chosen.Add(item);
                 else if (_yes && item.Kind == "plugin" && !trustPlugins)
@@ -419,12 +455,12 @@ static class Program
         if (_dryRun) Console.WriteLine("Nothing was added (--dry-run).");
         else if (sure.Count == 0) Console.WriteLine("Nothing was added.");
         else
-            foreach (var result in sure.SelectMany(item => manager.Add(item.File!)))
+            foreach (var result in sure.SelectMany(item => Add(manager, item.File!, trustKeys, ask: !_yes)))
                 Console.WriteLine(result.Message + (manager.RememberSource(result, found.Again) is { } once ? " " + once : ""));
         return code;
     }
 
-    static int CheckUpdates(Manager manager, bool install, bool trustPlugins)
+    static int CheckUpdates(Manager manager, bool install, bool trustPlugins, bool trustKeys)
     {
         var (found, problems) = Updates.Check(manager.NewestOfEach(), manager.Plugins(), manager.SourceOf).GetAwaiter().GetResult();
         foreach (var problem in problems) Console.Error.WriteLine("note: " + problem);
@@ -437,15 +473,16 @@ static class Program
             {
                 // a plugin is a program: a newer one is as much a decision as the first was
                 Console.WriteLine("  Not installed: a plugin is only updated with  gdimm-cli updates --install --trust-plugins");
+                _leftOut = true;
                 continue;
             }
-            var file = Updates.Download(item, manager.DownloadsDir).GetAwaiter().GetResult();
-            foreach (var result in manager.Add(file)) Console.WriteLine("  " + result.Message);
+            var file = Updates.Download(item, manager.DownloadsDir, canon: manager.Canon).GetAwaiter().GetResult();
+            foreach (var result in Add(manager, file, trustKeys, ask: false)) Console.WriteLine("  " + result.Message);
             File.Delete(file);
         }
         if (found.Count > 0 && !install) Console.WriteLine("Get them with: gdimm-cli updates --install");
         else if (found.Any(f => f.Kind == "mod") && install) Console.WriteLine("Mods that are on: put the new version into the game with  gdimm-cli apply GAME");
-        return 0;
+        return _leftOut ? 1 : 0;
     }
 
     static bool Agreed(string question)
@@ -770,15 +807,68 @@ static class Program
         return (commit, !string.IsNullOrWhiteSpace(Run("status --porcelain -- .")));
     }
 
+    static int MakeKey(List<string> args)
+    {
+        var file = args.Count > 0 ? args[0] : MakerKey.DefaultFile;
+        var key = MakerKey.Make(file);
+        Console.WriteLine($"""
+            {Path.GetFullPath(file)}
+              key {Signatures.Short(key.Fingerprint)}
+
+            Keep this file secret: whoever has it can make versions of your mods that pass for yours.
+            Keep a copy of it somewhere else, and never in a mod's folder.
+            If it is lost, make a new one: players are then asked once whether they want the version with the other key.
+
+            Sign with it: gdimm-cli pack DIR --release --sign{(args.Count > 0 ? $" \"{file}\"" : "")}
+            """);
+        return 0;
+    }
+
+    static int Sign(List<string> args)
+    {
+        var keys = new List<MakerKey>();
+        while (Take(args, "--key") is { } file) keys.Add(MakerKey.Load(file));
+        Need(args, 1, "sign FILE... [--key KEYFILE]");
+        if (keys.Count == 0) keys.Add(MakerKey.Load());
+        foreach (var file in args) Console.WriteLine($"{file}\n  signed, key {Signatures.Sign(file, keys).Shown}");
+        return 0;
+    }
+
+    /// <summary>"--sign", or "--sign KEYFILE". What follows it is the key's file unless it is a folder, which is the one to pack.</summary>
+    static MakerKey? SignWith(List<string> args)
+    {
+        var at = args.IndexOf("--sign");
+        if (at < 0) return null;
+        args.RemoveAt(at);
+        if (at >= args.Count || args[at].StartsWith('-') || Directory.Exists(args[at])) return MakerKey.Load();
+        var file = args[at];
+        args.RemoveAt(at);
+        return MakerKey.Load(file);
+    }
+
+    /// <summary>Signs what was just packed, or says why that would be good.</summary>
+    static void SignPacked(string file, MakerKey? key, bool release, bool plugin)
+    {
+        if (key is not null) Console.WriteLine($"  Signed, key {Signatures.Sign(file, [key]).Shown}");
+        else if (release)
+            Console.WriteLine(plugin
+                ? "  note: it is not signed. A plugin is a program, so whoever takes over the place you publish it at could run theirs on every player's PC as your next version. Please sign it: \"gdimm-cli keygen\" once, then pack with --sign."
+                : "  note: it is not signed. Signed, a later version that isn't from you is noticed: \"gdimm-cli keygen\" once, then pack with --sign.");
+    }
+
+    static string SignatureLine(Signatures signed) => signed.Wrong ? "signature: NOT VALID. The file was changed after it was signed, or is damaged; no manager adds it"
+        : signed.Signed ? $"signed, and the signature is valid: key {signed.Shown}" : "not signed";
+
     static int Pack(List<string> args)
     {
         var output = Take(args, "-o") ?? Take(args, "--output");
         var bump = Take(args, "--bump");
         var release = Flag(args, "--release");
         _newGame = Flag(args, "--new-game");
-        Need(args, 1, "pack DIR [-o OUT] [--release] [--bump patch|minor|major]");
+        var key = SignWith(args);
+        Need(args, 1, "pack DIR [-o OUT] [--release] [--bump patch|minor|major] [--sign [KEYFILE]]");
         var dir = Path.GetFullPath(args[0]);
-        if (File.Exists(Path.Combine(dir, "plugin.json")) && !File.Exists(Path.Combine(dir, "mod.json"))) return PackPlugin(dir, args[0], output, bump, release);
+        if (File.Exists(Path.Combine(dir, "plugin.json")) && !File.Exists(Path.Combine(dir, "mod.json"))) return PackPlugin(dir, args[0], output, bump, release, key);
         var manifestFile = Path.Combine(dir, "mod.json");
 
         if (bump is not null)
@@ -830,6 +920,7 @@ static class Program
         }
         Console.WriteLine($"{outFile}");
         Console.WriteLine($"  {package.Manifest.Name} {package.Manifest.Version}  build {package.ContentId}  ({package.Files.Count} files, {new FileInfo(outFile).Length / 1024.0:0.#} KB)");
+        SignPacked(outFile, key, release, plugin: false);
         if (label is not null)
             Console.WriteLine($"  A test build. For the file you hand to friends: gdimm-cli pack \"{args[0]}\" --release" +
                               (releasedAs is not null ? " --bump patch   (" + manifest.Version + " is already out)" : ""));
@@ -856,7 +947,7 @@ static class Program
     }
 
     /// <summary>The same rules as for a mod: a test build is labelled, a released version number is never reused for other contents.</summary>
-    static int PackPlugin(string dir, string shown, string? output, string? bump, bool release)
+    static int PackPlugin(string dir, string shown, string? output, string? bump, bool release, MakerKey? key)
     {
         var manifestFile = Path.Combine(dir, "plugin.json");
         if (bump is not null)
@@ -898,6 +989,7 @@ static class Program
         }
         Console.WriteLine(outFile);
         Console.WriteLine($"  plugin {packed.Name} {packed.Version}  build {packed.ContentId}  ({packed.Files.Count} files, {new FileInfo(outFile).Length / 1024.0:0.#} KB)");
+        SignPacked(outFile, key, release, plugin: true);
         if (label is not null) Console.WriteLine($"  A test build. For the file you hand to friends: gdimm-cli pack \"{shown}\" --release");
         ArtNotes(packed.Game, packed.ReadFile);
         if (hint is not null) Console.WriteLine("\nnote: " + hint);
@@ -912,6 +1004,7 @@ static class Program
             var plugin = PluginInfo.Open(args[0], making: Directory.Exists(args[0]));
             if (plugin.IsFolder) PluginCode.CheckLibrary(plugin);
             Console.WriteLine($"plugin {plugin.Name} {plugin.Version}   id {plugin.Id}   build {plugin.ContentId}");
+            if (!plugin.IsFolder) Console.WriteLine(SignatureLine(plugin.Signatures));
             Console.WriteLine($"for {plugin.Game.Name} ({plugin.Game.Key})");
             if (plugin.Authors.Count > 0) Console.WriteLine("by " + string.Join(", ", plugin.Authors));
             if (plugin.Description.Length > 0) Console.WriteLine("\n" + plugin.Description);
@@ -925,6 +1018,7 @@ static class Program
         var m = package.Manifest;
         if (!package.IsFolder) package.VerifyAll();
         Console.WriteLine($"{m.Name} {m.Version}   id {m.Id}   build {package.ContentId}{(m.SourceCommit is null ? "" : "   commit " + m.SourceCommit)}");
+        if (!package.IsFolder) Console.WriteLine(SignatureLine(package.Signatures));
         Console.WriteLine($"for {m.Game.Name} ({m.Game.Key}; found by {string.Join(" or ", m.Game.Probe)})");
         if (m.Game.LookIn.Count > 0) Console.WriteLine($"looked for in {string.Join(", ", m.Game.LookIn.Select(GameHints.Shown))}");
         if (m.Authors.Count > 0) Console.WriteLine("by " + string.Join(", ", m.Authors));

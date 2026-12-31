@@ -20,6 +20,8 @@ public sealed record Offered(string Kind, string? Id, string Name, ModVersion? V
     /// <summary>The game's key, once the file is here and has been read; a mod's id only counts within its game.</summary>
     public string? GameKey { get; init; }
     public string? File { get; init; }
+    /// <summary>The fingerprints of the keys it is signed with, in order: before the download as its feed says, or null when nothing says it.</summary>
+    public IReadOnlyList<string>? Keys { get; init; }
     /// <summary>The file is exactly what was said of it before the download, so who agreed to that has agreed to this.</summary>
     public bool AsSaid { get; init; }
     /// <summary>Everything a player has to know to decide is known.</summary>
@@ -41,6 +43,12 @@ public sealed record Offered(string Kind, string? Id, string Name, ModVersion? V
         var (file, start) = (Plain(Path.GetFileNameWithoutExtension(Name)), Plain(name) + ".");
         return file.StartsWith(start, StringComparison.OrdinalIgnoreCase) && ModVersion.TryParse(file[start.Length..], out var version) ? version : null;
     }
+
+    /// <summary>One line about its signature; null for a zip.</summary>
+    public string? Signed(Manager manager) => Kind == "zip" ? null
+        : Keys is null ? "Whether it is signed is known after the download."
+        : File is not null ? manager.SignedLine(Kind, Id!, GameKey!, Keys)
+        : Keys.Count == 0 ? "Not signed, its feed says." : $"Signed, its feed says (key {new Signatures(Keys, false).Shown}).";
 
     /// <summary>What the player has of it, for the list to choose from. Needed is false when they have this version or a newer one.</summary>
     public (string? Words, bool Needed) Have(Manager manager)
@@ -193,7 +201,7 @@ public static class FromAddress
             var name = Shown(entry.Name);
             if (!Uri.TryCreate(Updates.Resolve(address.AbsoluteUri, entry.Url), UriKind.Absolute, out var at) || !Allowed(at, local))
                 throw new GdimmException($"The feed on {WhereIs(address)} names an address for {name} that GDIMM doesn't use: only https:// addresses without a name or password in them are.");
-            files.Add(new(entry.Kind, Shown(entry.Id), name, entry.Version, entry.Game is null ? null : Shown(entry.Game), "", Math.Max(0, entry.Size), WhereIs(at), at.AbsoluteUri, entry.Sha256 is { Length: > 0 } sha ? sha : null, local));
+            files.Add(new(entry.Kind, Shown(entry.Id), name, entry.Version, entry.Game is null ? null : Shown(entry.Game), "", Math.Max(0, entry.Size), WhereIs(at), at.AbsoluteUri, entry.Sha256 is { Length: > 0 } sha ? sha : null, local) { Keys = entry.Keys });
         }
         return NotTooMany(files, address);
     }
@@ -383,18 +391,21 @@ public static class FromAddress
             if (item.Kind == "plugin")
             {
                 var plugin = PluginInfo.Open(file);
-                said = item with { Id = plugin.Id, Name = Shown(plugin.Name), Version = plugin.Version, Game = Shown(plugin.Game.Name), By = Shown(string.Join(", ", plugin.Authors)), GameKey = plugin.Game.Key };
+                plugin.Signatures.Check(Shown(plugin.Label));
+                said = item with { Id = plugin.Id, Name = Shown(plugin.Name), Version = plugin.Version, Game = Shown(plugin.Game.Name), By = Shown(string.Join(", ", plugin.Authors)), GameKey = plugin.Game.Key, Keys = plugin.Signatures.Keys };
             }
             else
             {
-                var manifest = Package.Open(file).Manifest;
-                said = item with { Id = manifest.Id, Name = Shown(manifest.Name), Version = manifest.Version, Game = Shown(manifest.Game.Name), By = Shown(string.Join(", ", manifest.Authors)), GameKey = manifest.Game.Key };
+                var package = Package.Open(file);
+                var manifest = package.Manifest;
+                package.Signatures.Check(Shown(package.Label));
+                said = item with { Id = manifest.Id, Name = Shown(manifest.Name), Version = manifest.Version, Game = Shown(manifest.Game.Name), By = Shown(string.Join(", ", manifest.Authors)), GameKey = manifest.Game.Key, Keys = package.Signatures.Keys };
             }
             // an id and a version have only letters, digits, dots and dashes: a name the messages can speak of
             var named = Path.Combine(place.Dir, $"{said.Id} {said.Version}{Path.GetExtension(file)}");
             if (File.Exists(named)) named = file;
             else File.Move(file, named);
-            return [said with { File = named, Size = new FileInfo(named).Length, AsSaid = (item.Id, item.Name, item.Game) == (said.Id, said.Name, said.Game) && said.Version!.Equals(item.Version) }];
+            return [said with { File = named, Size = new FileInfo(named).Length, AsSaid = (item.Id, item.Name, item.Game) == (said.Id, said.Name, said.Game) && said.Version!.Equals(item.Version) && (item.Keys is null || item.Keys.SequenceEqual(said.Keys!)) }];
         }
         catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException or ArgumentException or OverflowException or NotSupportedException)
         {

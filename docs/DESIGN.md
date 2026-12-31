@@ -406,6 +406,34 @@ What comes back from a remembered address has to be for the same game. On the co
 plugin's update needs `--trust-plugins` like its first install. Names from a package are cleaned of
 control and direction characters where they are read, because they are now shown from anywhere.
 
+**Who made it** (0.8.8, Signing.cs). A new version used to be believed because of the address it came
+from. Makers can now sign their packages (RSA-3072, PSS, SHA-256, the routine that checks the
+manager's own releases). It is recommended and never required: a maker who loses a key, or doesn't
+care about it, must not lock anybody out, and that would be worse than no key at all. There is no
+list of makers, and the manager never says whose a key is, only whether it is the same as before.
+The first key seen for a mod (by game and id) or plugin is remembered, and a file with another key,
+or with none, is a question that only a person answers; the update check, `updates --install` and
+`add --yes` never do. Only a file that was changed after signing is refused. What is remembered are
+the keys of the newest version that was added, with that version's number, and only a newer file
+changes it: otherwise an old release, genuine and signed with a key given up since, would bring that
+key back (the review found exactly that). Files that come together are asked about and added one
+after the other, because each can change what the next is compared with, and a no holds for that
+file until all of them are done. The signatures are in the zip's comment, because every entry of a
+plugin's zip counts in its build id: so the build id and the fingerprints are the same with and
+without them, in older managers too. What is signed names the kind, the whole content hash, the
+manifest and every file, because the build id leaves out the version and the documents, and an old
+version could otherwise come back under a new number. It also names every key in the file, so nobody
+can put theirs beside the ones that are there; a key is replaced by signing with the old and the new
+one. A plugin is unpacked beside the old one, and takes its place only when what was unpacked is what
+was checked. An update must also be the mod, version and game it was announced as. A game can have
+more than one name, and the manager takes two names for one game when they lead to the same folder:
+so a file that has a signed mod's id under another game's name is asked about like one with another
+key (the second review got an unsigned file into a signed mod's place that way). When the version
+the keys came from is removed, the newest that is left stands for it. "Signed" says
+that a file comes from whoever signed the version before, never who that is or that it is safe. What
+stays possible for somebody who takes over a feed is hiding a release, offering a genuine signed one
+that isn't the newest, and everything against a player who has no signed version yet.
+
 **The manager itself** (0.8.4) is updated from its releases on GitHub. At start, at most once an hour (0.8.6; once a day before, which missed a release that came out later the same day),
 and when the player asks, it sends one plain request with nothing in it but the program's name and
 version. A newer release is a notice; nothing is downloaded or replaced without a click. The place
