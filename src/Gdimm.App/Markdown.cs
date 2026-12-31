@@ -191,6 +191,7 @@ public static class Markdown
                 var headRow = new Border { Child = MakeRow(head, true) };
                 headRow.Classes.Add("chip");
                 headRow.Padding = default;
+                headRow.Height = double.NaN;      // a chip is as high as one line of small text; a table's head has room around its words
                 headRow.CornerRadius = new CornerRadius(3, 3, 0, 0);
                 table.Children.Add(headRow);
                 var parts = new List<(Control, string)>();

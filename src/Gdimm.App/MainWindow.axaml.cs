@@ -69,6 +69,7 @@ public partial class MainWindow : Window
     public MainWindow(string[] args)
     {
         InitializeComponent();
+        ClickAway();
         FitScreen();
         // a pretend Steam library is in use (scripts/sandbox.sh): say so, or real games seem to have gone missing
         _pretendSteam = Environment.GetEnvironmentVariable("GDIMM_STEAM_ROOTS") is { Length: > 0 } roots ? roots : null;
@@ -309,6 +310,26 @@ public partial class MainWindow : Window
         MinHeight = Math.Min(MinHeight, Math.Max(240, room.Height - titleBar));
         Width = Math.Max(MinWidth, Math.Min(Width, room.Width - edges));
         Height = Math.Max(MinHeight, Math.Min(Height, room.Height - titleBar));
+    }
+
+    static bool _clickAway;
+
+    /// <summary>
+    /// A click on nothing in particular (the page's background, a heading, the space between two rows) takes the cursor out
+    /// of the box it was in, as it does everywhere else. For every window of the program, the plugins' and the dialogs' too.
+    /// </summary>
+    static void ClickAway()
+    {
+        if (_clickAway) return;
+        _clickAway = true;
+        PointerPressedEvent.AddClassHandler<Window>((window, e) =>
+        {
+            if (window.FocusManager?.GetFocusedElement() is not TextBox) return;
+            // what takes the focus itself when it is clicked is left to it: a box, a button, text that can be selected
+            for (var at = e.Source as Avalonia.Visual; at is not null && at != window; at = Avalonia.VisualTree.VisualExtensions.GetVisualParent(at))
+                if (at is Avalonia.Input.InputElement { Focusable: true }) return;
+            window.FocusManager?.Focus(null);
+        }, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
     }
 
     const double ReadingWidth = 932;      // lines of text and settings get no longer than is easy to read
