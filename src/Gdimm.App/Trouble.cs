@@ -70,7 +70,11 @@ static class ProgramFile
 /// </summary>
 static class Trouble
 {
-    public static string LogFile { get; set; } = Path.Combine(Path.GetTempPath(), "gdimm-errors.log");
+    public static string LogFile
+    {
+        get => ErrorLog.LogFile;
+        set => ErrorLog.LogFile = value;
+    }
     public static MainWindow? Window { get; set; }
     static readonly Queue<DateTime> Recent = new();
 
@@ -102,20 +106,9 @@ static class Trouble
         return e.Message.ReplaceLineEndings(" ").Trim();
     }
 
-    public static string Describe(Exception? e, string where) =>
-        $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  GDIMM {ManagerInfo.Shown} on {(OperatingSystem.IsWindows() ? "Windows" : "Linux")}, {where}" +
-        (ProgramFile.Replaced ? "  (the program file was replaced while the manager was open)" : "") + Environment.NewLine + e + Environment.NewLine;
+    static string Note => ProgramFile.Replaced ? "  (the program file was replaced while the manager was open)" : "";
 
-    public static void Log(Exception? e, string where)
-    {
-        try
-        {
-            if (File.Exists(LogFile) && new FileInfo(LogFile).Length > 1_000_000) File.Delete(LogFile);
-            File.AppendAllText(LogFile, Describe(e, where) + Environment.NewLine);
-        }
-        catch (Exception)
-        {
-            // nowhere to write it down: the window still says it
-        }
-    }
+    public static string Describe(Exception? e, string where) => ErrorLog.Entry(where, e?.ToString() ?? "", Note);
+
+    public static void Log(Exception? e, string where) => ErrorLog.Write(where, e?.ToString() ?? "", Note);
 }

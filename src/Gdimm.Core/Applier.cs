@@ -73,6 +73,8 @@ public static class Applier
         if (plan.NothingToDo) return;
         var running = ctx.RunningProcesses();
         if (running.Count > 0) throw new GdimmException($"Close {ctx.Game.Name} first ({string.Join(", ", running)} is running). Its files can't be changed while it runs.");
+        // loading the state clears away the journal of an Apply that was cut short. One that is still there is being written by another GDIMM
+        if (File.Exists(GameState.JournalFile(ctx))) throw new GdimmException($"Another GDIMM (a window, or the command line) is applying mods to {ctx.Game.Name} right now. Wait until it is done, then try again.");
 
         var originals = Path.Combine(ctx.StateDir, "originals");
         try
@@ -84,6 +86,8 @@ public static class Applier
             // originals that no file of the game holds as such (settings the game saved, without the mods' values): kept before any record names them
             foreach (var (sha, data) in plan.NewOriginals)
                 if (!File.Exists(GameState.BackupFile(ctx, sha))) AtomicFile.WriteAllBytes(GameState.BackupFile(ctx, sha), data);
+            // keeps the journal in use until the state is saved: another GDIMM that looks at the game doesn't take this for an Apply that was cut short
+            using var busy = new FileStream(GameState.JournalFile(ctx), FileMode.OpenOrCreate, FileAccess.Read, FileShare.ReadWrite);
             using (var journal = new StreamWriter(new FileStream(GameState.JournalFile(ctx), FileMode.Append, FileAccess.Write, FileShare.Read)))
             {
                 void Log(JsonObject line)
@@ -247,6 +251,8 @@ public static class Applier
 
             state.Applied = [.. plan.NewApplied];
             state.BuildId = ctx.BuildId;
+            state.Save(ctx);
+            busy.Dispose();
             Finish(ctx, state);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

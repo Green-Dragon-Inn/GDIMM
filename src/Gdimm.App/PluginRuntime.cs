@@ -85,7 +85,10 @@ public sealed class PluginRuntime(MainWindow window, Manager manager)
                 old.Host?.CloseDialog();
                 foreach (var part in (old.Pages ?? []).Cast<object?>().Append(old.Instance).OfType<IDisposable>()) part.Dispose();
             }
-            catch (Exception) { }      // it is on its way out: what it throws now changes nothing
+            catch (Exception e)      // it is on its way out: what it throws now changes nothing
+            {
+                ErrorLog.Plugin(old.Info, "being stopped", e);
+            }
         }
         PluginCode.Forget(id);
         Reload();
@@ -108,11 +111,12 @@ public sealed class PluginRuntime(MainWindow window, Manager manager)
                 {
                     var data = Path.Combine(manager.Home, "plugin-data", loaded.Info.Id);
                     Directory.CreateDirectory(data);
-                    loaded.Host = new PluginHost(window, loaded, game.Context, data);
+                    loaded.Host = new PluginHost(window, manager, loaded, game.Context, data);
                     loaded.Pages = loaded.Instance!.CreatePages(loaded.Host);
                 }
                 catch (Exception e)
                 {
+                    ErrorLog.Plugin(loaded.Info, "making its pages", e);
                     loaded.Error = e.Message;
                     loaded.Pages = [];
                 }
@@ -123,13 +127,14 @@ public sealed class PluginRuntime(MainWindow window, Manager manager)
 }
 
 /// <summary>What the manager does for one plugin.</summary>
-public sealed class PluginHost(MainWindow window, PluginRuntime.Loaded plugin, GameContext game, string dataDir) : IPluginHost
+public sealed class PluginHost(MainWindow window, Manager manager, PluginRuntime.Loaded plugin, GameContext game, string dataDir) : IPluginHost
 {
     Window? _dialog;
     Func<View>? _dialogBuild;
     bool _refreshQueued;
 
-    public (string Text, bool Problem)? Notice { get; set; }
+    /// <summary>Logged: it is what the plugin threw, and the rest of it is in errors.log.</summary>
+    public (string Text, bool Problem, bool Logged)? Notice { get; set; }
 
     /// <summary>How many of the plugin's buttons are still doing their work.</summary>
     internal int Working;
@@ -138,6 +143,8 @@ public sealed class PluginHost(MainWindow window, PluginRuntime.Loaded plugin, G
 
     GameContext _game = game;
     GameFacts? _facts;
+    PluginView? _view;
+    PluginView View => _view ??= new(manager, _game);
 
     /// <summary>The game was found somewhere else, or its prefix was chosen: what the plugin asks from here on is about that.</summary>
     internal void Follow(GameContext now)
@@ -145,6 +152,7 @@ public sealed class PluginHost(MainWindow window, PluginRuntime.Loaded plugin, G
         if (ReferenceEquals(now, _game)) return;
         _game = now;
         _facts = null;
+        _view = null;
     }
 
     public GameFacts Game => _facts ??= new(_game.Game.Name, _game.GameDir, _game.Platform, _game.PrefixDir, _game.BuildId);
@@ -161,16 +169,35 @@ public sealed class PluginHost(MainWindow window, PluginRuntime.Loaded plugin, G
             throw new InvalidOperationException(e.Message);
         }
     }
+
+    public IReadOnlyList<GameMod> Mods => View.Mods;
+    public bool HasUnappliedChanges => View.HasUnappliedChanges;
+    public string Fingerprint => View.Fingerprint;
+    public string MultiplayerFingerprint => View.MultiplayerFingerprint;
+    public string PathOf(string gameFile) => View.PathOf(gameFile);
+    public string? FolderOf(string name) => View.FolderOf(name);
+    public int? SteamAppId => _game.Game.SteamAppId;
+    public void Log(string text) => ErrorLog.FromPlugin(plugin.Info, text);
+
     public string DataDir => dataDir;
     public string PluginVersion => plugin.Info.Version.ToString();
     public string ManagerVersion => ManagerInfo.Version;
 
-    public void Say(string text, bool problem = false) => Post(() =>
+    public void Say(string text, bool problem = false) => Say(text, problem, logged: false);
+
+    void Say(string text, bool problem, bool logged) => Post(() =>
     {
-        Notice = (text, problem);
+        Notice = (text, problem, logged);
         window.Say(text);
         Refresh();
     });
+
+    /// <summary>The plugin threw this: the player reads the message, and errors.log has all of it.</summary>
+    internal void Caught(string doing, Exception e)
+    {
+        ErrorLog.Plugin(plugin.Info, doing, e);
+        Say(e.Message, problem: true, logged: true);
+    }
 
     public void Refresh()
     {
@@ -188,7 +215,18 @@ public sealed class PluginHost(MainWindow window, PluginRuntime.Loaded plugin, G
     public void Post(Action action)
     {
         if (Dispatcher.UIThread.CheckAccess()) action();
-        else Dispatcher.UIThread.Post(action);
+        else Dispatcher.UIThread.Post(() =>
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception e)      // nobody is left to catch it but the window, which doesn't know whose it is
+            {
+                ErrorLog.Plugin(plugin.Info, "in something it posted to the window", e);
+                throw;
+            }
+        });
     }
 
     public async Task SetClipboard(string text)
@@ -216,7 +254,8 @@ public sealed class PluginHost(MainWindow window, PluginRuntime.Loaded plugin, G
         }
         catch (Exception e)
         {
-            Notice = (e.Message, true);
+            ErrorLog.Plugin(plugin.Info, "drawing its window", e);
+            Notice = (e.Message, true, true);
             window.Say(e.Message);
         }
     }
@@ -354,7 +393,7 @@ public sealed class PluginSurface(PluginHost host, bool inDialog = false)
     }
 
     /// <summary>What a plugin throws while the player works in its page is shown, not allowed to take the manager down.</summary>
-    void Guard(Action action)
+    void Guard(string input, Action action)
     {
         try
         {
@@ -362,7 +401,7 @@ public sealed class PluginSurface(PluginHost host, bool inDialog = false)
         }
         catch (Exception e)
         {
-            host.Say(e.Message, problem: true);
+            host.Caught($"after '{input}' was changed", e);
         }
     }
 
@@ -407,7 +446,7 @@ public sealed class PluginSurface(PluginHost host, bool inDialog = false)
                     var now = box.Text ?? "";
                     if (node.Quiet || now == node.LastText) return;
                     node.LastText = now;
-                    Guard(() => ((TextInput)node.Model).Changed(now));
+                    Guard(((TextInput)node.Model).Id, () => ((TextInput)node.Model).Changed(now));
                 };
                 node.Control = input.Label is null ? box : Labelled(input.Label, box, input.Width > 0);
                 if (node.Control != box) node.Control.Tag = box;      // the box inside its label, for Apply
@@ -419,7 +458,7 @@ public sealed class PluginSurface(PluginHost host, bool inDialog = false)
                 box.ValueChanged += (_, _) =>
                 {
                     var model = (NumberInput)node.Model;
-                    if (!node.Quiet && box.Value is { } v && (int)v != model.Value) Guard(() => model.Changed((int)v));
+                    if (!node.Quiet && box.Value is { } v && (int)v != model.Value) Guard(model.Id, () => model.Changed((int)v));
                 };
                 node.Control = Labelled(number.Label, box, beside: true);
                 node.Control.Tag = box;
@@ -431,7 +470,7 @@ public sealed class PluginSurface(PluginHost host, bool inDialog = false)
                 check.IsCheckedChanged += (_, _) =>
                 {
                     var model = (Toggle)node.Model;
-                    if (!node.Quiet && (check.IsChecked == true) != model.Value) Guard(() => model.Changed(check.IsChecked == true));
+                    if (!node.Quiet && (check.IsChecked == true) != model.Value) Guard(model.Id, () => model.Changed(check.IsChecked == true));
                 };
                 node.Control = check;
                 break;
@@ -446,7 +485,7 @@ public sealed class PluginSurface(PluginHost host, bool inDialog = false)
                 picker.SelectionChanged += (_, _) =>
                 {
                     var model = (Choice)node.Model;
-                    if (!node.Quiet && picker.SelectedIndex >= 0 && picker.SelectedIndex != model.Selected) Guard(() => model.Changed(picker.SelectedIndex));
+                    if (!node.Quiet && picker.SelectedIndex >= 0 && picker.SelectedIndex != model.Selected) Guard(model.Id, () => model.Changed(picker.SelectedIndex));
                 };
                 Control shown = picker;
                 if (choice.AsList)
@@ -474,7 +513,7 @@ public sealed class PluginSurface(PluginHost host, bool inDialog = false)
                     }
                     catch (Exception e)
                     {
-                        host.Say(e.Message, problem: true);
+                        host.Caught($"the button '{((Gdimm.Plugins.Button)node.Model).Label}'", e);
                     }
                     host.Working--;
                     node.Busy = false;
@@ -657,7 +696,7 @@ public partial class MainWindow
 
     Control? PluginNotice(PluginHost host) => host.Notice is not { } notice
         ? null
-        : Ui.Info(notice.Problem ? "crit" : "ok", notice.Problem ? "warn" : "check", Ui.Text(notice.Text), Ui.Btn(null, "x", "ghost", () =>
+        : Ui.Info(notice.Problem ? "crit" : "ok", notice.Problem ? "warn" : "check", notice.Logged ? Ui.Column(0, Ui.Text(notice.Text), Ui.Text(ErrorLog.Where, "cap")) : Ui.Text(notice.Text), Ui.Btn(null, "x", "ghost", () =>
         {
             host.Notice = null;
             host.Refresh();
@@ -680,9 +719,15 @@ public partial class MainWindow
         }
         catch (Exception e)
         {
-            _surfaceNotice.Content = Ui.Info("crit", "warn", Ui.Text($"{loaded.Info.Name} ran into a problem drawing this page: {e.Message}"));
+            _surfaceNotice.Content = DrawingFailed(loaded.Info, e);
         }
         RenderStatus();
+    }
+
+    static Control DrawingFailed(PluginInfo plugin, Exception e)
+    {
+        ErrorLog.Plugin(plugin, "drawing its page", e);
+        return Ui.Info("crit", "warn", Ui.Column(0, Ui.Text($"{plugin.Name} ran into a problem drawing this page: {e.Message}"), Ui.Text(ErrorLog.Where, "cap")));
     }
 
     /// <summary>A plugin's page: its title, where it comes from, and what the plugin describes.</summary>
@@ -717,7 +762,7 @@ public partial class MainWindow
         }
         catch (Exception e)
         {
-            left.Children.Add(Ui.Info("crit", "warn", Ui.Text($"{info.Name} ran into a problem drawing this page: {e.Message}")));
+            left.Children.Add(DrawingFailed(info, e));
         }
         var pane = Ui.Card(PluginPane(loaded), round: true);
         pane.VerticalAlignment = VerticalAlignment.Top;

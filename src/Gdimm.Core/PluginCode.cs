@@ -30,6 +30,8 @@ public static class PluginCode
         public Assembly LoadMain(string path) => LoadFromStream(new MemoryStream(File.ReadAllBytes(path)));
     }
 
+    static readonly string[] Since080 = ["Mods", "HasUnappliedChanges", "Fingerprint", "MultiplayerFingerprint", "PathOf", "FolderOf", "SteamAppId", "Log"];
+
     static readonly Dictionary<string, (IPlugin? Instance, string? Error)> Loaded = new(StringComparer.Ordinal);
 
     /// <summary>The plugin, running. Throws with the reason when it can't be loaded; the reason is remembered, it is not tried again.</summary>
@@ -49,6 +51,7 @@ public static class PluginCode
                 }
                 catch (Exception e)
                 {
+                    if (e is not GdimmException) ErrorLog.Plugin(info, "being started", e);
                     known = (null, (e as TargetInvocationException)?.InnerException?.Message ?? e.Message);
                 }
                 Loaded[info.Id] = known;
@@ -99,7 +102,10 @@ public static class PluginCode
 
             var starts = library.MemberReferences.Select(library.GetMemberReference).Any(m => library.StringComparer.Equals(m.Name, "Start") && Is(m.Parent, "IPluginHost"));
             var builds = library.TypeReferences.Any(t => Is(t, "IFileBuilder"));
-            if ((starts ? ("host.Start", "0.6.8") : builds ? ("IFileBuilder", "0.6.7") : default((string, string)?)) is var (uses, since) && (info.MinManager is null || info.MinManager < ModVersion.Parse(since)))
+            // what came with 0.8.0: the members of IPluginHost below, and nothing else there has these names
+            var later = library.MemberReferences.Select(library.GetMemberReference).Where(m => Is(m.Parent, "IPluginHost"))
+                .Select(m => library.GetString(m.Name).Replace("get_", "")).FirstOrDefault(Since080.Contains);
+            if ((later is not null ? ("host." + later, "0.8.0") : starts ? ("host.Start", "0.6.8") : builds ? ("IFileBuilder", "0.6.7") : default((string, string)?)) is var (uses, since) && (info.MinManager is null || info.MinManager < ModVersion.Parse(since)))
                 throw Wrong($"it uses {uses}, which GDIMM has since {since}. Say so in plugin.json: \"min_manager\": \"{since}\"");
         }
         catch (BadImageFormatException)
@@ -144,7 +150,7 @@ public static class PluginCode
             throw new GdimmException($"the plugin {info.Name} can't be used: {e.Message}");
         }
         if (plugin is not IFileBuilder builder || !builder.Builds.Contains(name)) return null;
-        return (builder, info.ContentId);
+        return (new WritesDown(info, builder), info.ContentId);
     }
 
     /// <summary>What a "derive" step asks for: the plugin's way to make the file called name. Null when the plugin doesn't make that.</summary>
@@ -160,6 +166,49 @@ public static class PluginCode
             throw new GdimmException($"the plugin {info.Name} can't be used: {e.Message}");
         }
         if (plugin is not IFileMaker maker || !maker.Makes.Contains(name)) return null;
-        return (original, source) => maker.Make(name, original, source);
+        return (original, source) =>
+        {
+            try
+            {
+                return maker.Make(name, original, source);
+            }
+            catch (Exception e)
+            {
+                ErrorLog.Plugin(info, $"making '{name}'", e);
+                throw;
+            }
+        };
+    }
+
+    /// <summary>A plugin's builder: what it throws goes into errors.log whole, before the player is told the message.</summary>
+    sealed class WritesDown(PluginInfo info, IFileBuilder builder) : IFileBuilder
+    {
+        public IReadOnlyList<string> Builds => builder.Builds;
+
+        public BuildPlan Plan(string name, BuildJob job)
+        {
+            try
+            {
+                return builder.Plan(name, job);
+            }
+            catch (Exception e)
+            {
+                ErrorLog.Plugin(info, $"planning '{name}'", e);
+                throw;
+            }
+        }
+
+        public void Build(string name, BuildJob job, IBuildOutput output)
+        {
+            try
+            {
+                builder.Build(name, job, output);
+            }
+            catch (Exception e)
+            {
+                ErrorLog.Plugin(info, $"building '{name}'", e);
+                throw;
+            }
+        }
     }
 }

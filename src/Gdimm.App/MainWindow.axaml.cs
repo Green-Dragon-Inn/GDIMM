@@ -69,6 +69,7 @@ public partial class MainWindow : Window
     public MainWindow(string[] args)
     {
         InitializeComponent();
+        FitScreen();
         // a pretend Steam library is in use (scripts/sandbox.sh): say so, or real games seem to have gone missing
         _pretendSteam = Environment.GetEnvironmentVariable("GDIMM_STEAM_ROOTS") is { Length: > 0 } roots ? roots : null;
         StatusRight.Text = (_pretendSteam is null ? "" : "Pretend Steam library · ") + "GDIMM " + ManagerInfo.Shown;
@@ -84,7 +85,14 @@ public partial class MainWindow : Window
         _plugins = new PluginRuntime(this, _manager);
         Trouble.LogFile = System.IO.Path.Combine(_manager.Home, "errors.log");
         Trouble.Window = this;
-        Activated += (_, _) => CheckProgramFile();
+        Activated += (_, _) =>
+        {
+            CheckProgramFile();
+            // the command line was used meanwhile: what this window shows is no longer what is chosen
+            if (_applying || !_manager.CatchUp()) return;
+            LoadGame();
+            Render();
+        };
         // the system went from light to dark or back while the manager is open: the text weights go with it
         Application.Current!.ActualThemeVariantChanged += (_, _) =>
         {
@@ -276,6 +284,20 @@ public partial class MainWindow : Window
     }
 
     // ---- the window's size
+
+    /// <summary>
+    /// Before the window shows: no bigger than the room its screen has beside the taskbar. The sizes are of what is inside
+    /// the window; its frame isn't known yet, so room is left for a title bar and edges as Windows and most desktops draw them.
+    /// </summary>
+    void FitScreen()
+    {
+        const double edges = 16, titleBar = 40;
+        if ((Screens.ScreenFromWindow(this) ?? Screens.Primary ?? Screens.All.FirstOrDefault()) is not { } screen) return;
+        var room = screen.WorkingArea.Size.ToSize(screen.Scaling);      // in the units of the window's size, not in pixels
+        if (room.Width <= 0 || room.Height <= 0) return;
+        Width = Math.Max(MinWidth, Math.Min(Width, room.Width - edges));
+        Height = Math.Max(MinHeight, Math.Min(Height, room.Height - titleBar));
+    }
 
     const double ReadingWidth = 932;      // lines of text and settings get no longer than is easy to read
     const double NavWide = 240, NavNarrow = 48;

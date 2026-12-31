@@ -835,16 +835,17 @@ public static class Planner
                                 throw new Clash($"{mod.Manifest.Name} makes files anew that {before.Manifest.Name} changes", before);
                             var maker = makers?.Invoke(derived.Op.PluginId, derived.Op.MakerName)
                                 ?? throw new FileTrouble(ProblemKind.Missing, $"{mod.Manifest.Name} needs the plugin '{derived.Op.PluginId}', which is not added (or is too old to make '{derived.Op.MakerName}'), to make files");
+                            var makerName = plugins?.Invoke(derived.Op.PluginId)?.Name ?? $"'{derived.Op.PluginId}'";
                             byte[] made;
                             try
                             {
                                 // the plugin gets arrays of its own, and what it gives back is copied: it may write into them
                                 made = maker(original is Absent ? null : [.. Materialize(original, ctx)], [.. Materialize(from.Content, ctx)])?.ToArray()
-                                    ?? throw new GdimmException($"{mod.Manifest.Name}: the plugin '{derived.Op.PluginId}' was asked to make {target} and gave nothing back. That is a mistake in the plugin.");
+                                    ?? throw new GdimmException($"{mod.Manifest.Name}: the plugin {makerName} was asked to make {target} and gave nothing back. That is a mistake in the plugin.");
                             }
                             catch (Exception e) when (e is not GdimmException)
                             {
-                                throw new GdimmException($"{mod.Manifest.Name}: the plugin '{derived.Op.PluginId}' couldn't make {target}: {e.Message}");
+                                throw new GdimmException($"{mod.Manifest.Name}: the plugin {makerName} couldn't make {target}: {e.Message}");
                             }
                             current = new InMemory(made, Hashing.Sha256(made));
                             patched = true;

@@ -203,6 +203,9 @@ public sealed class Manager
     public HashCache Hashes { get; } = new();
     readonly string _configFile;
     JsonObject _config;
+    /// <summary>config.json as it was when this manager last read or wrote it: what differs from it in _config is this manager's own doing.</summary>
+    JsonObject _known = [];
+    string? _knownText;
     List<Package>? _library;
     public List<string> LibraryProblems { get; } = [];
 
@@ -212,11 +215,7 @@ public sealed class Manager
         Directory.CreateDirectory(ModsDir);
         _configFile = Path.Combine(Home, "config.json");
         _config = new JsonObject();
-        if (File.Exists(_configFile))
-        {
-            try { _config = JsonNode.Parse(File.ReadAllText(_configFile)) as JsonObject ?? new JsonObject(); }
-            catch (JsonException) { File.Copy(_configFile, _configFile + ".unreadable", overwrite: true); }
-        }
+        using (LockConfig()) TakeIn();
     }
 
     /// <summary>GDIMM_HOME, else a "gdimm-data" folder next to the program (a portable copy), else the user's own data folder.</summary>
@@ -399,8 +398,15 @@ public sealed class Manager
 
     /// <summary>Mods are going into a game right now: no version's file is taken away under it.</summary>
     volatile bool _applying;
+    public bool Applying => _applying;
 
     public void Refresh()
+    {
+        CatchUp();
+        Forget();
+    }
+
+    void Forget()
     {
         _all = null;
         _library = null;
@@ -618,11 +624,12 @@ public sealed class Manager
                 : $"{versions[0].Manifest.Name} {version} is the one in the game. Choose another version (or switch the mod off) and press Apply first.");
         foreach (var package in going)
         {
+            SetPinned(gameKey, modId, package.Manifest.Version.ToString(), false);      // first: it looks for the version in the list
             File.Delete(package.Location);
-            SetPinned(gameKey, modId, package.Manifest.Version.ToString(), false);
         }
         if (going.Count == versions.Count) SetEnabled(gameKey, modId, false);
-        (GameConfig(gameKey)["use"] as JsonObject)?.Remove(modId);      // back to the newest of what is left
+        // the chosen version is gone: back to the newest of what is left. Any other one leaves the choice as it is
+        if (GameConfig(gameKey)["use"] is JsonObject use && (going.Count == versions.Count || going.Any(p => p.Manifest.Version.ToString() == use[modId]?.GetValue<string>()))) use.Remove(modId);
         SaveConfig();
         Refresh();
     }
@@ -637,7 +644,60 @@ public sealed class Manager
         return game;
     }
 
-    void SaveConfig() => AtomicFile.WriteAllText(_configFile, _config.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+    /// <summary>
+    /// Writes the choices down, together with what another GDIMM (the command line beside the window) changed in the file since
+    /// this one last looked. When there was something, _config is another object afterwards: ask GameConfig again.
+    /// </summary>
+    void SaveConfig()
+    {
+        using var alone = LockConfig();
+        TakeIn();
+        var text = _config.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+        AtomicFile.WriteAllText(_configFile, text);
+        (_known, _knownText) = ((JsonObject)_config.DeepClone(), text);
+    }
+
+    /// <summary>Whether another GDIMM changed the choices since this one last looked. They are taken in, and the lists are read again when they are next asked for.</summary>
+    public bool CatchUp()
+    {
+        using var alone = LockConfig();
+        return TakeIn();
+    }
+
+    bool TakeIn()
+    {
+        if (!File.Exists(_configFile)) return false;
+        var text = File.ReadAllText(_configFile);
+        if (text == _knownText) return false;
+        JsonObject theirs, known;
+        try
+        {
+            theirs = JsonNode.Parse(text) as JsonObject ?? [];
+            known = (JsonObject)theirs.DeepClone();
+        }
+        catch (JsonException)
+        {
+            File.Copy(_configFile, _configFile + ".unreadable", overwrite: true);
+            _knownText = text;
+            return false;
+        }
+        ConfigMerge.Into(theirs, _known, _config);
+        (_config, _known, _knownText) = (theirs, known, text);
+        Forget();
+        return true;
+    }
+
+    /// <summary>One GDIMM at a time reads and writes config.json. It is held for moments; one that can't be had is done without.</summary>
+    FileStream? LockConfig()
+    {
+        for (var attempt = 0; attempt < 50; attempt++)
+        {
+            try { return new FileStream(_configFile + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException) { Thread.Sleep(20); }
+            catch (UnauthorizedAccessException) { break; }
+        }
+        return null;
+    }
 
     public IReadOnlyList<string> EnabledIds(string gameKey) =>
         [.. (GameConfig(gameKey)["enabled"] as JsonArray ?? []).Select(n => n!.GetValue<string>())];

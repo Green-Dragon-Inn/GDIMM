@@ -10,5 +10,7 @@
     <InternalsVisibleTo Include="Gdimm.Tests" />
     <!-- the list of agreed game ids travels inside the program -->
     <EmbeddedResource Include="../../games.json" LogicalName="games.json" />
+    <!-- the picture for the entry in a Linux desktop's menu, which the command line writes -->
+    <EmbeddedResource Include="../Gdimm.App/Assets/icon.png" LogicalName="icon.png" />
   </ItemGroup>
 </Project>

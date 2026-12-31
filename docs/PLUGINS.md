@@ -101,8 +101,11 @@ sealed class CounterPage(IPluginHost host) : IPluginPage
   it is done, and what it throws is shown to the player. From a background task or a timer, use
   `host.Post(…)` to get back to the window.
 - An exception in a handler or in `Build()` is shown on the page. It doesn't take the manager down.
+  The player reads its message; the whole of it, with the stack, is in `errors.log` in the manager's
+  folder under the plugin's id and version (the same error once per start). That goes for everything a
+  plugin throws, in `Make`, `Plan` and `Build` too, also from `gdimm-cli`. Ask a player for that file.
 
-`src/Gdimm.Plugin.Api/Api.cs` is the whole API, about 200 lines, with a comment on everything.
+`src/Gdimm.Plugin.Api/Api.cs` is the whole API, with a comment on everything.
 
 ## Starting the game
 
@@ -145,6 +148,59 @@ A plugin that needs more than this on Linux (its own choice of Proton, its own W
 `host.Game.Platform` (`"proton"` for a Windows game on Linux) and `host.Game.PrefixDir`, and builds
 its own command.
 
+## What the host knows about the game
+
+Since 0.8.0: a plugin that uses any of these says `"min_manager": "0.8.0"` in its plugin.json. Don't
+read the manager's own files (`.gdimm/state.json`) for this; they change without notice.
+
+**The mods.** `host.Mods` is every mod of the game with its `Id`, `Name`, `Version` (the one in use in
+the list), `On` (switched on), `InGame` and `VersionInGame`. `host.HasUnappliedChanges` says that the
+game isn't what the list says: Apply has something to do, or can't be done as things are.
+
+```csharp
+public View Build()
+{
+    var ready = !host.HasUnappliedChanges;
+    var maps = host.Mods.FirstOrDefault(m => m.Id == "mygame.maps");
+    return new View().Add(new Section("Play").Add(
+        new Text(!ready ? "Apply your mods first." : maps is { InGame: true } ? $"With the maps {maps.VersionInGame}." : "Without the maps.", ready ? Tone.Normal : Tone.Warn),
+        new Button("Play", Play) { Accent = true, Enabled = ready }));
+}
+```
+
+`HasUnappliedChanges` compares the game's files with the list. Ask it in `Build()` or in a button, and not
+from a timer that ticks many times a second. It is `true` while mods are being applied.
+
+**The fingerprints.** `host.Fingerprint` (all mods) and `host.MultiplayerFingerprint`, as the window
+shows them: of what is in the game now, `VANILLA` with no mods.
+
+```csharp
+host.SetClipboard($"Join me, my mods are {host.MultiplayerFingerprint}");
+```
+
+**Paths.** `host.PathOf` gives the whole path of something in the game's folder. On Linux that is in the
+spelling it has on disk, which may have other capitals than the one a Windows program uses.
+`host.FolderOf` gives the player's folders as the game sees them: `"documents"`, `"appdata"`,
+`"localappdata"`, `"locallow"`. For a Windows game on Linux they are inside its Wine prefix, and `null`
+when it has none yet.
+
+```csharp
+var options = host.PathOf("data/options.ini");         // …/My Game/Data/Options.INI
+if (host.FolderOf("documents") is { } documents) saves = Path.Combine(documents, "My Games", "Saves");
+else host.Say("Start the game once first, so that it has its folders.", problem: true);
+```
+
+**Steam's number** of the game is `host.SteamAppId`, `null` for a game that has none.
+
+**A line in the log.** `host.Log` writes into the manager's `errors.log`, with the time and the plugin's
+name and version: for what the player needn't read, and you may have to.
+
+```csharp
+catch (HttpRequestException e) { host.Say("The lobby can't be reached.", problem: true); host.Log(e.ToString()); }
+```
+
+Like `host.Game`, all of these are about the game as it is when they are asked: don't keep the answers.
+
 ## Building and handing it out
 
 ```
@@ -156,7 +212,7 @@ gdimm-cli inspect "My Plugin 0.1.0.gdiplugin"
 ```
 
 `pack` refuses a plugin.json with a key it doesn't know, a `type` that isn't a plugin in the `assembly`,
-and a `min_manager` that is older than what the plugin uses (`host.Start`, `IFileBuilder`). It reads the
+and a `min_manager` that is older than what the plugin uses (`host.Start`, `IFileBuilder`, what came with 0.8.0). It reads the
 library for that and doesn't run it.
 
 `plugins/ats-convoy/build.sh` does exactly this. The version rules are the same as for mods: a test

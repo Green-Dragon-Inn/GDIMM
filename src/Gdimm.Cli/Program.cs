@@ -41,6 +41,7 @@ static class Program
           gdimm-cli same GAME GAME             two entries are one game under different ids: show their mods together
           gdimm-cli separate ID                take that back (ID as "gdimm-cli games" shows it, like game:lotr-bfme2)
           gdimm-cli prefix GAME [DIR|auto]     Linux: the Wine/Proton prefix of a game that Steam doesn't run
+          gdimm-cli desktop-entry [--remove]   Linux: put GDIMM into the desktop's application menu, or take it out again
 
         FOR MOD MAKERS
           gdimm-cli init DIR                   start a mod: writes an example mod.json
@@ -86,6 +87,7 @@ static class Program
                 case "version": Console.WriteLine($"gdimm-cli {ManagerInfo.Shown}, package format {ManagerInfo.Format}"); return 0;
                 case "init": return Init(args);
                 case "pack": return Pack(args);
+                case "desktop-entry": return MenuEntry(Flag(args, "--remove"));
                 case "inspect": return Inspect(args);
                 case "try": return Try(args);
                 case "delta": return MakeDelta(args);
@@ -110,6 +112,7 @@ static class Program
                     return 0;
             }
             var manager = new Manager(home);
+            ErrorLog.LogFile = Path.Combine(manager.Home, "errors.log");
             foreach (var problem in manager.LibraryProblems) Console.Error.WriteLine("note: " + problem);
             switch (command)
             {
@@ -208,6 +211,10 @@ static class Program
         {
             Console.Error.WriteLine(e.Message);
             return 1;
+        }
+        finally
+        {
+            if (ErrorLog.Written) Console.Error.WriteLine(ErrorLog.Where);
         }
     }
 
@@ -493,6 +500,33 @@ static class Program
             string Show(string v) => def.Type == SettingType.Key ? def.Shown(v) : v;
             Console.WriteLine($"{def.Id} = {Show(values[def.Id])}{(values[def.Id] == def.Default ? "" : $"  (default {Show(def.Default)})")}\n    {def.Label}: {range}{(def.Note is null ? "" : "\n    " + def.Note)}");
         }
+        return 0;
+    }
+
+    static int MenuEntry(bool remove)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            Console.WriteLine(OperatingSystem.IsWindows()
+                ? "Windows doesn't need this: right-click GDIMM.exe and choose \"Pin to Start\"."
+                : "This is for Linux desktops only.");
+            return 0;
+        }
+        var data = DesktopEntry.DataHome();
+        if (_dryRun)
+        {
+            Console.WriteLine($"Would {(remove ? "remove" : "write")} {DesktopEntry.EntryFile(data)} and {DesktopEntry.IconFile(data)}");
+            return 0;
+        }
+        if (remove)
+        {
+            var gone = DesktopEntry.Remove(data);
+            foreach (var file in gone) Console.WriteLine("Removed " + file);
+            if (gone.Count == 0) Console.WriteLine("There is no menu entry to remove.");
+            return 0;
+        }
+        foreach (var file in DesktopEntry.Write(AppContext.BaseDirectory, data)) Console.WriteLine("Wrote " + file);
+        Console.WriteLine("The Green Dragon Inn Mod Manager is in the application menu now. It starts the program in this folder: when you move the folder, or use another version's, run this again from there.");
         return 0;
     }
 

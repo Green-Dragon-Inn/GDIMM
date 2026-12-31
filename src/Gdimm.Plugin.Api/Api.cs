@@ -123,6 +123,17 @@ public interface IPluginPage
 /// <summary>What the manager knows about the plugin's game on this PC.</summary>
 public sealed record GameFacts(string Name, string GameDir, string Platform, string? PrefixDir, string? BuildId);
 
+/// <summary>A mod of the plugin's game, as the manager knows it.</summary>
+/// <param name="Id">The mod's id, which never changes: what to look for a certain mod by.</param>
+/// <param name="Version">The version that is in use in the manager's list.</param>
+/// <param name="On">It is switched on: with the next Apply it is in the game.</param>
+/// <param name="VersionInGame">The version that is in the game now, or null when the mod isn't in it.</param>
+public sealed record GameMod(string Id, string Name, string Version, bool On, string? VersionInGame)
+{
+    /// <summary>Its files are in the game now, whether it is switched on or not.</summary>
+    public bool InGame => VersionInGame is not null;
+}
+
 /// <summary>What the manager does for a plugin. All of it is called from the window's own thread, as the callbacks are.</summary>
 public interface IPluginHost
 {
@@ -161,6 +172,48 @@ public interface IPluginHost
     /// <returns>The running program, to wait for or to forget.</returns>
     System.Diagnostics.Process Start(string program, IEnumerable<string>? arguments = null, IReadOnlyDictionary<string, string>? environment = null) =>
         throw new NotSupportedException("This host can't start programs.");
+
+    // ---- since 0.8.0: a plugin that uses any of these says "min_manager": "0.8.0" in its plugin.json.
+    // Each is worked out when it is asked for, so ask when it is needed and don't keep the answer.
+
+    /// <summary>The mods of this game: those in the manager's list, and any that is in the game though it left the list.</summary>
+    IReadOnlyList<GameMod> Mods => throw new NotSupportedException("This host doesn't know the game's mods.");
+
+    /// <summary>
+    /// Pressing Apply would change something, or can't be done as things are: the game isn't what the manager's list says. Also
+    /// true while mods are being applied, and when the manager's records of the game can't be read. It compares the
+    /// game's files with the list, so ask it when a page is built or a button is pressed, not many times a second.
+    /// </summary>
+    bool HasUnappliedChanges => throw new NotSupportedException("This host doesn't know the game's mods.");
+
+    /// <summary>"Fingerprint (All Mods)" as the window shows it: of every mod that is in the game now. "VANILLA" with none.</summary>
+    string Fingerprint => throw new NotSupportedException("This host doesn't know the game's mods.");
+
+    /// <summary>"Fingerprint (Multiplayer)" as the window shows it: of the mods in the game that every player needs. The same code: they can play together.</summary>
+    string MultiplayerFingerprint => throw new NotSupportedException("This host doesn't know the game's mods.");
+
+    /// <summary>
+    /// The whole path of something in the game's folder: "data/options.ini". On Linux it is given in the spelling it has on
+    /// disk (Data/Options.INI), which a Windows game doesn't care about and Linux does. It doesn't have to exist.
+    /// Throws when the path leads out of the game's folder.
+    /// </summary>
+    string PathOf(string gameFile) => throw new NotSupportedException("This host doesn't resolve paths.");
+
+    /// <summary>
+    /// One of the player's folders as this game sees it: "documents", "appdata", "localappdata" or "locallow", the names a mod
+    /// writes as {documents}. For a Windows game on Linux it is the one inside the game's Wine prefix. null when there is no
+    /// prefix yet, and for a game made for Linux, which has none of these. The folder itself may not exist yet.
+    /// </summary>
+    string? FolderOf(string name) => throw new NotSupportedException("This host doesn't know the player's folders.");
+
+    /// <summary>The number Steam knows the game by, or null for a game that has none.</summary>
+    int? SteamAppId => throw new NotSupportedException("This host doesn't know the game's Steam number.");
+
+    /// <summary>
+    /// Writes a line into the manager's errors.log, with the time and the plugin's name and version: for what doesn't concern the
+    /// player, and helps when something goes wrong. Ask a player for that file. What a plugin throws is written there anyway.
+    /// </summary>
+    void Log(string text) => throw new NotSupportedException("This host has no log.");
 }
 
 public sealed class View
