@@ -105,6 +105,10 @@ The releases are at <https://github.com/Green-Dragon-Inn/GDIMM/releases>. Player
 `GDIMM-<version>-windows.zip` or `GDIMM-<version>-linux.tar.gz`: one program, nothing to install. Mod makers
 take the `modkit` for their system as well: the command line, the guides, the examples and the plugin API.
 
+## Licence
+
+MIT: see [LICENSE](LICENSE). Mods and plugins are their authors' own.
+
 ## Building
 
 Needs the .NET SDK 10.

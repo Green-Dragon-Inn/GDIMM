@@ -7,10 +7,11 @@
 # What is in a release:
 #   GDIMM-<version>-windows.zip          GDIMM.exe: the manager, for players. One file, nothing to install
 #   GDIMM-<version>-linux.tar.gz         GDIMM: the same for Linux (a tar keeps its permission to run)
-#   GDIMM-<version>-modkit-windows.zip   for mod makers: gdimm-cli, the guides, the examples, the plugin API
-#   GDIMM-<version>-modkit-linux.tar.gz
+#   GDIMM-<version>-windows-modkit.zip   for mod makers: gdimm-cli, the guides, the examples, the plugin API
+#   GDIMM-<version>-linux-modkit.tar.gz
 #   SHA256SUMS.txt                       to check a download with: sha256sum -c SHA256SUMS.txt
-# The names are a promise: the manager will look for "GDIMM-<version>-<system>" to update itself.
+# The names are a promise: the manager looks for "GDIMM-<version>-<system>.<zip|tar.gz>" to update itself, and the kits
+# are that name with "-modkit" at the end. Every archive has LICENSE.txt in it.
 #
 # It refuses to publish what can't be matched to its source: uncommitted changes, a commit that isn't on GitHub yet, a
 # version that was released before from another commit, failing tests.
@@ -50,13 +51,16 @@ echo "== programs"
 echo "== files"
 rm -rf "$OUT" && mkdir -p "$OUT"
 # for players: the one program, at the top of the archive, so that the next version can take its place
-python3 - "$ROOT/dist/GDIMM-$VERSION-windows/GDIMM.exe" "$OUT/GDIMM-$VERSION-windows.zip" <<'PY'
+python3 - "$ROOT/dist/GDIMM-$VERSION-windows/GDIMM.exe" "$OUT/GDIMM-$VERSION-windows.zip" "$ROOT/LICENSE" <<'PY'
 import sys, zipfile
-with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z: z.write(sys.argv[1], "GDIMM.exe")
+with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    z.write(sys.argv[1], "GDIMM.exe")
+    z.write(sys.argv[3], "LICENSE.txt")
 PY
 chmod +x "$ROOT/dist/GDIMM-$VERSION-linux/GDIMM"
-tar -C "$ROOT/dist/GDIMM-$VERSION-linux" --owner=0 --group=0 --numeric-owner -czf "$OUT/GDIMM-$VERSION-linux.tar.gz" GDIMM
-cp "$ROOT/dist/GDIMM-$VERSION-modkit-windows.zip" "$ROOT/dist/GDIMM-$VERSION-modkit-linux.tar.gz" "$OUT/"
+cp "$ROOT/LICENSE" "$ROOT/dist/GDIMM-$VERSION-linux/LICENSE.txt"
+tar -C "$ROOT/dist/GDIMM-$VERSION-linux" --owner=0 --group=0 --numeric-owner -czf "$OUT/GDIMM-$VERSION-linux.tar.gz" GDIMM LICENSE.txt
+cp "$ROOT/dist/GDIMM-$VERSION-windows-modkit.zip" "$ROOT/dist/GDIMM-$VERSION-linux-modkit.tar.gz" "$OUT/"
 ( cd "$OUT" && sha256sum GDIMM-* > SHA256SUMS.txt )
 ls -la "$OUT" | tail -n +2 | awk '{printf "  %10d  %s\n", $5, $9}' | grep -v ' \.\.\?$'
 
@@ -84,5 +88,5 @@ fi
 git rev-parse -q --verify "refs/tags/$TAG" > /dev/null || git tag -a "$TAG" -m "GDIMM $VERSION"
 git push -q origin "$TAG"
 gh release create "$TAG" --verify-tag --title "GDIMM $VERSION" --notes-file "$NOTES" ${DRAFT:+--draft} \
-  "$OUT/GDIMM-$VERSION-windows.zip" "$OUT/GDIMM-$VERSION-linux.tar.gz" "$OUT/GDIMM-$VERSION-modkit-windows.zip" "$OUT/GDIMM-$VERSION-modkit-linux.tar.gz" "$OUT/SHA256SUMS.txt"
+  "$OUT/GDIMM-$VERSION-windows.zip" "$OUT/GDIMM-$VERSION-linux.tar.gz" "$OUT/GDIMM-$VERSION-windows-modkit.zip" "$OUT/GDIMM-$VERSION-linux-modkit.tar.gz" "$OUT/SHA256SUMS.txt"
 gh release view "$TAG" --json url,isDraft,assets --jq '"\(.url)\(if .isDraft then "  (a draft)" else "" end)\n" + (.assets | map("  \(.size)  \(.name)") | join("\n"))'
