@@ -1,13 +1,17 @@
-# GDIMM for Windows, with what you need to make mods
+# GDIMM mod kit: what you need to make mods
 
-This folder is the manager as friends get it, plus everything a mod maker needs on Windows: the
-command line that builds a `.gdimod`, the guides, real examples to copy from, and the games'
-pictures. Nothing has to be installed.
+This folder is for making mods and plugins: the command line that builds a `.gdimod`, the guides,
+real examples to copy from, and the games' pictures. Nothing has to be installed. The manager itself,
+the window that players use, is a download of its own on the same page this kit came from
+(<https://github.com/Green-Dragon-Inn/GDIMM/releases>): get that one too, to see your mod as a
+player does.
+
+The kit is the same for Windows and Linux apart from the program in it. This page writes commands
+the Windows way, `.\gdimm-cli.exe` and `out\`; on Linux that is `./gdimm-cli` and `out/`.
 
 | | |
 |---|---|
-| `GDIMM.exe` | the manager's window: what players use |
-| `gdimm-cli.exe` | the command line: builds, checks and inspects mods |
+| `gdimm-cli.exe` (Linux: `gdimm-cli`) | the command line: builds, checks and inspects mods |
 | `docs\PACKAGING.md` | **the guide: start here.** What the manager does for a mod, which step is for what, naming the game, versions, checking a package |
 | `docs\PACKAGE_FORMAT.md` | the reference: every field of `mod.json` |
 | `docs\PLUGINS.md` | for what a mod can't do: a plugin, which is a small program with pages of its own |
@@ -18,11 +22,12 @@ pictures. Nothing has to be installed.
 | `plugin-api\` | what a plugin is built against |
 
 The first time, Windows may say it protected your PC, because it hasn't seen the program before:
-"More info", then "Run anyway".
+"More info", then "Run anyway". On Linux, if the program won't start, it lost its permission to run
+on the way: `chmod +x gdimm-cli`.
 
 ## Your first mod
 
-Open a terminal in this folder (Shift + right-click in the folder, "Open in Terminal").
+Open a terminal in this folder (on Windows: Shift + right-click in the folder, "Open in Terminal").
 
 ```
 .\gdimm-cli.exe init MyMod                     # writes MyMod\mod.json, an example to edit
@@ -36,7 +41,7 @@ Open a terminal in this folder (Shift + right-click in the folder, "Open in Term
 `init` writes a `mod.json` with placeholders: `try` and `pack` say what is still to fill in (the game
 first of all). The `\` after `out` makes it a folder; without it, `out` is the name of the file.
 
-Drop the `.gdimod` on `GDIMM.exe`'s window to see it as a player does. `.\gdimm-cli.exe help` lists
+Drop the `.gdimod` on the manager's window to see it as a player does. `.\gdimm-cli.exe help` lists
 every command.
 
 `try` touches no real game. For a mod that patches or replaces the game's own files, give it the game
@@ -45,9 +50,9 @@ reads there.
 
 ## Reading the guide from here
 
-`docs\PACKAGING.md` was written for our own PCs, which run Linux. Where it says:
+`docs\PACKAGING.md` was written beside the manager's source. Where it says:
 
-- `gdimm-cli`, or a path that ends in it: `.\gdimm-cli.exe` in this folder.
+- `gdimm-cli`, or a path that ends in it: the program in this folder.
 - `~/Modding/GDIMM/games.json` and `~/Modding/GDIMM/art/`: `games.json` and `art\` in this folder.
 - `scripts/sandbox.sh`, `scripts/publish.sh`, `art/make.sh`, a project's `build.sh`: those are for
   building the manager itself and are not needed here. `try` is the way to test without a real game.
@@ -57,8 +62,9 @@ reads there.
 Two things you can't do alone, because the programs carry them inside:
 
 - **A game that isn't on Steam and isn't in `games.json`.** Choose an id; `pack` prints the line for
-  it. Send that line to whoever gave you this folder before the mod is released, so it goes into the
-  next build and nobody else names the game differently. A Steam game needs nothing: its number is
+  it. Send that line in before the mod is released (an issue at
+  <https://github.com/Green-Dragon-Inn/GDIMM/issues> will do), so it goes into the next build and
+  nobody else names the game differently. A Steam game needs nothing: its number is
   its name (`.\gdimm-cli.exe steam` lists the games on this PC with their numbers).
 - **A game without pictures in `art\`.** Use the publisher's store art at the sizes
   `docs\PACKAGE_FORMAT.md` gives (icon 128×128, banner 924×348), and send them along too.
@@ -66,13 +72,13 @@ Two things you can't do alone, because the programs carry them inside:
 ## A plugin
 
 Most mods don't need one. If yours does (`docs\PLUGINS.md` says when), it is a .NET class library, so
-it needs the [.NET SDK 10](https://dotnet.microsoft.com/download). Instead of the project reference
+it needs the [.NET SDK](https://dotnet.microsoft.com/download), version 8 or newer. Instead of the project reference
 the guide shows, refer to the library in this folder:
 
 ```xml
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>

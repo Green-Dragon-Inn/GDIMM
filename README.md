@@ -99,6 +99,12 @@ real ones. `gdimm-cli help` lists every command (the manager's own are there too
 `alloff`, `revert`, `status`, `compare`, `option`, `rank`, `anyway`, `versions`, `use`, `keep`, `limit`, `cleanup`,
 `desktop-entry`).
 
+## Getting it
+
+The releases are at <https://github.com/Green-Dragon-Inn/GDIMM/releases>. Players take
+`GDIMM-<version>-windows.zip` or `GDIMM-<version>-linux.tar.gz`: one program, nothing to install. Mod makers
+take the `modkit` for their system as well: the command line, the guides, the examples and the plugin API.
+
 ## Building
 
 Needs the .NET SDK 10.
@@ -106,8 +112,10 @@ Needs the .NET SDK 10.
 ```
 dotnet test tests/Gdimm.Tests     # 341 tests, about ten seconds
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
-scripts/modkit.sh                 # after publish: a zip for a mod maker on Windows, the two programs with the guides,
-                                  # the examples, the games' pictures and the plugin API (docs/MODKIT.md is its README)
+scripts/modkit.sh                 # after publish: the kit for mod makers, for Windows and for Linux: gdimm-cli with the
+                                  # guides, the examples, the games' pictures and the plugin API (docs/MODKIT.md is its README)
+scripts/release.sh                # tests, publish, modkit, and the files of a release in dist/release-<version>;
+                                  # with --publish also the tag and the release on GitHub
 examples/build.sh                 # the example mods as packages, in work/packages
 plugins/ats-convoy/build.sh       # the ATS plugin as a package (needs ../American Truck Sim)
 plugins/supcom2-support/build.sh  # the Supreme Commander 2 plugin; its README says how the 13 mods are converted

@@ -179,6 +179,20 @@ public partial class MainWindow
     // ---- Settings: the manager's own
 
     /// <summary>Lets go of every mod's older versions that are over the limit, after asking.</summary>
+    void MenuEntry(Func<IReadOnlyList<string>> change, string done)
+    {
+        try
+        {
+            change();
+            Say(done);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or GdimmException)
+        {
+            Say("That didn't work: " + e.Message);
+        }
+        Render();
+    }
+
     async Task CleanUpVersions()
     {
         try
@@ -278,6 +292,19 @@ public partial class MainWindow
         if (older.LeftAlone.Count > 0) over = $"{over} What is in {string.Join(", ", older.LeftAlone)} can't be told right now, so those versions all stay.".Trim();
         page.Children.Add(Ui.SetRow("Room for older versions", $"Older versions take {(older.Older.Count == 0 ? "no room" : Ui.Size(older.Room))} now. {over}".Trim(),
             Ui.Btn("Clean up now", "trash", click: async () => await CleanUpVersions())));
+
+        if (OperatingSystem.IsLinux() && Path.GetDirectoryName(Environment.ProcessPath) is { } here)
+        {
+            // the download is one file with no installer: this is how it gets into the desktop's list of programs
+            var data = DesktopEntry.DataHome();
+            var there = File.Exists(DesktopEntry.EntryFile(data));
+            page.Children.Add(Ui.SetRow("Application menu", there
+                    ? "GDIMM is in your desktop's menu. Add it again after moving this program to another folder."
+                    : "Puts GDIMM into your desktop's menu of programs, with its icon. Nothing else is installed.",
+                Ui.Row(8,
+                    Ui.Btn(there ? "Add again" : "Add to menu", click: () => MenuEntry(() => DesktopEntry.Write(here, data), "GDIMM is in your desktop's menu now.")),
+                    Ui.Btn("Remove", click: () => MenuEntry(() => DesktopEntry.Remove(data), "GDIMM is out of your desktop's menu.")).With(b => b.IsVisible = there))));
+        }
 
         page.Children.Add(Ui.Text("Plugins", "h2"));
         page.Children.Add(Ui.Text("A plugin adds pages of tools to one game: what a mod can't do, because a mod is only a list of file changes. A plugin is a program and can do anything you can, so add only those whose maker you know.", "cap").Margin(0, 0, 0, 8));
