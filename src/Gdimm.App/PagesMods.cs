@@ -497,7 +497,7 @@ public partial class MainWindow
                     ? [Ui.Btn($"Switch on {needed.Manifest.Name}", classes: "accent", click: () => ToggleMod(needed.Id, true, at: null))]
                     : (kinds.Contains(ProblemKind.UnexpectedFiles) || kinds.Contains(ProblemKind.GameFiles)) && Manager.CanRevert(game)
                         ? [Ui.Btn("Revert to the original game…", "undo", "accent", () => ShowRevert(game))]
-                        : [];
+                        : blocked.Blocking.FirstOrDefault(p => p.CanWin.Count > 0) is { } contested ? UseOneOf(contested) : [];
                 content = BarLine(Ui.Icon("warn", 16, "warnc"), "Can't be applied yet", PlanReport.Brief(blocked), out _, [.. Cancels(), ShowsDetails(), .. fix]);
                 tone = "warn";
             }
@@ -536,6 +536,26 @@ public partial class MainWindow
         ApplyBar.Classes.Set("warn", tone == "warn");
         ApplyBar.Classes.Set("crit", tone == "crit");
         ApplyBar.Height = content is null ? 0 : 53;      // the bar and the line above it
+    }
+
+    /// <summary>Two mods bring the same thing differently: a button for each that can be let win. The choice goes into the mod priority.</summary>
+    Control[] UseOneOf(Problem contested)
+    {
+        string NameOf(string id) => _mods.FirstOrDefault(m => m.Id == id)?.Manifest.Name ?? id;
+        return [.. contested.CanWin.Select(winner =>
+        {
+            var loser = contested.ModIds.First(id => id != winner);
+            var button = Ui.Btn(null, tip: $"Where both bring the same thing, {NameOf(winner)}'s is used and {NameOf(loser)}'s is left out. “Mod priority…” in the game's ⋯ menu changes it again.", click: () =>
+            {
+                if (_game is null) return;
+                _manager.RankOver(_game.Game.Key, winner, loser);
+                _notice = null;
+                LoadGame();
+                Render();
+            });
+            button.Content = Ui.Text($"Use {NameOf(winner)}'s", wrap: false).With(t => t.MaxWidth = 170);
+            return button;
+        })];
     }
 
     static Control BarLine(Control mark, string title, string text, out TextBlock words, params Control[] buttons)

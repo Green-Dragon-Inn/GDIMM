@@ -12,7 +12,7 @@ static class KnownKeys
     /// <summary>The keys of each kind of object. A new key goes into its line here, and is read in Manifest.cs.</summary>
     static readonly Dictionary<string, string> Of = new(StringComparer.Ordinal)
     {
-        ["a mod.json"] = "format id name version authors description changes homepage after_install game multiplayer requires requires_plugins conflicts min_manager settings install docs updates build",
+        ["a mod.json"] = "format id name version authors description changes homepage after_install game multiplayer requires requires_plugins conflicts overrides min_manager settings install docs updates build",
         ["a plugin.json"] = "format id name version authors description game assembly type min_manager updates build",
         ["the build note"] = "commit dirty",      // written by "pack"
         ["the game"] = "steam_appid id name probe tested_builds icon banner look_in",

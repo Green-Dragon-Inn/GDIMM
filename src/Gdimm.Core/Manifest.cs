@@ -228,6 +228,8 @@ public sealed class Manifest
     /// <summary>Plugins it needs, and which versions of them are good enough.</summary>
     public IReadOnlyList<Requirement> RequiresPlugins { get; init; } = [];
     public required IReadOnlyList<string> Conflicts { get; init; }
+    /// <summary>The mods whose files, archive entries and settings this one's are used over, when both bring them (a patch that makes mods fit together).</summary>
+    public IReadOnlyList<string> Overrides { get; init; } = [];
     public ModVersion? MinManager { get; init; }
     public required IReadOnlyList<SettingDef> Settings { get; init; }
     public required IReadOnlyList<Op> Install { get; init; }
@@ -394,7 +396,7 @@ public sealed class Manifest
                 AfterInstall = Str(root, "after_install", ""),
                 SourceCommit = commit,
                 Game = game, Multiplayer = multiplayer, Requires = requires, RequiresPlugins = requiresPlugins,
-                Conflicts = StrList(root, "conflicts", ""),
+                Conflicts = StrList(root, "conflicts", ""), Overrides = StrList(root, "overrides", ""),
                 MinManager = minManager, Settings = settings, Install = install, Docs = docs, Updates = updates, Json = root,
             };
         }

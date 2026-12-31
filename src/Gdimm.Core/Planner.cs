@@ -35,7 +35,14 @@ public enum Severity { Blocking, Warning }
 public enum ProblemKind { UnexpectedFiles, GameFiles, Missing, Conflict, NotReady, Other }
 
 /// <param name="Files">The files it is about, when it is about files: one problem names all of them, instead of one problem for each.</param>
-public sealed record Problem(Severity Severity, string Message, IReadOnlyList<string> ModIds, ProblemKind Kind = ProblemKind.Other, IReadOnlyList<string>? Files = null);
+public sealed record Problem(Severity Severity, string Message, IReadOnlyList<string> ModIds, ProblemKind Kind = ProblemKind.Other, IReadOnlyList<string>? Files = null)
+{
+    /// <summary>
+    /// For a conflict that the player's ranking can settle (Manager.RankOver): which of the two mods in ModIds can be let
+    /// win. Mostly both; one when the other can't be left out. Empty for everything a ranking doesn't settle.
+    /// </summary>
+    public IReadOnlyList<string> CanWin { get; init; } = [];
+}
 
 public enum ChangeKind { Add, Replace, Patch, Update, Restore, Delete, Keep, Setting }
 
@@ -92,6 +99,10 @@ public sealed class Plan
     internal bool AppliedChanged { get; set; }
     /// <summary>The parts of mods that are left out because the game's own file is another version (only_if_crc), by mod.</summary>
     internal List<(string ModId, string Part)> LeftOut { get; } = [];
+    /// <summary>What two mods brought differently and the ranking or an "overrides" settled.</summary>
+    internal List<Win> Wins { get; } = [];
+    /// <summary>The same for the player, by pair of mods. It is in the notes, too.</summary>
+    public IReadOnlyList<SettledPair> Settled { get; internal set; } = [];
 
     public bool CanApply => Problems.All(p => p.Severity != Severity.Blocking);
     public bool NothingToDo => Actions.Count == 0 && EntryUpdates.Count == 0 && OverrideEdits.Count == 0 && !AppliedChanged;
@@ -141,10 +152,12 @@ public static class Planner
 
     /// <summary>
     /// Adds to the record of the mods what the fingerprint needs to know besides the mods themselves: the builds of the
-    /// plugins that make their files, the parts that were left out, and which "local" mods change files of a mod that everyone needs.
+    /// plugins that make their files, the parts that were left out, which mods they won over, and which "local" mods change files of a mod that everyone needs.
     /// </summary>
     static void Describe(Plan plan, List<EnabledMod> mods, Dictionary<string, Chain> chains, List<(string With, EnabledMod Mod, string Name, string Sha)> gifts, Func<string, PluginInfo?>? plugins)
     {
+        // what lost to another mod's is not in the game. (Files and settings that lost are out of the chains already)
+        var lost = plan.Wins.Where(w => w.Slot == Slot.Entry).Select(w => (w.Loser.Id, w.Place, w.Part)).ToHashSet();
         // what a step does to its file, as places in it and what comes to stand there
         IEnumerable<(EnabledMod Mod, string Place, string Value)> Effects(Contribution step)
         {
@@ -159,7 +172,7 @@ public static class Planner
                 Xform { Op: DeltaOp delta } => [(mod, "delta", string.Join(' ', delta.Patches.Select(p => mod.Package.Files[p].Sha256)))],
                 Xform { Op: IniOp ini } => ini.Set.Select(s => (mod, "[" + s.Section.ToLowerInvariant() + "] " + s.Key.ToLowerInvariant(), Render(s.Value, mod))),
                 Xform { Op: LinesOp lines } => Rendered(lines, mod).Select(l => (mod, "line [" + l.Section?.ToLowerInvariant() + "] " + l.Line.Trim().ToLowerInvariant(), l.Line)),
-                Xform { Op: ArchiveOp archive } => archive.Replace.Concat(archive.Add).Where(e => !plan.LeftOut.Contains((mod.Id, PartName(archive, e))))
+                Xform { Op: ArchiveOp archive } => archive.Replace.Concat(archive.Add).Where(e => !plan.LeftOut.Contains((mod.Id, PartName(archive, e))) && !lost.Contains((mod.Id, archive.File.Key, PartName(archive, e))))
                     .Select(e => (mod, "entry " + ZipEdit.KeyOf(e.Entry), e.Text is not null ? "text " + Render(e.Text, mod) : mod.Package.Files[e.From!].Sha256)),
                 _ => throw new InvalidOperationException(),
             };
@@ -176,6 +189,10 @@ public static class Planner
         }
         foreach (var (key, all) in effects)
             foreach (var effect in all.Where(e => e.Mod.Manifest.Multiplayer == Multiplayer.Everyone)) Need(key, effect.Mod.Id);
+        // a file stays one that everyone needs when another mod's is used for it: whoever changes it has changed what everyone has
+        foreach (var win in plan.Wins.Where(w => w.Loser.Manifest.Multiplayer == Multiplayer.Everyone))
+            foreach (var key in win.Slot != Slot.Gift ? [win.Place] : chains.Where(c => c.Value.Steps.OfType<Built>().Any(b => b.Group.PluginId + "/" + b.Group.Name == win.Place)).Select(c => c.Key))
+                Need(key, win.Loser.Id);
 
         var changes = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
         foreach (var (key, by) in needed)
@@ -202,6 +219,8 @@ public static class Planner
                 Plugins = [.. used.Select(id => plugins?.Invoke(id)).OfType<PluginInfo>().Select(p => new UsedPlugin(p.Id, p.Name, p.Version.ToString(), p.ContentId))],
                 LeftOut = [.. plan.LeftOut.Where(l => l.ModId == mod.Id).Select(l => l.Part).Distinct().Order(StringComparer.Ordinal)],
                 ChangesFilesOf = [.. changes.GetValueOrDefault(mod.Id) ?? []],
+                // an entry that contains the other's is the mods' own doing and the same everywhere: that is no news
+                WinsOver = [.. plan.Wins.Where(w => w.Winner.Id == mod.Id && w.Why != Reason.Contains).Select(w => w.Loser.Id).Distinct().Order(StringComparer.Ordinal)],
             };
         }
     }
@@ -265,12 +284,11 @@ public static class Planner
 
     /// <summary>
     /// The values that mods set in one ini file: two mods with different values for one key can't be on together, unless
-    /// one of them needs the other. Then its value is the one that is used, and a note says so.
+    /// one of them needs the other. Then its value is the one that is used, and a note says so. (What the ranking
+    /// settles is settled before: SettleSettings.)
     /// </summary>
-    static void CheckIni(Dictionary<string, List<(EnabledMod Mod, string Value, string Shown)>> values, TargetPath target, Dictionary<string, EnabledMod> byId, Plan plan)
+    static void CheckIni(Dictionary<string, List<(EnabledMod Mod, string Value, string Shown)>> values, TargetPath target, Ranking ranking, Plan plan)
     {
-        bool Needs(EnabledMod mod, string id, HashSet<string> seen) =>
-            seen.Add(mod.Id) && mod.Manifest.Requires.Any(q => q.Id == id || byId.TryGetValue(q.Id, out var needed) && Needs(needed, id, seen));
         var settled = new List<(EnabledMod Winner, EnabledMod Loser, string Shown)>();
         foreach (var set in values.Values)
             for (var later = 1; later < set.Count; later++)
@@ -279,8 +297,12 @@ public static class Planner
                     var (winner, value, shown) = set[later];
                     var loser = set[earlier].Mod;
                     if (set[earlier].Value == value) continue;
-                    if (!Needs(winner, loser.Id, []))
-                        throw new Clash($"{winner.Manifest.Name} and {loser.Manifest.Name} set the same settings to different values", loser, winner, $"{target}: {shown}");
+                    if (!ranking.Needs(winner, loser.Id))
+                    {
+                        var (one, other) = new Contest([.. set.Select(v => (v.Mod, v.Value))], ranking, needs: true).Open;
+                        (winner, loser, shown) = (set[one].Mod, set[other].Mod, set[one].Shown);
+                        throw new Clash($"{winner.Manifest.Name} and {loser.Manifest.Name} set the same settings to different values", loser, winner, $"{target}: {shown}", [winner.Id, loser.Id]);
+                    }
                     if (later == set.Count - 1) settled.Add((winner, loser, $"{shown} = {value}"));
                 }
         foreach (var pair in settled.GroupBy(x => (Winner: x.Winner.Id, Loser: x.Loser.Id)))
@@ -320,11 +342,77 @@ public static class Planner
         return [.. new[] { true, false }.SelectMany(end => ordered.Select(b => (b.Mod, b.Add.Where(a => a.Section is null == end).ToList()))).Where(b => b.Item2.Count > 0)];
     }
 
+    /// <summary>
+    /// Several mods put a file of their own in one place: the ranking or an "overrides" says whose is used, and the others'
+    /// steps for that file are taken out. When it isn't settled, the reason is returned, for the place where it shows.
+    /// </summary>
+    static Clash? SettleFile(Chain chain, Ranking ranking, Plan plan)
+    {
+        // what each mod's own steps end in, when they put the file
+        var puts = chain.Steps.GroupBy(s => s.Mod.Id).Select(g => g.LastOrDefault(s => s is Put or Rem or Derived)).OfType<Put>().ToList();
+        if (puts.Select(p => p.File.Sha256).Distinct().Count() < 2) return null;
+        var contest = new Contest([.. puts.Select(p => (p.Mod, p.File.Sha256))], ranking);
+        // a mod that also patches or edits the file made those steps for its own one: without it, half of the mod would be left
+        bool CanLose(EnabledMod mod) => chain.Steps.Where(s => s.Mod.Id == mod.Id).All(s => s is Put or Rem);
+        var losers = contest.Winner < 0 ? [] : contest.Losers.ToList();
+        var stuck = losers.FindIndex(l => !CanLose(puts[l].Mod));
+        if (contest.Winner >= 0 && stuck < 0)
+        {
+            plan.Wins.AddRange(contest.Wins(Slot.File, chain.Target.Key, chain.Target.ToString()));
+            chain.Steps.RemoveAll(s => losers.Any(l => puts[l].Mod.Id == s.Mod.Id));
+            return null;
+        }
+        var (a, b) = contest.Winner < 0 ? contest.Open : (Math.Max(losers[stuck], contest.Winner), Math.Min(losers[stuck], contest.Winner));
+        var (mod, other) = (puts[a].Mod, puts[b].Mod);
+        var reason = string.Concat(new[] { mod, other }.Where(m => !CanLose(m)).Select(m => $". {m.Manifest.Name} has more steps for them that are made for its own ones, so those can't be left out"));
+        return new Clash($"{mod.Manifest.Name} and {other.Manifest.Name} both install the same files, with different contents{reason}", other, mod,
+            canWin: [.. new[] { (Wins: mod, Loses: other), (Wins: other, Loses: mod) }.Where(p => CanLose(p.Loses)).Select(p => p.Wins.Id)]);
+    }
+
+    /// <summary>The same for single settings in an ini file: the values that lose are taken out of their steps. What isn't settled stays, for CheckIni to refuse.</summary>
+    static void SettleSettings(Chain chain, Ranking ranking, Plan plan)
+    {
+        static string PlaceOf(string section, string key) => section.Trim() + "\n" + key.Trim();
+        var values = new Dictionary<string, List<(EnabledMod Mod, string Value, string Shown)>>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < chain.Steps.Count; i++)
+        {
+            var mod = chain.Steps[i].Mod;
+            if (chain.Steps[i] is not Xform { Op: IniOp ini } || chain.Steps.Skip(i).Any(s => s.Mod.Id == mod.Id && s is Put or Rem or Derived)) continue;
+            foreach (var (section, key, value) in ini.Set)
+            {
+                if (!values.TryGetValue(PlaceOf(section, key), out var set)) values[PlaceOf(section, key)] = set = [];
+                set.RemoveAll(v => v.Mod.Id == mod.Id);
+                set.Add((mod, Render(value, mod), section.Trim().Length == 0 ? key.Trim() : $"[{section.Trim()}] {key.Trim()}"));
+            }
+        }
+        foreach (var (place, set) in values)
+        {
+            if (set.All(v => v.Value == set[0].Value)) continue;
+            var contest = new Contest([.. set.Select(v => (v.Mod, v.Value))], ranking, needs: true);
+            if (contest.Winner < 0) continue;
+            // when the mods' own "requires" gives the same value, nothing had to be settled
+            var byThemselves = !set.Where((v, later) => set.Take(later).Any(w => w.Value != v.Value && !ranking.Needs(v.Mod, w.Mod.Id))).Any();
+            if (byThemselves && set[contest.Winner].Value == set[^1].Value) continue;
+            plan.Wins.AddRange(contest.Wins(Slot.Setting, chain.Target.Key, $"{chain.Target}: {set[contest.Winner].Shown}"));
+            var losers = contest.Losers.Select(l => set[l].Mod.Id).ToHashSet();
+            for (var i = chain.Steps.Count - 1; i >= 0; i--)
+            {
+                if (chain.Steps[i] is not Xform { Op: IniOp ini } step || !losers.Contains(step.Mod.Id)) continue;
+                var left = ini.Set.Where(s => !PlaceOf(s.Section, s.Key).Equals(place, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (left.Count == ini.Set.Count) continue;
+                if (left.Count == 0) chain.Steps.RemoveAt(i);
+                else chain.Steps[i] = step with { Op = ini with { Set = left } };
+            }
+        }
+    }
+
     /// <param name="knownNames">The names of mods that are in the list but off, so a message can say "needs GOME Mod Loader" instead of its id.</param>
     /// <param name="sameGame">Turns a game's key into the one it is kept under, for mods that name the same game differently.</param>
+    /// <param name="ranked">The mods the player has ranked, highest first: whose is used when they bring the same thing differently.</param>
     public static Plan Build(GameContext ctx, GameState state, IReadOnlyList<EnabledMod> enabled, HashCache hashes, IReadOnlyDictionary<string, string>? knownNames = null,
         Func<string, string>? sameGame = null, Func<string, string, FileMaker?>? makers = null,
-        Func<string, string, (Gdimm.Plugins.IFileBuilder Builder, string Build)?>? builders = null, Func<string, PluginInfo?>? plugins = null)
+        Func<string, string, (Gdimm.Plugins.IFileBuilder Builder, string Build)?>? builders = null, Func<string, PluginInfo?>? plugins = null,
+        IReadOnlyList<string>? ranked = null)
     {
         var mods = Order(enabled);
         var plan = new Plan { Context = ctx, NewApplied = [.. mods.Select(m => m.ToApplied())] };
@@ -336,13 +424,14 @@ public static class Planner
             if (!bundles.TryGetValue((trouble.Kind, trouble.Message, string.Join(' ', modIds)), out var files))
             {
                 bundles[(trouble.Kind, trouble.Message, string.Join(' ', modIds))] = files = [];
-                plan.Problems.Add(new Problem(Severity.Blocking, trouble.Message, modIds, trouble.Kind, files));
+                plan.Problems.Add(new Problem(Severity.Blocking, trouble.Message, modIds, trouble.Kind, files) { CanWin = (trouble as Clash)?.CanWin ?? [] });
             }
             files.Add(file);
         }
 
         // ---- do the mods fit this manager, this game and each other
         var byId = mods.ToDictionary(m => m.Id, StringComparer.Ordinal);
+        var ranking = new Ranking(ranked ?? [], byId);
         var managerVersion = ModVersion.Parse(ManagerInfo.Version);
         foreach (var mod in mods)
         {
@@ -375,10 +464,9 @@ public static class Planner
         // ---- what each mod wants, file by file
         var chains = new Dictionary<string, Chain>(StringComparer.Ordinal);
         var overrides = new Dictionary<string, (string Value, List<string> Owners)>(StringComparer.OrdinalIgnoreCase);
-        // what mods hand to plugins ("build" steps): by plugin and builder, each file under the name it was given
-        var given = new Dictionary<string, Dictionary<string, (string Name, PayloadFile File, EnabledMod Mod)>>(StringComparer.Ordinal);
+        // what mods hand to plugins ("build" steps): by plugin and builder, each file under the name it was given, from every mod that gives it
+        var given = new Dictionary<string, Dictionary<string, List<(string Name, PayloadFile File, EnabledMod Mod)>>>(StringComparer.Ordinal);
         var givers = new Dictionary<string, List<EnabledMod>>(StringComparer.Ordinal);
-        var sharers = new List<(string With, EnabledMod Mod)>();
         var gifts = new List<(string With, EnabledMod Mod, string Name, string Sha)>();      // every file every mod gives, also the shared ones
         Chain ChainOf(TargetPath target)
         {
@@ -433,12 +521,10 @@ public static class Planner
                             var name = relative.Length == 0 ? build.As.Length > 0 ? build.As : file.Path[(file.Path.LastIndexOf('/') + 1)..]
                                 : build.As.Length > 0 ? build.As + "/" + relative : relative;
                             gifts.Add((build.With, mod, name, file.Sha256));
-                            if (!files.TryGetValue(name, out var have)) files[name] = (name, file, mod);
-                            else if (have.File.Sha256 != file.Sha256 && have.Mod.Id != mod.Id)
-                                BlockFile(new Clash($"{mod.Manifest.Name} and {have.Mod.Manifest.Name} both give the plugin '{build.PluginId}' the same files, with different contents", have.Mod), name, mod.Id, have.Mod.Id);
-                            else if (have.File.Sha256 != file.Sha256)
+                            if (!files.TryGetValue(name, out var have)) files[name] = have = [];
+                            if (have.Find(h => h.Mod.Id == mod.Id) is not { Mod: not null } own) have.Add((name, file, mod));
+                            else if (own.File.Sha256 != file.Sha256)
                                 Block(ProblemKind.Other, $"{mod.Manifest.Name} gives the plugin '{build.PluginId}' two different files as '{name}'.", mod.Id);
-                            else if (have.Mod.Id != mod.Id) sharers.Add((build.With, mod));
                         }
                         if (!givers.TryGetValue(build.With, out var who)) givers[build.With] = who = [];
                         if (!who.Contains(mod)) who.Add(mod);
@@ -454,6 +540,35 @@ public static class Planner
                         break;
                 }
             }
+        }
+
+        // ---- what several mods bring differently, where the ranking or an "overrides" says whose is used: the others' is taken out here
+        var unsettled = new Dictionary<string, Clash>(StringComparer.Ordinal);
+        foreach (var (key, chain) in chains)
+        {
+            if (chain.Steps.Count < 2) continue;
+            if (SettleFile(chain, ranking, plan) is { } clash) unsettled[key] = clash;
+            SettleSettings(chain, ranking, plan);
+        }
+        foreach (var (with, files) in given)
+        {
+            foreach (var (name, have) in files)
+            {
+                if (have.All(h => h.File.Sha256 == have[0].File.Sha256)) continue;
+                var contest = new Contest([.. have.Select(h => (h.Mod, h.File.Sha256))], ranking);
+                if (contest.Winner < 0)
+                {
+                    var (mod, other) = (have[contest.Open.Later].Mod, have[contest.Open.Earlier].Mod);
+                    BlockFile(new Clash($"{mod.Manifest.Name} and {other.Manifest.Name} both give the plugin '{with[..with.IndexOf('/')]}' the same files, with different contents", other, canWin: [mod.Id, other.Id]), name, mod.Id, other.Id);
+                    continue;
+                }
+                plan.Wins.AddRange(contest.Wins(Slot.Gift, with, name));
+                var losers = contest.Losers.Select(l => have[l].Mod.Id).ToHashSet();
+                gifts.RemoveAll(g => g.With == with && losers.Contains(g.Mod.Id) && g.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                have.RemoveAll(h => losers.Contains(h.Mod.Id));
+            }
+            // a mod that nothing is left of has no part in what the plugin builds
+            givers[with].RemoveAll(m => plan.Wins.Any(w => w.Slot == Slot.Gift && w.Place == with && w.Loser.Id == m.Id) && !gifts.Any(g => g.With == with && g.Mod.Id == m.Id));
         }
 
         // a file that only "ini" and "lines" steps change and that the game has saved since: as it is now, with the keys that still
@@ -541,7 +656,7 @@ public static class Planner
                 };
             }
             var job = new Gdimm.Plugins.BuildJob(new Gdimm.Plugins.GameFacts(ctx.Game.Name, ctx.GameDir, ctx.Platform, ctx.PrefixDir, ctx.BuildId),
-                [.. files.Values.OrderBy(f => f.Name, StringComparer.Ordinal).Select(f => new Gdimm.Plugins.GivenFile(f.Name, f.File.Size, f.File.Sha256, () => f.Mod.Package.OpenFile(f.File.Path)))],
+                [.. files.Values.Select(f => f[0]).OrderBy(f => f.Name, StringComparer.Ordinal).Select(f => new Gdimm.Plugins.GivenFile(f.Name, f.File.Size, f.File.Sha256, () => f.Mod.Package.OpenFile(f.File.Path)))],
                 OpenOriginal);
             List<string> writes;
             try
@@ -563,7 +678,7 @@ public static class Planner
             }
             var recipe = Hashing.Sha256Text(string.Join('\n',
                 [with, found.Build, .. job.Files.Select(f => f.Name + "\t" + f.Sha256), "from", .. read.Select(r => r.Key.ToLowerInvariant() + "\t" + r.Value), "to", .. writes.Select(w => w.ToLowerInvariant())]));
-            var group = new BuildGroup { PluginId = pluginId, PluginName = pluginName, Name = name, Builder = found.Builder, Job = job, Mods = [.. who.Concat(sharers.Where(s => s.With == with).Select(s => s.Mod)).Distinct()], Writes = writes, Recipe = recipe };
+            var group = new BuildGroup { PluginId = pluginId, PluginName = pluginName, Name = name, Builder = found.Builder, Job = job, Mods = who, Writes = writes, Recipe = recipe };
             foreach (var file in writes) ChainOf(new TargetPath("game", file)).Steps.Add(new Built(who[0], group, file));
         }
 
@@ -700,6 +815,7 @@ public static class Planner
             Action? clashAtFirst = null; // unless the mods' own order showed two mods that can't be on together: that is the reason then
             var notesBefore = plan.Notes.Count;
             var leftOutBefore = plan.LeftOut.Count;
+            var winsBefore = plan.Wins.Count;
         again:;
             var current = start;
             var owners = new List<string>();
@@ -737,7 +853,7 @@ public static class Planner
                     if (pending.Count > 0 && step is not Xform { Op: ArchiveOp })
                     {
                         // every mod's entries for this archive are in: it is put together once
-                        var built = BuildArchive(current is Absent ? null : Materialize(current, ctx), pending, target, plan);
+                        var built = BuildArchive(current is Absent ? null : Materialize(current, ctx), pending, target, plan, ranking);
                         current = new InMemory(built, Hashing.Sha256(built));
                         patched = true;
                         changedBy.AddRange(pending.Select(p => p.Mod));
@@ -745,7 +861,7 @@ public static class Planner
                     }
                     if (step is null)
                     {
-                        CheckIni(iniValues, target, byId, plan);
+                        CheckIni(iniValues, target, ranking, plan);
                         if (toAdd.Count == 0) break;
                         if (current is Made theirs) throw new Clash($"{mod.Manifest.Name} changes files that the plugin '{theirs.Group.PluginId}' builds for {theirs.Group.Mods[0].Manifest.Name}", theirs.Group.Mods[0]);
                         if (current is Absent && removedBy is not null && toAdd.FirstOrDefault(l => l.Mod.Id != removedBy.Id).Mod is { } loser)
@@ -775,7 +891,7 @@ public static class Planner
                                     if (!owners.Contains(mod.Id)) owners.Add(mod.Id);      // the same file from two mods: shared
                                     continue;
                                 }
-                                throw new Clash($"{mod.Manifest.Name} and {putBy.Manifest.Name} both install the same files, with different contents", putBy);
+                                throw unsettled.GetValueOrDefault(key) ?? new Clash($"{mod.Manifest.Name} and {putBy.Manifest.Name} both install the same files, with different contents", putBy);
                             }
                             if (changedBy.FirstOrDefault(c => c.Id != mod.Id) is { } patcher)
                                 throw new Clash($"{mod.Manifest.Name} replaces files that {patcher.Manifest.Name} changes", patcher);
@@ -920,6 +1036,7 @@ public static class Planner
             {
                 plan.Notes.RemoveRange(notesBefore, plan.Notes.Count - notesBefore);
                 plan.LeftOut.RemoveRange(leftOutBefore, plan.LeftOut.Count - leftOutBefore);
+                plan.Wins.RemoveRange(winsBefore, plan.Wins.Count - winsBefore);
                 if (orders.TryDequeue(out var next))
                 {
                     steps = next;
@@ -980,6 +1097,8 @@ public static class Planner
                 newEntry.Shown, names));
         }
 
+        plan.Settled = [.. Contest.Pairs(plan.Wins)];
+        plan.Notes.AddRange(plan.Settled.Select(s => s.Note));
         PlanOverrides(ctx, state, plan, overrides, byId);
         Describe(plan, mods, chains, gifts, plugins);
         if (!plan.NewApplied.Select(a => (a.Version, Fingerprint.LineOf(a), string.Join(' ', a.ChangesFilesOf)))
@@ -995,11 +1114,13 @@ public static class Planner
         public ProblemKind Kind { get; } = kind;
     }
 
-    sealed class Clash(string message, EnabledMod other, EnabledMod? mod = null, string? at = null) : FileTrouble(ProblemKind.Conflict, message)
+    sealed class Clash(string message, EnabledMod other, EnabledMod? mod = null, string? at = null, IReadOnlyList<string>? canWin = null) : FileTrouble(ProblemKind.Conflict, message)
     {
         public EnabledMod Other { get; } = other;
         public EnabledMod? Mod { get; } = mod;
         public string? At { get; } = at;
+        /// <summary>Which of the two the player's ranking can let win (Problem.CanWin).</summary>
+        public IReadOnlyList<string> CanWin { get; } = canWin ?? [];
     }
 
     static FileTrouble Unreadable() => new(ProblemKind.NotReady, "GDIMM can't read these files. The game may be running, or another program is using them: close it and try again");
@@ -1016,9 +1137,10 @@ public static class Planner
 
     /// <summary>
     /// One archive with every enabled mod's entries in it. The same entry from two mods is fine when it is the same
-    /// contents, and when one of the two says it already contains the other's ("overrides"); otherwise they can't be on together.
+    /// contents, when one of the two says it already contains the other's ("overrides"), and when the ranking or a mod's
+    /// "overrides" says whose is used; otherwise they can't be on together.
     /// </summary>
-    static byte[] BuildArchive(byte[]? input, List<(EnabledMod Mod, ArchiveOp Op)> pending, TargetPath target, Plan plan)
+    static byte[] BuildArchive(byte[]? input, List<(EnabledMod Mod, ArchiveOp Op)> pending, TargetPath target, Plan plan, Ranking ranking)
     {
         Dictionary<string, ZipEntryInfo> stock;
         try
@@ -1037,6 +1159,27 @@ public static class Planner
         }
         var replace = new Dictionary<string, (ZipEdit.NewEntry Entry, EnabledMod Mod, ArchiveEntry Spec)>(StringComparer.Ordinal);
         var add = new List<(ZipEdit.NewEntry Entry, EnabledMod Mod)>();
+        // every mod's own version of an entry, by the entry's key, and the entries that the mods themselves don't agree about
+        var brought = new Dictionary<string, List<(ZipEdit.NewEntry Entry, EnabledMod Mod, ArchiveEntry Spec, string Part)>>(StringComparer.Ordinal);
+        var contested = new List<string>();
+        void Bring(string key, ZipEdit.NewEntry entry, EnabledMod mod, ArchiveEntry spec, ArchiveOp op)
+        {
+            if (!brought.TryGetValue(key, out var all)) brought[key] = all = [];
+            all.RemoveAll(b => b.Mod.Id == mod.Id);
+            all.Add((entry, mod, spec, PartName(op, spec)));
+        }
+        int Settle(string key, string words, bool contains)
+        {
+            var all = brought[key];
+            var contest = new Contest([.. all.Select(b => (b.Mod, all.FindIndex(x => x.Entry.SameAs(b.Entry)).ToString()))], ranking, contains ? (a, b) => all[a].Spec.Overrides.Contains(all[b].Mod.Id) : null);
+            if (contest.Winner < 0)
+            {
+                var (later, earlier) = (all[contest.Open.Later], all[contest.Open.Earlier]);
+                throw new Clash($"{later.Mod.Manifest.Name} and {earlier.Mod.Manifest.Name} {words}, with different contents", earlier.Mod, later.Mod, $"{target}: {later.Spec.Entry}", [later.Mod.Id, earlier.Mod.Id]);
+            }
+            plan.Wins.AddRange(contest.Wins(Slot.Entry, target.Key, $"{target}: {all[contest.Winner].Spec.Entry}", l => all[l].Part));
+            return contest.Winner;
+        }
         foreach (var (mod, op) in pending)
         {
             foreach (var spec in op.Replace)
@@ -1051,11 +1194,15 @@ public static class Planner
                     continue;
                 }
                 var entry = Load(mod, spec);
+                Bring(key, entry, mod, spec, op);
                 if (replace.TryGetValue(key, out var have) && have.Mod.Id != mod.Id)
                 {
                     if (have.Entry.SameAs(entry) || have.Spec.Overrides.Contains(mod.Id)) continue;
                     if (!spec.Overrides.Contains(have.Mod.Id))
-                        throw new Clash($"{mod.Manifest.Name} and {have.Mod.Manifest.Name} both replace the same files in an archive, with different contents", have.Mod, mod, $"{target}: {spec.Entry}");
+                    {
+                        if (!contested.Contains(key)) contested.Add(key);
+                        continue;
+                    }
                 }
                 replace[key] = (entry, mod, spec);
             }
@@ -1065,14 +1212,24 @@ public static class Planner
                 if (stock.ContainsKey(key))
                     throw new GdimmException($"{mod.Manifest.Name} adds '{spec.Entry}' to {target}, which already has it. An entry the archive has is changed with \"replace\".");
                 var entry = Load(mod, spec);
+                Bring(key, entry, mod, spec, op);
                 var same = add.FindIndex(a => a.Entry.Key == key);
                 if (same >= 0)
                 {
                     if (add[same].Entry.SameAs(entry)) continue;
-                    throw new Clash($"{mod.Manifest.Name} and {add[same].Mod.Manifest.Name} both add the same files to an archive, with different contents", add[same].Mod, mod, $"{target}: {spec.Entry}");
+                    if (add[same].Mod.Id == mod.Id) throw new Clash($"{mod.Manifest.Name} and {mod.Manifest.Name} both add the same files to an archive, with different contents", mod, mod, $"{target}: {spec.Entry}");
+                    if (!contested.Contains(key)) contested.Add(key);
+                    continue;
                 }
                 add.Add((entry, mod));
             }
+        }
+        foreach (var key in contested)
+        {
+            var adds = !replace.ContainsKey(key);
+            var used = brought[key][Settle(key, adds ? "both add the same files to an archive" : "both replace the same files in an archive", contains: !adds)];
+            if (adds) add[add.FindIndex(a => a.Entry.Key == key)] = (used.Entry, used.Mod);
+            else replace[key] = (used.Entry, used.Mod, used.Spec);
         }
         if (input is not null && replace.Count == 0 && add.Count == 0) return input;      // every part was left out: the archive stays as it is
         try
@@ -1164,12 +1321,13 @@ public static class Planner
     {
         if (OperatingSystem.IsWindows() || !plan.CanApply) return;
         var written = plan.Actions.Select(a => a.Key).ToHashSet();
+        var lost = plan.Wins.Where(w => w.Slot == Slot.File).Select(w => (w.Loser.Id, w.Place)).ToHashSet();
         foreach (var mod in mods)
             foreach (var copy in mod.Manifest.Install.OfType<CopyOp>().Where(c => c.Executable && Holds(c.When, ctx, mod)))
                 foreach (var (_, relative) in mod.Package.Expand(copy.From))
                 {
                     var key = (relative.Length == 0 ? copy.To : copy.To.Combine(relative)).Key;
-                    if (!plan.Executables.Add(key) || written.Contains(key)) continue;
+                    if (lost.Contains((mod.Id, key)) || !plan.Executables.Add(key) || written.Contains(key)) continue;
                     if ((plan.EntryUpdates.TryGetValue(key, out var updated) ? updated : state.Files.GetValueOrDefault(key)) is not { CantRun: false } entry) continue;
                     if (AtomicFile.ModeOf(ctx.Resolve(new TargetPath(entry.Root, entry.Rel))) is { } mode && AtomicFile.Runnable(mode) != mode) plan.AppliedChanged = true;
                 }

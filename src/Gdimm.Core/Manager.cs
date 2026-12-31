@@ -9,7 +9,7 @@ namespace Gdimm.Core;
 /// <summary>
 /// A fingerprint: eight characters that stand for a set of mods. Two players see the same one exactly when the mods in it
 /// are the same builds with the same settings, and what came of them is the same: made by the same builds of the plugins they
-/// use, with the same parts left out. There are two: one over the mods every player needs, which friends compare
+/// use, with the same parts left out and the same mods' files used where two bring them differently. There are two: one over the mods every player needs, which friends compare
 /// before they start a game, and one over every mod in the game.
 /// </summary>
 public static class Fingerprint
@@ -26,7 +26,7 @@ public static class Fingerprint
 
     static string Code(IEnumerable<AppliedMod> mods)
     {
-        var lines = mods
+        var lines = Among([.. mods])
             .OrderBy(a => a.Id, StringComparer.Ordinal)
             .Select(LineOf).ToList();
         if (lines.Count == 0) return Vanilla;
@@ -34,10 +34,18 @@ public static class Fingerprint
         return hash[..4] + "-" + hash[4..8];
     }
 
-    /// <summary>What one mod gives to the code. A mod without plugins and with every part in gives what it always gave, so its code stays.</summary>
+    /// <summary>
+    /// The mods of one code, each with what it won over the others in it. Winning over a mod that doesn't count is left out:
+    /// a friend without that mod has the same files.
+    /// </summary>
+    static IEnumerable<AppliedMod> Among(IReadOnlyList<AppliedMod> mods) =>
+        mods.Select(a => a.WinsOver.Count == 0 ? a : a with { WinsOver = [.. a.WinsOver.Where(id => mods.Any(m => m.Id == id))] });
+
+    /// <summary>What one mod gives to the code. A mod without plugins, with every part in and nothing contested gives what it always gave, so its code stays.</summary>
     internal static string LineOf(AppliedMod a) => $"{a.Id}|{a.ContentId}|{a.SettingsText}" +
         string.Concat(a.Plugins.OrderBy(p => p.Id, StringComparer.Ordinal).Select(p => $"|plugin {p.Id} {p.Build}")) +
-        string.Concat(a.LeftOut.Order(StringComparer.Ordinal).Select(p => "|left out " + Uri.EscapeDataString(p)));
+        string.Concat(a.LeftOut.Order(StringComparer.Ordinal).Select(p => "|left out " + Uri.EscapeDataString(p))) +
+        string.Concat(a.WinsOver.Order(StringComparer.Ordinal).Select(id => "|wins over " + id));
 
     // a part's name in the report: readable, and without spaces, so it is found again in a text that a chat program has rearranged
     static string Packed(string part) => part.Replace("%", "%25").Replace(" ", "%20");
@@ -48,6 +56,7 @@ public static class Fingerprint
         .. mod.Plugins.Select(p => $"files made by the plugin {p.Id} {p.Version} [{p.Build}] ({p.Name})"),
         .. mod.LeftOut.Select(p => $"left out, the game's own file is another version: {Packed(p)}"),
         .. mod.ChangesFilesOf.Count == 0 ? [] : (string[])[$"counts for everyone, it changes files of: {string.Join(',', mod.ChangesFilesOf)}"],
+        .. mod.WinsOver.Count == 0 ? [] : (string[])[$"{mod.Name}'s files are used over those of: {string.Join(',', mod.WinsOver)}"],
     ];
 
     /// <summary>Text to paste into a chat: the fingerprint and the list of mods behind it.</summary>
@@ -99,6 +108,7 @@ public static class Fingerprint
                     .Select(p => new UsedPlugin(p.Groups[1].Value, p.Groups[4].Success ? p.Groups[4].Value : p.Groups[1].Value, p.Groups[2].Value, p.Groups[3].Value))],
                 LeftOut = [.. Regex.Matches(about, @"file\s+is\s+another\s+version:\s+(\S+)").Select(p => Uri.UnescapeDataString(p.Groups[1].Value))],
                 ChangesFilesOf = Regex.Match(about, @"changes\s+files\s+of:\s+([a-z0-9._,-]+)") is { Success: true } whose ? whose.Groups[1].Value.Split(',') : [],
+                WinsOver = Regex.Match(about, @"used\s+over\s+those\s+of:\s+([a-z0-9._,-]+)") is { Success: true } losers ? losers.Groups[1].Value.Split(',') : [],
             });
         }
         var all = Regex.Match(text, @"all\s+mods\s+([0-9A-F]{4}-[0-9A-F]{4}|VANILLA)");
@@ -135,9 +145,36 @@ public static class Fingerprint
                 differences.Add($"{a.Name}: different settings (yours: {(a.SettingsText.Length > 0 ? a.SettingsText : "defaults")}; theirs: {(b.SettingsText.Length > 0 ? b.SettingsText : "defaults")}).");
         }
         ComparePlugins([.. my.Keys.Intersect(their.Keys).Order(StringComparer.Ordinal).Select(id => (my[id], their[id]))], differences);
+        CompareWins(mine, theirs.Mods, differences);
         if (differences.Count == 0 && theirs.Fingerprint != Of(mine))
             differences.Add($"The codes differ (yours {Of(mine)}, theirs {theirs.Fingerprint}), but the lists don't show why. Press Apply on both sides, with the same version of GDIMM, and compare new lists.");
         return differences;
+    }
+
+    /// <summary>Two mods that bring the same thing differently, and another one's is used here than there. Only what counts in the multiplayer code.</summary>
+    static void CompareWins(IReadOnlyList<AppliedMod> mine, IReadOnlyList<AppliedMod> theirs, List<string> differences)
+    {
+        static HashSet<(string Winner, string Loser)> Wins(IReadOnlyList<AppliedMod> mods) =>
+            [.. Among([.. mods.Where(m => m.Counts)]).SelectMany(m => m.WinsOver.Select(loser => (m.Id, loser)))];
+        static bool Won(IReadOnlyList<AppliedMod> mods, string winner, string loser) => mods.Any(m => m.Id == winner && m.WinsOver.Contains(loser));
+        var (here, there) = (Wins(mine), Wins(theirs));
+        var said = new HashSet<(string, string)>();
+        foreach (var (winner, loser) in here.Except(there).Concat(there.Except(here)))
+        {
+            if (!said.Add(string.CompareOrdinal(winner, loser) < 0 ? (winner, loser) : (loser, winner))) continue;
+            // a mod that one side doesn't have, or has in another build, is named already, and is the reason
+            if (mine.FirstOrDefault(m => m.Id == winner) is not { } a || mine.FirstOrDefault(m => m.Id == loser) is not { } b) continue;
+            bool Same(AppliedMod mod) => theirs.Any(t => t.Id == mod.Id && t.ContentId == mod.ContentId && t.SettingsText == mod.SettingsText);
+            if (!Same(a) || !Same(b)) continue;
+            var iWon = Won(mine, winner, loser);
+            if (iWon ? Won(theirs, loser, winner) : Won(mine, loser, winner))
+            {
+                var (mineWins, theirsWins) = iWon ? (a, b) : (b, a);
+                differences.Add($"{mineWins.Name} and {theirsWins.Name} bring the same things differently: here {mineWins.Name} wins over {theirsWins.Name}, there {theirsWins.Name} wins over {mineWins.Name}. Set the same mod priority on both sides, then Apply.");
+            }
+            else
+                differences.Add($"{a.Name}'s files are used over {b.Name}'s {(iWon ? "here and not there" : "there and not here")}. Set the same mod priority on both sides, press Apply on both, and compare again.");
+        }
     }
 
     /// <summary>For mods that both have: what differs in the plugins that made their files, and in the parts that were left out.</summary>
@@ -627,7 +664,11 @@ public sealed class Manager
             SetPinned(gameKey, modId, package.Manifest.Version.ToString(), false);      // first: it looks for the version in the list
             File.Delete(package.Location);
         }
-        if (going.Count == versions.Count) SetEnabled(gameKey, modId, false);
+        if (going.Count == versions.Count)
+        {
+            SetEnabled(gameKey, modId, false);
+            SetRanking(gameKey, Ranking(gameKey).Where(id => id != modId));
+        }
         // the chosen version is gone: back to the newest of what is left. Any other one leaves the choice as it is
         if (GameConfig(gameKey)["use"] is JsonObject use && (going.Count == versions.Count || going.Any(p => p.Manifest.Version.ToString() == use[modId]?.GetValue<string>()))) use.Remove(modId);
         SaveConfig();
@@ -753,6 +794,62 @@ public sealed class Manager
         GameConfig(gameKey)["enabled"] = new JsonArray([.. ids.Distinct().OrderBy(i => i, StringComparer.Ordinal).Select(i => (JsonNode)i)]);
         SaveConfig();
     }
+
+    // ---- the mod priority: whose is used when mods bring the same thing differently
+
+    /// <summary>The mods the player has ranked, highest first. Two mods of which one isn't in it stay a conflict.</summary>
+    public IReadOnlyList<string> Ranking(string gameKey) =>
+        [.. (GameConfig(gameKey)["ranking"] as JsonArray ?? []).Select(n => n!.GetValue<string>())];
+
+    void SetRanking(string gameKey, IEnumerable<string> ids)
+    {
+        var ranking = new JsonArray([.. ids.Select(i => (JsonNode)i)]);
+        if (ranking.Count == 0) GameConfig(gameKey).Remove("ranking");
+        else GameConfig(gameKey)["ranking"] = ranking;
+        SaveConfig();
+    }
+
+    /// <summary>Says that one mod wins over another. Both are in the ranking from then on, and as little as possible of its order changes.</summary>
+    public void RankOver(string gameKey, string winner, string loser)
+    {
+        foreach (var id in new[] { winner, loser })
+            if (ModsFor(gameKey).All(p => p.Manifest.Id != id)) throw new GdimmException($"There is no mod '{id}' in the list.");
+        if (winner == loser) throw new GdimmException("A mod can't win over itself: name two mods.");
+        var ids = Ranking(gameKey).ToList();
+        var (above, below) = (ids.IndexOf(winner), ids.IndexOf(loser));
+        if (above < 0 && below < 0) ids.AddRange([winner, loser]);
+        else if (below < 0) ids.Insert(above + 1, loser);
+        else if (above < 0) ids.Insert(below, winner);
+        else if (above < below) return;
+        else
+        {
+            ids.RemoveAt(above);
+            ids.Insert(below, winner);
+        }
+        SetRanking(gameKey, ids);
+    }
+
+    /// <summary>Moves a ranked mod one place up or down. At the end of the list it stays where it is.</summary>
+    public void MoveRanked(string gameKey, string modId, bool up)
+    {
+        var ids = Ranking(gameKey).ToList();
+        var at = Ranked(ids, modId);
+        var to = up ? at - 1 : at + 1;
+        if (to < 0 || to >= ids.Count) return;
+        (ids[at], ids[to]) = (ids[to], ids[at]);
+        SetRanking(gameKey, ids);
+    }
+
+    /// <summary>Takes a mod out of the ranking: with a mod that brings the same thing differently it is a conflict again.</summary>
+    public void Unrank(string gameKey, string modId)
+    {
+        var ids = Ranking(gameKey).ToList();
+        ids.RemoveAt(Ranked(ids, modId));
+        SetRanking(gameKey, ids);
+    }
+
+    static int Ranked(List<string> ids, string modId) =>
+        ids.IndexOf(modId) is >= 0 and var at ? at : throw new GdimmException($"'{modId}' has no place in the mod priority.");
 
     public IReadOnlyDictionary<string, string> SettingsOf(string gameKey, string modId)
     {
@@ -938,6 +1035,9 @@ public sealed class Manager
                 foreach (var pair in keepFrom.ToList())
                     merged[pair.Key] = new JsonArray([.. (merged[pair.Key] as JsonArray ?? []).Concat(pair.Value as JsonArray ?? []).Select(n => n!.GetValue<string>()).Distinct().Select(v => (JsonNode)v)]);
             }
+            // one list after the other: what the mods of each were ranked as among themselves stays
+            if (from["ranking"] is JsonArray)
+                to["ranking"] = new JsonArray([.. (to["ranking"] as JsonArray ?? []).Concat((JsonArray)from["ranking"]!).Select(n => n!.GetValue<string>()).Distinct().Select(i => (JsonNode)i)]);
             foreach (var key in new[] { "dir", "prefix", "icon", "banner" })
                 if (to[key] is null && from[key] is not null) to[key] = from[key]!.DeepClone();
             games.Remove(gone);
@@ -1169,7 +1269,7 @@ public sealed class Manager
         var plan = Planner.Build(ctx, state, enabled, Hashes, ModsFor(game.Game.Key).ToDictionary(p => p.Manifest.Id, p => p.Manifest.Name), Canon,
             (pluginId, name) => TestMakers?.Invoke(pluginId, name) ?? (PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId) is { } plugin ? PluginCode.Maker(plugin, name) : null),
             (pluginId, name) => TestBuilders?.Invoke(pluginId, name) ?? (PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId) is { } builder ? PluginCode.Builder(builder, name) : null),
-            pluginId => PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId));
+            pluginId => PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId), Ranking(game.Game.Key));
         // a mod that is in the game but no longer in the list can still be taken out: its files and originals are on record
         return plan;
     }

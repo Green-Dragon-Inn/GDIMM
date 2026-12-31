@@ -30,6 +30,10 @@ static class Program
           gdimm-cli status GAME                what is in the game now, and its fingerprint
           gdimm-cli compare GAME [FILE]        compare with a friend's status (pasted, or from a file)
           gdimm-cli option GAME ID [NAME [VALUE]]   a mod's settings; VALUE "default" resets one
+          gdimm-cli rank GAME                  the mod priority, highest first: whose files are used when mods bring the same
+                                               ones differently, and what it decides now
+          gdimm-cli rank GAME ID over ID       the first of the two wins over the second
+          gdimm-cli rank GAME ID up|down|off   move a mod in the priority, or take it out of it
           gdimm-cli versions GAME ID           the versions of a mod you have, their size, and which are kept and why
           gdimm-cli use GAME ID VERSION        go back (or forward) to another version of a mod, and apply
           gdimm-cli keep GAME ID VERSION [off]   pin a version: it is kept whatever the limit for older versions; "off" unpins it
@@ -133,6 +137,7 @@ static class Program
                 case "status": return Status(manager, args);
                 case "compare": return Compare(manager, args);
                 case "option": return Option(manager, args);
+                case "rank": return Rank(manager, args);
                 case "remove":
                     Need(args, 2, "remove GAME ID [VERSION]");
                     manager.Remove(manager.FindGame(args[0]).Game.Key, args[1], args.Count > 2 ? args[2] : null);
@@ -308,7 +313,7 @@ static class Program
         if (!plan.CanApply)
         {
             Console.Error.WriteLine("Can't apply. Nothing was changed.\n");
-            Console.Error.Write(PlanReport.Problems(plan));
+            Console.Error.Write(PlanReport.Problems(plan) + HowToSettle(game, plan));
             return 2;
         }
         foreach (var note in plan.Notes) Console.WriteLine("note: " + note);
@@ -450,7 +455,7 @@ static class Program
         if (ctx.Platform == "proton") Console.WriteLine("prefix: " + (ctx.PrefixDir ?? "not known (gdimm-cli prefix GAME DIR)"));
         Console.Write(manager.Report(game));
         var plan = manager.Plan(game);
-        if (PlanReport.Problems(plan) is { Length: > 0 } problems) Console.Write((plan.CanApply ? "" : "\nCan't be applied as it is.\n") + "\n" + problems + "\n");
+        if (PlanReport.Problems(plan) is { Length: > 0 } problems) Console.Write((plan.CanApply ? "" : "\nCan't be applied as it is.\n") + "\n" + problems + HowToSettle(game, plan) + "\n");
         if (!plan.NothingToDo && plan.CanApply) Console.WriteLine("Not applied yet: " + plan.Summary());
         var state = manager.State(ctx);
         if (state.Files.Count > 0) Console.WriteLine($"{state.Files.Count} file{(state.Files.Count == 1 ? "" : "s")} changed in the game; {state.Files.Values.Count(f => f.Original is not null)} original{(state.Files.Values.Count(f => f.Original is not null) == 1 ? "" : "s")} saved in .gdimm");
@@ -472,6 +477,46 @@ static class Program
         foreach (var difference in differences) Console.WriteLine("  " + difference);
         if (theirs.SteamBuild is { } build && ctx.BuildId is { Length: > 0 } own && own != build) Console.WriteLine($"The game itself is another version: Steam build {own} here, {build} there.");
         return differences.Count == 0 ? 0 : 3;
+    }
+
+    /// <summary>For conflicts that a ranking settles: the commands that do it.</summary>
+    static string HowToSettle(GameInfo game, Plan plan)
+    {
+        var name = game.Game.SteamAppId?.ToString() ?? game.Game.Key;
+        var commands = plan.Blocking.SelectMany(p => p.CanWin.Select(id => $"  gdimm-cli rank {name} {id} over {p.ModIds.First(m => m != id)}")).Distinct().ToList();
+        return commands.Count == 0 ? "" : $"\nTo have both on, choose whose is used, then try again:\n{string.Join('\n', commands)}\n";
+    }
+
+    static int Rank(Manager manager, List<string> args)
+    {
+        const string usage = "rank GAME [ID over ID | ID up|down|off]";
+        Need(args, 1, usage);
+        var game = manager.FindGame(args[0]);
+        var key = game.Game.Key;
+        if (args.Count > 1)
+        {
+            if (_dryRun) throw new GdimmException("rank changes nothing in the game, so there is no dry run of it. See what it comes to with: gdimm-cli apply GAME --dry-run");
+            if (args.Count == 4 && args[2] == "over") manager.RankOver(key, args[1], args[3]);
+            else if (args.Count == 3 && args[2] is "up" or "down") manager.MoveRanked(key, args[1], args[2] == "up");
+            else if (args.Count == 3 && args[2] == "off") manager.Unrank(key, args[1]);
+            else throw new GdimmException("usage: gdimm-cli " + usage);
+        }
+        var ranking = manager.Ranking(key);
+        var mods = manager.Mods(game);
+        if (ranking.Count == 0) Console.WriteLine($"No mod of {game.Game.Name} is ranked: two mods that bring the same thing differently can't be on together.");
+        else Console.WriteLine($"Mod priority for {game.Game.Name}, highest first. Where these mods bring the same thing differently, the highest that is on wins:");
+        for (var i = 0; i < ranking.Count; i++)
+        {
+            var mod = mods.FirstOrDefault(m => m.Id == ranking[i]);
+            Console.WriteLine($"  {i + 1}. {ranking[i],-28} {mod?.Manifest.Name}{(mod is null ? "(not in the list)" : mod.Enabled ? "" : "  (off)")}");
+        }
+        if (game.Context is null) return 0;
+        var plan = manager.Plan(game);
+        foreach (var pair in plan.Settled) Console.WriteLine("  " + pair.Note);
+        if (plan.Settled.Count == 0) Console.WriteLine("The mods that are on bring nothing that it has to decide now.");
+        Console.Write(HowToSettle(game, plan));
+        if (plan is { CanApply: true, NothingToDo: false }) Console.WriteLine("Not applied yet: gdimm-cli apply " + args[0]);
+        return 0;
     }
 
     static int Option(Manager manager, List<string> args)
@@ -780,6 +825,7 @@ static class Program
         if (m.Requires.Count > 0) Console.WriteLine("needs: " + string.Join(", ", m.Requires.Select(r => r.Id + (r.Range is null ? "" : " " + r.Range))));
         if (m.RequiresPlugins.Count > 0) Console.WriteLine("needs the plugin: " + string.Join(", ", m.RequiresPlugins.Select(r => r.Id + (r.Range is null ? "" : " " + r.Range))));
         if (m.Conflicts.Count > 0) Console.WriteLine("not together with: " + string.Join(", ", m.Conflicts));
+        if (m.Overrides.Count > 0) Console.WriteLine("wins over: " + string.Join(", ", m.Overrides));
         if (m.Settings.Count > 0) Console.WriteLine("settings: " + string.Join(", ", m.Settings.Select(s => $"{s.Id} ({s.Type.ToString().ToLowerInvariant()}, default {s.Default})")));
         foreach (var (kind, picture) in package.Art) Console.WriteLine(ArtLine(kind, picture.Path, package.ReadFile(picture.Path)));
         Console.WriteLine("\nsteps:");

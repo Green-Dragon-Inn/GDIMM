@@ -162,7 +162,8 @@ where you can: antivirus programs know them, and they don't know a proxy DLL we 
 
 When several mods for a game bring the same loader, either make the loader a mod of its own that the
 others `require`, or let each bring the identical file: the same file from two mods is shared.
-Different contents for one path is a conflict and the two can't be on together.
+Different contents for one path is a conflict and the two can't be on together,
+unless the player ranks them or one names the other in `overrides`.
 
 **A config file the player may edit**, when the mod has no settings in the manager:
 

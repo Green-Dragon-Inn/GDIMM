@@ -222,6 +222,7 @@ public partial class MainWindow
                 Item("Advanced details", "list", () => SetAdvanced(!_adv), ticked: _adv);
             }
             menu.Items.Add(new Separator());
+            Item("Mod priority…", "box", () => ShowPriority(game));
             Item("Switch all mods off", "off", () => AllOff(game), enabled: _manager.EnabledIds(game.Game.Key).Count > 0);
             if (Manager.CanRevert(game)) Item("Revert to the original game…", "undo", () => ShowRevert(game));
         }

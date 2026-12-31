@@ -92,6 +92,68 @@ public partial class MainWindow
         window.ShowDialog(this);
     }
 
+    /// <summary>The mods the player has ranked, highest first, to move and to take out.</summary>
+    void ShowPriority(GameInfo game)
+    {
+        var key = game.Game.Key;
+        var host = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var close = Ui.Btn("Close", classes: "accent");
+        var window = Dialog($"Mod priority: {game.Game.Name}", host, close);
+
+        void Change(Action choice)
+        {
+            choice();
+            Draw();
+            if (_gameKey == key) _notice = null;
+            LoadGame();
+            Render();
+        }
+
+        void Draw()
+        {
+            var ranking = _manager.Ranking(key);
+            var mods = _manager.ModsFor(key);
+            if (ranking.Count == 0)
+            {
+                host.Content = Ui.Column(8, Ui.Text("No mod is in the list yet.", "b"),
+                    Ui.Text("When two mods that are on bring the same file or setting differently, the bar under the mods asks whose to use. The two you choose between are put in here.", "t2"));
+                return;
+            }
+            var rows = new StackPanel();
+            for (var i = 0; i < ranking.Count; i++)
+            {
+                var id = ranking[i];
+                var name = Ui.Text(mods.FirstOrDefault(p => p.Manifest.Id == id)?.Manifest.Name ?? id, wrap: false);
+                name.VerticalAlignment = VerticalAlignment.Center;
+                ToolTip.SetTip(name, id);
+                var place = Ui.Text($"{i + 1}", "t3", wrap: false);
+                place.VerticalAlignment = VerticalAlignment.Center;
+                var buttons = Ui.Row(2,
+                    Ui.Btn(null, "raise", "ghost sm", () => Change(() => _manager.MoveRanked(key, id, up: true)), "Up").With(b => b.IsEnabled = ranking[0] != id),
+                    Ui.Btn(null, "lower", "ghost sm", () => Change(() => _manager.MoveRanked(key, id, up: false)), "Down").With(b => b.IsEnabled = ranking[^1] != id),
+                    Ui.Btn(null, "x", "ghost sm", () => Change(() => _manager.Unrank(key, id)), "Take it out of the list: you are asked again when it brings the same thing as another mod"));
+                buttons.VerticalAlignment = VerticalAlignment.Center;
+                var line = new Grid { ColumnDefinitions = new ColumnDefinitions("28,*,Auto"), Margin = new Thickness(12, 0, 0, 0) };
+                Grid.SetColumn(name, 1);
+                Grid.SetColumn(buttons, 2);
+                line.Children.Add(place);
+                line.Children.Add(name);
+                line.Children.Add(buttons);
+                var row = new Border { Child = line, MinHeight = 36 };
+                row.Classes.Add("row");
+                if (i == 0) row.BorderThickness = default;
+                rows.Children.Add(row);
+            }
+            host.Content = Ui.Column(12,
+                Ui.Text("Where two of these bring the same thing differently, the higher one is used.", "t2"),
+                Ui.Card(new ScrollViewer { Content = rows, MaxHeight = 360 }, padding: default(Thickness)));
+        }
+
+        Draw();
+        close.Click += (_, _) => window.Close();
+        window.ShowDialog(this);
+    }
+
     /// <summary>
     /// Back to the game as Steam installed it, in two steps that are each the player's to start. The first takes out what
     /// isn't Steam's: it is quick, and most of the time it is all that is needed. The second lets Steam check the game's

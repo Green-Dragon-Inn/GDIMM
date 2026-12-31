@@ -67,6 +67,7 @@ public static class PlanReport
                 text.AppendLine();
                 text.AppendLine("  " + problem.Message + (problem.Files is null ? "" : ":"));
                 foreach (var file in problem.Files ?? []) text.AppendLine("    " + Shown(file));
+                if (problem.CanWin.Count > 0) text.AppendLine("  These two can be on together when you choose whose is used (the mod priority).");
             }
         }
         var warnings = plan.Warnings.Select(w => w.Message).ToList();

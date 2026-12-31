@@ -41,6 +41,7 @@ A package can't run anything. The manager carries out the steps, records what it
   "requires": [ { "id": "gome.loader", "version": ">=1.0" } ],   // or just "gome.loader"
   "requires_plugins": [ { "id": "ffxiv.support", "version": ">=1.2" } ],   // since 0.7.0; or just "ffxiv.support". See below
   "conflicts": ["some.other.mod"],
+  "overrides": ["other.mod"],   // since 0.8.0: this mod's own is used over theirs. See below
   "min_manager": "0.1",
 
   "settings": [ … ],
@@ -71,6 +72,34 @@ wrong files), say so in `requires_plugins`, written like `requires`: a plugin's 
 `{ "id": …, "version": … }` with a range like `">=1.2"`. While the plugin is missing or another
 version, the mod can't be applied, and the message names the plugin and the version it needs. A
 manager from before 0.7.0 doesn't know the field and ignores it, so add `"min_manager": "0.7.0"`.
+
+### Winning over another mod: `overrides`
+
+Two mods that bring the same thing differently can't be on together, unless somebody says whose is
+used. The player can, by ranking the two (the window asks; `gdimm-cli rank`). A mod that is made to go
+over others, like a patch that makes two mods fit together, says so itself:
+
+```json
+"overrides": ["other.mod", "third.mod"], "min_manager": "0.8.0"
+```
+
+While both are on, this mod's own is used and theirs is left out, for each thing that both bring:
+
+- a file that both `copy` to the same place,
+- an entry that both `replace` in, or both `add` to, an archive,
+- a key that both set in an `ini` file,
+- a file that both give to a plugin (`build`) under the same name.
+
+Everything else of the other mod stays in, and a note tells the player what was left out. Nothing else
+can be won: patches that overlap and differ, two deltas for one file, or a `copy` against a `remove`
+stay a conflict. So does a file that the other mod copies *and* then changes in further steps of its own
+(`patch`, `ini`, …): those were made for its own copy.
+
+It doesn't switch the other mod on (that is `requires`), and it names only the mods in the list, not the
+ones those override. If the player has ranked both mods, the player's order counts instead. An archive
+entry with its own `overrides` ("mine contains theirs") comes before both. Two mods that override each
+other are a conflict like any other. A manager from before 0.8.0 doesn't know the key and refuses the
+two mods, so add `"min_manager": "0.8.0"`.
 
 ### Naming the game the way we agreed
 
@@ -211,7 +240,8 @@ that is compared, whatever other mods do to it. The step has to copy a single fi
 with `"mode": "config"`. An older manager ignores `expect` here, so add `"min_manager": "0.8.0"`.
 
 The same file from two mods (same path, same contents) is shared: it stays while either mod is on.
-Different contents for one path is a conflict, and Apply refuses.
+Different contents for one path is a conflict, and Apply refuses, until `overrides` or the player's
+ranking says whose is used.
 
 ### remove
 
@@ -272,8 +302,9 @@ before the first `[section]`. Comments, spacing, line ends and encoding stay as 
 can be one a `copy` step of the same mod brought, one the game has, or none (it is made).
 `{setting.ID}` stands for the player's value.
 
-Two mods that set the same key to different values can't be on together. When one of them needs the
-other (`requires`, directly or through others), its value is used, and a note says so.
+Two mods that set the same key to different values can't be on together, unless `overrides` or the
+player's ranking says whose is used. When one of them needs the other (`requires`, directly or through
+others) and neither of those says otherwise, its value is used, and a note says so.
 
 `patch`, `delta`, `ini`, `lines`, `archive` and `derive` read the whole file into memory: they can't work on a
 file of 2 GB or more. `copy` and `remove` can.
@@ -338,7 +369,8 @@ Changes files *inside* one of the game's archives, when the archive is a zip und
   Which entries were left out is part of the fingerprint.
 - **Two mods, one entry**: the same contents is shared; different contents means they can't be on
   together, unless one lists the other's id in `overrides`. That says "my version of this entry
-  already contains theirs", and it is used whenever both are on.
+  already contains theirs", and it is used whenever both are on. (The mod's own `overrides` and the
+  player's ranking decide what this doesn't.)
 
 An archive the mod makes itself, typically to hand its settings to the game:
 
@@ -387,7 +419,7 @@ option of the mod can choose between two folders.
 
 The files of every mod that is switched on are built together, once, when the mods are applied. Two
 mods that give the same name are fine when it is the same file, and can't be on together when it
-isn't. Which of the game's files get written is for the plugin to say; the manager keeps the game's
+isn't, unless `overrides` or the player's ranking says whose is used. Which of the game's files get written is for the plugin to say; the manager keeps the game's
 own version of each and puts it back with all mods off, like for any other step. No other step can
 work on a file that a plugin builds.
 

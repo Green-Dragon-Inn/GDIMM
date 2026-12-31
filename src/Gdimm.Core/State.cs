@@ -95,6 +95,8 @@ public sealed record AppliedMod(string Id, string Name, string Version, string C
     public IReadOnlyList<string> LeftOut { get; init; } = [];
     /// <summary>For a "local" mod: the ids of the mods everyone needs whose files it changes.</summary>
     public IReadOnlyList<string> ChangesFilesOf { get; init; } = [];
+    /// <summary>The ids of the mods that brought something this one brings differently, and lost: the player's ranking or this mod's "overrides" says that its own is used. (Since 0.8.0.)</summary>
+    public IReadOnlyList<string> WinsOver { get; init; } = [];
 
     /// <summary>Whether it counts in the multiplayer fingerprint: everyone needs it, or it changes the files of a mod that everyone needs.</summary>
     public bool Counts => Multiplayer == Multiplayer.Everyone || ChangesFilesOf.Count > 0;
@@ -152,6 +154,7 @@ public sealed class GameState
                         Plugins = [.. (o["plugins"] as JsonArray ?? []).Select(n => new UsedPlugin(n!["id"]!.GetValue<string>(), n["name"]!.GetValue<string>(), n["version"]!.GetValue<string>(), n["build"]!.GetValue<string>()))],
                         LeftOut = [.. (o["left_out"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
                         ChangesFilesOf = [.. (o["changes_files_of"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
+                        WinsOver = [.. (o["wins_over"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
                     });
                 }
                 foreach (var item in root["dll_overrides"] as JsonArray ?? [])
@@ -348,6 +351,7 @@ public sealed class GameState
                 ["plugins"] = new JsonArray([.. a.Plugins.Select(p => (JsonNode)new JsonObject { ["id"] = p.Id, ["name"] = p.Name, ["version"] = p.Version, ["build"] = p.Build })]),
                 ["left_out"] = new JsonArray([.. a.LeftOut.Select(x => (JsonNode)x)]),
                 ["changes_files_of"] = new JsonArray([.. a.ChangesFilesOf.Select(x => (JsonNode)x)]),
+                ["wins_over"] = new JsonArray([.. a.WinsOver.Select(x => (JsonNode)x)]),
             })]),
             ["files"] = new JsonArray([.. Files.Values.OrderBy(f => f.Key, StringComparer.Ordinal).Select(f => (JsonNode)f.ToJson())]),
             ["dll_overrides"] = new JsonArray([.. Overrides.Values.Select(o => (JsonNode)new JsonObject

@@ -219,6 +219,12 @@ public sealed class Package
         }
         foreach (var id in Manifest.Requires.Select(r => r.Id).Concat(Manifest.Conflicts))
             if (!Manifest.IdPattern.IsMatch(id)) yield return $"requires or conflicts names '{id}', which can't be the id of a mod (2-64 of a-z 0-9 . _ -)";
+        foreach (var id in Manifest.Overrides)
+        {
+            if (!Manifest.IdPattern.IsMatch(id)) yield return $"overrides names '{id}', which can't be the id of a mod (2-64 of a-z 0-9 . _ -)";
+            if (id == Manifest.Id) yield return "overrides names the mod itself";
+            if (Manifest.Conflicts.Contains(id)) yield return $"'{id}' is in overrides and in conflicts: two mods that can't be on together have nothing to override";
+        }
         if (Manifest.Conflicts.Contains(Manifest.Id)) yield return "conflicts names the mod itself, so it could never be switched on";
     }
 
