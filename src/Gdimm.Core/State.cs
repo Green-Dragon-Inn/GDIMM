@@ -119,6 +119,10 @@ public sealed class GameState
     public string? Prefix { get; set; }
     /// <summary>The game was given another prefix, and the one its mods are in still exists.</summary>
     public string? OtherPrefix { get; private set; }
+    /// <summary>Which records these are: another Apply writes others. A plan is only good for the ones it was made from.</summary>
+    public string Stamp { get; private set; } = "";
+    /// <summary>Another GDIMM is applying mods to this game right now: the files and the records are in between.</summary>
+    public bool Busy { get; private set; }
     /// <summary>The game was given another prefix, and the one its mods were in is gone: what was recorded of it is dropped.</summary>
     public string? LostPrefix { get; private set; }
 
@@ -175,6 +179,8 @@ public sealed class GameState
         }
         state.Recover(ctx, hashes);
         state.CheckPrefix(ctx);
+        try { state.Stamp = File.Exists(file) ? Hashing.Sha256File(file) : ""; }
+        catch (IOException) { state.Stamp = "?"; }
         return state;
     }
 
@@ -243,6 +249,7 @@ public sealed class GameState
         }
         catch (IOException)
         {
+            Busy = true;
             return;      // an Apply has it open: it is being done right now, not cut short
         }
         var stateDir = ctx.StateDir;

@@ -61,6 +61,8 @@ public sealed class Sandbox : IDisposable
     {
         var dir = Path.Combine(Root, "src", id + "-" + _counter++);
         Directory.CreateDirectory(dir);
+        // pack asks a mod to say which manager it needs when it uses something newer; the tests' mods are for this one
+        if (!extra.Contains("min_manager")) extra += (extra.Length > 0 ? ", " : "") + $"\"min_manager\": \"{ManagerInfo.Version}\"";
         File.WriteAllText(Path.Combine(dir, "mod.json"), $$"""
             { "format": "gdimm-1", "id": "{{id}}", "name": "{{id}}", "version": "{{version}}",
               "game": {{GameJson}}, {{extra}}{{(extra.Length > 0 ? "," : "")}}

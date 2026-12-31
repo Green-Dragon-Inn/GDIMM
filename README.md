@@ -56,7 +56,7 @@ presses Apply. With every mod switched off, Apply puts the game back exactly as 
   different contents.
 
 A mod package is data only. It can't run a program or a script: it lists steps (copy, remove, patch,
-delta, ini, dll-override) that the manager carries out and can undo.
+delta, ini, lines, archive, dll-override) that the manager carries out and can undo.
 
 Around that, the window has:
 
@@ -96,14 +96,15 @@ gdimm-cli try MyMod                   # installs it into a pretend game, removes
 a mod, which step is for what, naming the game, versions, and checking a package before it goes out.
 Every field of `mod.json` is in [docs/PACKAGE_FORMAT.md](docs/PACKAGE_FORMAT.md); `examples/` has eight
 real ones. `gdimm-cli help` lists every command (the manager's own are there too: `add`, `on`, `off`,
-`alloff`, `revert`, `status`, `compare`, `option`, `versions`, `use`, `keep`, `limit`, `cleanup`).
+`alloff`, `revert`, `status`, `compare`, `option`, `rank`, `versions`, `use`, `keep`, `limit`, `cleanup`,
+`desktop-entry`).
 
 ## Building
 
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 249 tests, a few seconds
+dotnet test tests/Gdimm.Tests     # 307 tests, about ten seconds
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 scripts/modkit.sh                 # after publish: a zip for a mod maker on Windows, the two programs with the guides,
                                   # the examples, the games' pictures and the plugin API (docs/MODKIT.md is its README)
@@ -158,8 +159,13 @@ Tested, in the sandbox and by the tests, on Linux:
 - Plugins: the ATS plugin packed, added and loaded by the published single-file build. Its page,
   reading only, against the real install: it found the game, read a real convoy save's perks, listed
   the owned DLC, and read a crew code made by the Python launcher.
-- The Windows builds, **under Wine only**: `gdimm-cli.exe` through an install and removal (same
-  fingerprint as the Linux build for the same mods), and `GDIMM.exe` opens and shows its pages.
+- The Windows builds, **on Windows 11 in a virtual machine** (0.7.0 and 0.8.0, 2026-12-30): a mod with
+  every kind of step gives the same fingerprint and the same files as on Linux, and the same build id
+  when packed there; all off is exact; a game found by a `look_in` folder and by a registry key in the
+  32-bit view; Apply without administrator rights into Program Files is refused with a sentence and
+  changes nothing; a locked file is named. `GDIMM.exe` shows its pages in the light theme, and a
+  plugin's buttons started an .exe, a .bat and a program set to run as administrator (Windows asked
+  first). No real game was run there.
 - Supreme Commander 2: the 13 mods converted from the old manager's packages, and the ten that were
   in a live game applied to a copy of the game's original files. The exe and the six added archives
   came out identical to the live game; in `lua.scd` and `ui.scd` every entry is identical, and the

@@ -322,7 +322,11 @@ public static class IniEditor
         foreach (var line in (added ?? []).Reverse())      // they were put in after the values
         {
             if (Part(lines, line.Section) is not { } part) continue;
-            if (FindLine(lines, part.Start, part.End, line.Line) is >= 0 and var there)
+            // a line that was put in without a section went to the end of the file: of several, the last one is the mods'
+            var found = part.End <= part.Start ? -1 : line.Section is null
+                ? lines.FindLastIndex(part.End - 1, part.End - part.Start, l => l.Trim().Equals(line.Line.Trim(), StringComparison.OrdinalIgnoreCase))
+                : FindLine(lines, part.Start, part.End, line.Line);
+            if (found is >= 0 and var there)
             {
                 lines.RemoveAt(there);
                 part.End--;
@@ -395,6 +399,10 @@ public static class IniEditor
             var part = Part(lines, section);
             if (part is { } p && FindLine(lines, p.Start, p.End, line) >= 0 || result.Any(r => SameLine(r, section, line))) continue;
             result.Add(new AddedLine(section, line, part is null));
+            // the next one is looked for in the file with this one in it: a line that went to the end of the file stands
+            // in the last section, and a later step that wants it there has it
+            file = AddLines(file, [(section, line)]);
+            lines = Read(file).Lines;
         }
         return result;
     }

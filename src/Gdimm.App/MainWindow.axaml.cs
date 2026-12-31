@@ -295,6 +295,9 @@ public partial class MainWindow : Window
         if ((Screens.ScreenFromWindow(this) ?? Screens.Primary ?? Screens.All.FirstOrDefault()) is not { } screen) return;
         var room = screen.WorkingArea.Size.ToSize(screen.Scaling);      // in the units of the window's size, not in pixels
         if (room.Width <= 0 || room.Height <= 0) return;
+        // a screen smaller than the window's smallest size: fit it all the same, or its title bar ends up above the screen
+        MinWidth = Math.Min(MinWidth, Math.Max(320, room.Width - edges));
+        MinHeight = Math.Min(MinHeight, Math.Max(240, room.Height - titleBar));
         Width = Math.Max(MinWidth, Math.Min(Width, room.Width - edges));
         Height = Math.Max(MinHeight, Math.Min(Height, room.Height - titleBar));
     }

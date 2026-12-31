@@ -111,7 +111,7 @@ sealed class Contest
     {
         foreach (var l in Losers)
             for (var w = 0; w < _all.Count; w++)
-                if (w == Winner || !Differ(w, Winner) && _beats[w, l] is not null)
+                if (w == Winner || !Differ(w, Winner))
                     yield return new Win(_all[w].Mod, _all[l].Mod, _beats[w, l] ?? Reason.Ranked, slot, place, part?.Invoke(l) ?? "", shown, w == Winner);
     }
 

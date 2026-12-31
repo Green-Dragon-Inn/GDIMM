@@ -174,7 +174,8 @@ public static class PluginCode
             }
             catch (Exception e)
             {
-                ErrorLog.Plugin(info, $"making '{name}'", e);
+                // a plugin says what the player has to do by throwing a sentence (PLUGINS.md): that isn't a fault of it
+                if (e is not (InvalidOperationException or GdimmException)) ErrorLog.Plugin(info, $"making '{name}'", e);
                 throw;
             }
         };
@@ -193,7 +194,8 @@ public static class PluginCode
             }
             catch (Exception e)
             {
-                ErrorLog.Plugin(info, $"planning '{name}'", e);
+                // a plugin says what the player has to do by throwing a sentence (PLUGINS.md): that isn't a fault of it
+                if (e is not (InvalidOperationException or GdimmException)) ErrorLog.Plugin(info, $"planning '{name}'", e);
                 throw;
             }
         }

@@ -1277,6 +1277,10 @@ public sealed class Manager
     public void Apply(Plan plan, Action<string>? progress = null)
     {
         var state = State(plan.Context);
+        // made from other records than the game has now: another GDIMM has applied in between, and what this plan takes
+        // for the game's own files and for its saved originals isn't true any more
+        if (state.Stamp != plan.StateStamp && !plan.NothingToDo)
+            throw new GdimmException($"Something else has changed {plan.Context.Game.Name}'s mods since this was worked out (another GDIMM window, or the command line). Nothing was changed now. Look again, then apply.");
         _applying = true;
         try { Applier.Execute(plan, state, Hashes, progress); }
         finally { _applying = false; }

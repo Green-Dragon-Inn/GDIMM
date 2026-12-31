@@ -646,8 +646,8 @@ The manager sat at 0.2.0 through a dozen changes, so "which build do you have?" 
 
 ## Mod order
 
-There is none that the player sets: two mods that change the same thing differently can't both be
-on, except where one declares that its archive entry `overrides` the other's.
+Two mods that change the same thing differently can't both be on, unless something says whose is
+used: the player's ranking (below), a mod's `overrides`, or an archive entry's.
 
 **The mods' ids don't decide whether two mods work together** (0.7.0; before, they did in a few
 cases, silently). A file's steps are tried in the order of the mods first (what a mod needs comes
@@ -663,16 +663,58 @@ mod that `requires` the other: its author declared the order, so its value is us
 a note. `expect` is always about the game's own file, so it is checked for every patch until a step
 has replaced the whole file.
 
-**If the player is to choose, it will be a ranking, not pairs.** "Let A win over B", kept per pair,
-was the first idea. It doesn't hold up with three mods: every new one means another question, three
-pairs can go in a circle, and when the winner is taken out the two that are left were never decided.
-A ranking has none of that: one list per game of the mods that have been in a conflict; for anything
-contested, the highest enabled mod that brings it wins, and when it goes the next one does, with a
-note. Mods that aren't in the list stay refused on conflict, so the default stays safe. Only the
-order of mods that really contest something goes into the fingerprint, so codes without a contest
-stay what they are. What a ranking can't say is "A wins this file and B that one": that is a small
-mod of its own that declares `overrides`, the author's word and not the player's. Not built yet;
-Final Fantasy XIV's texture packs are the first that will want it.
+**The player's order is a ranking, not pairs** (0.8.0). One list per game, highest first, of the mods
+the player has ranked. For anything contested, the highest one that is on and brings it wins; when it
+goes the next one does, without asking. Mods that aren't in the list stay refused on conflict, so the
+default stays safe. (Pairs, "let A win over B", don't hold up with three mods: they can go in a
+circle, and when the winner goes the two that are left were never decided.) What can be contested is
+one value against another: a copied file, an archive entry, an ini key, a file given to a plugin.
+Overlapping patches, two deltas, and a copy against a remove stay refused, and so does a file that
+the losing mod changes in further steps of its own: those were made for its own copy. The author can
+say it too, with `overrides` in mod.json; a ranking of both mods is stronger, an archive entry's own
+`overrides` ("mine contains theirs") stronger still. The loser's steps are taken out before the file
+is worked out, so the rules about the order of steps see only what is left. Who won over whom is on
+record (`wins_over`) and in the code, only when something was contested; every mod that brings the
+winning contents has won, wherever it stands, because the files are the same. In the multiplayer code
+a win counts only between mods that count there: a friend without the losing local mod has the same
+files. What a ranking can't say is "A wins this file and B that one": that is a small mod of its own
+that declares `overrides`.
+
+### Lists that several mods write to, and mods for several versions of a game (0.8.0)
+
+A list the game reads (plugins, paths) used to be a file two mods both had to `copy`, and so a
+conflict. A `lines` step only says which lines have to be there. All mods' lines go in together,
+after every other step, in an order that comes from what is in the build ids: what a mod needs
+first, then mods that everyone needs, then the lines' own text. Not the mods' names, which can change
+without another build id: equal codes have to mean equal files. A file that only `ini` and `lines`
+steps change is the game's and the player's to change as well. The record has each key and each line
+that came with the mods, so the file can be told apart into theirs and ours; a line is on record
+once, however many steps asked for it. Lines they moved stay where they are (`arranged` in the
+record), because the place in such a list often is the load order. `copy` and `remove` can have an
+`expect`, compared with the game's own file; `absent` stands for no file, and a file that already is
+the mod's own passes. A `delta` can name one patch for each version of the game, and the one made
+from the player's file is used; which one is not in the code, as the game's version never was. On
+Linux a folder that a plan makes has one spelling, the first one met. On a drive that can't store
+permissions, a program is tried once, and the record says so (`cant_run`). `pack` asks for
+`min_manager` where an older manager would pass a new key over in silence. A `json` step was looked
+at and left: the record would carry over from ini, but changing one value without rewriting the
+whole file needs an editor of its own; it waits for a mod that needs it.
+
+### What a plugin is told, and two managers at once (0.8.0)
+
+The first launcher plugin read `.gdimm/state.json` to find out whether mods were in the game, and
+worked out the prefix's folders itself. Both are the manager's own business and change without
+notice, so the host answers now: the mods and whether Apply has something to do, the fingerprints,
+paths in the spelling on disk, the folders behind `{documents}` and the others, Steam's number, and a
+line in errors.log. Each is worked out when asked. What a plugin throws goes into errors.log whole,
+once per start; a sentence it throws from `Make` or `Plan` for the player is not an error and isn't
+logged. The window and the command line can be open together. Each knows config.json as it last saw
+it, so on saving, under a short lock, what it changed itself is put into the file as it is now, and
+both sides' changes stay; for the very same value, the last one counts. Applying is for one at a
+time: the journal is in use until the state is saved, a second Apply is refused, and a plan is only
+carried out against the records it was made from (it carries their hash), so one that was worked out
+before or while somebody else applied is refused and has to be made again. Before that, the second
+one took the first one's files for the game's own, and the saved originals were lost.
 
 ## Back to the original game
 

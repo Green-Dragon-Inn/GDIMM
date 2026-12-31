@@ -89,6 +89,8 @@ public sealed class Plan
     public List<string> Notes { get; } = [];
     public List<AppliedMod> NewApplied { get; init; } = [];
     internal List<FileAction> Actions { get; } = [];
+    /// <summary>The records this plan was made from (GameState.Stamp).</summary>
+    internal string StateStamp { get; set; } = "";
     internal Dictionary<string, FileEntry?> EntryUpdates { get; } = [];
     internal List<(string Dll, string? Value)> OverrideEdits { get; } = [];
     internal Dictionary<string, OverrideEntry> NewOverrides { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -417,6 +419,8 @@ public static class Planner
         var mods = Order(enabled);
         var plan = new Plan { Context = ctx, NewApplied = [.. mods.Select(m => m.ToApplied())] };
         void Block(ProblemKind kind, string message, params string[] modIds) => plan.Problems.Add(new Problem(Severity.Blocking, message, modIds, kind));
+        plan.StateStamp = state.Stamp;
+        if (state.Busy) Block(ProblemKind.NotReady, $"Another GDIMM (a window, or the command line) is applying mods to {ctx.Game.Name} right now. Wait until it is done, then look again.");
         // the same trouble with many files is one problem with a list of files
         var bundles = new Dictionary<(ProblemKind, string, string), List<string>>();
         void BlockFile(FileTrouble trouble, string file, params string[] modIds)
@@ -881,7 +885,7 @@ public static class Planner
                     switch (step)
                     {
                         case Put put:
-                            CheckOriginal(put.Expect, originalInfo, mod);
+                            if (originalInfo?.Sha256 != put.File.Sha256) CheckOriginal(put.Expect, originalInfo, mod);      // already the mod's own file: nothing is replaced
                             if (removedBy is not null && removedBy.Id != mod.Id)
                                 throw new Clash($"{removedBy.Manifest.Name} removes files that {mod.Manifest.Name} installs", removedBy);
                             if (putBy is not null && putBy.Id != mod.Id)

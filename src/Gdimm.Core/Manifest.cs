@@ -256,6 +256,23 @@ public sealed class Manifest
         var reader = new Reader();
         var manifest = reader.Read(root);
         if (making && reader.FormatIs(root, ManagerInfo.Format)) KnownKeys.Check(root, plugin: false, reader.Error);
+        // an older manager passes these over in silence (and the mod then does something else there), or reads them as a mistake of the file
+        if (making && manifest is not null)
+        {
+            (string What, string Since)? newest = null;
+            void Uses(bool it, string what, string since)
+            {
+                if (it && (newest is null || ModVersion.Parse(since) > ModVersion.Parse(newest.Value.Since))) newest = (what, since);
+            }
+            Uses(manifest.Install.OfType<CopyOp>().Any(c => c.Executable), "\"executable\" in a copy step", "0.7.0");
+            Uses(manifest.RequiresPlugins.Count > 0, "\"requires_plugins\"", "0.7.0");
+            Uses(manifest.Install.Any(op => op is CopyOp { Expect.Count: > 0 } or RemoveOp { Expect.Count: > 0 }), "\"expect\" in a copy or remove step", "0.8.0");
+            Uses(manifest.Install.Any(op => op is LinesOp), "a \"lines\" step", "0.8.0");
+            Uses(manifest.Install.Any(op => op is DeltaOp { Patches.Count: > 1 }), "a delta step with several patches", "0.8.0");
+            Uses(manifest.Overrides.Count > 0, "\"overrides\"", "0.8.0");
+            if (newest is var (what, since) && (manifest.MinManager is null || manifest.MinManager < ModVersion.Parse(since)))
+                reader.Error("min_manager", $"the mod uses {what}, which GDIMM has since {since}. Say so: \"min_manager\": \"{since}\"");
+        }
         if (reader.Errors.Count > 0)
             throw new GdimmException($"{shownAs} has {(reader.Errors.Count == 1 ? "a problem" : reader.Errors.Count + " problems")}:\n  " + string.Join("\n  ", reader.Errors));
         return manifest!;
