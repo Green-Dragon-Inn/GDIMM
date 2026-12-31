@@ -169,7 +169,8 @@ A step for a folder that doesn't exist on a system needs a `when` that leaves it
 
 Paths use `/`. `..`, drive letters, names Windows reserves and the manager's own `.gdimm` folder are
 refused. On Linux a path is matched to the spelling the game has (`Data/Language/ENGLISH`), so a mod
-never makes a second folder that differs only in capitals.
+never makes a second folder that differs only in capitals. A folder that doesn't exist yet gets one
+spelling, also when several steps or mods write it differently (since 0.8.0).
 
 ## Steps (`install`)
 
@@ -178,7 +179,8 @@ A mod's steps run in order. Every step can have a `when`.
 When several mods work on one file, what a mod `requires` comes before it. If the mods don't fit
 together in that order, their steps are tried by kind: first what puts, removes or makes the whole file
 (`copy`, `remove`, `derive`), then `delta`, then what changes something in it (`patch`, `ini`, `archive`).
-So one mod can change a file that another one brings, whatever their ids are.
+So one mod can change a file that another one brings, whatever their ids are. What `lines` steps add
+always goes in last.
 
 ### copy
 
@@ -198,7 +200,15 @@ So one mod can change a file that another one brings, whatever their ids are.
 `"executable": true` is for a program or script that has to be run on Linux: everything the step copies
 gets the permission to run. On Windows it does nothing. A file that replaces one of the game's keeps
 the permissions that one had, so this is only needed for files the game doesn't have. A manager from
-before 0.7.0 ignores it: a mod that needs it says `"min_manager": "0.7.0"`.
+before 0.7.0 ignores it: a mod that needs it says `"min_manager": "0.7.0"`. On a drive that can't store
+permissions (a Windows one, as Linux often mounts it) it is tried once and then left alone.
+
+`"expect": ["<sha256>", …]` (since 0.8.0) names the versions of the game's own file that this one may
+replace (`gdimm-cli sha256 FILE`). After a game update the mod is then refused as "made for a different
+version", instead of putting its old file over the new one. `"absent"` in the list stands for a game
+that doesn't have the file; without it, a missing file is refused, too. It is always the game's own file
+that is compared, whatever other mods do to it. The step has to copy a single file, and it doesn't go
+with `"mode": "config"`. An older manager ignores `expect` here, so add `"min_manager": "0.8.0"`.
 
 The same file from two mods (same path, same contents) is shared: it stays while either mod is on.
 Different contents for one path is a conflict, and Apply refuses.
@@ -210,7 +220,8 @@ Different contents for one path is a conflict, and Apply refuses.
 ```
 
 Takes a game file away. It is kept as the original and comes back with "All off". A mod that removes a
-file and another one that copies that file can't be on together.
+file and another one that copies that file can't be on together. It can have an `expect`, like `copy`
+(since 0.8.0; add `"min_manager": "0.8.0"`).
 
 ### patch
 
@@ -244,6 +255,11 @@ For a mod that changes the game's exe so much that byte patches won't do. Instea
 modified exe, ship the difference: `gdimm-cli delta ORIGINAL MODIFIED -o patches/NAME.gdelta`. The delta
 is small, holds none of the game's own code, and only applies to exactly the file it was made from.
 
+A mod for several versions of the game brings a delta for each (since 0.8.0): `"patch":
+["patches/1.0.gdelta", "patches/1.1.gdelta"]`. The one that was made from the player's file is used;
+when none was, the mod is refused as "made for a different version". `pack` checks every one of them.
+An older manager can't read a mod with a list here.
+
 ### ini
 
 ```json
@@ -259,8 +275,38 @@ can be one a `copy` step of the same mod brought, one the game has, or none (it 
 Two mods that set the same key to different values can't be on together. When one of them needs the
 other (`requires`, directly or through others), its value is used, and a note says so.
 
-`patch`, `delta`, `ini`, `archive` and `derive` read the whole file into memory: they can't work on a file of
-2 GB or more. `copy` and `remove` can.
+`patch`, `delta`, `ini`, `lines`, `archive` and `derive` read the whole file into memory: they can't work on a
+file of 2 GB or more. `copy` and `remove` can.
+
+### lines
+
+Since 0.8.0. Makes sure that lines are in a text file: a list of plugins or mods, a launcher's
+arguments, or an ini file that has one key several times.
+
+```json
+{ "op": "lines", "file": "{game}/plugins.txt", "add": ["MyMod.esm", "MyMod.esp"] }
+{ "op": "lines", "file": "{game}/Engine.ini", "section": "Core.System", "add": ["Paths=../../../MyMod/Content"] }
+```
+
+- A line that is there already isn't added again. Blanks around it and capitals don't count.
+- Without `section`, a line can be anywhere in the file, and a new one goes to the end. With it, both
+  are about that section (`""` is what comes before the first `[section]`), which is made if it is
+  missing. In a file with sections, always name one.
+- `"create": false` refuses the mod when the game has no such file; otherwise the file is made.
+- `{setting.ID}` stands for the player's value. A line that is nothing but an empty setting is left out.
+- Line ends, encoding and a missing line end after the last line stay as they are. A file with only
+  plain letters, or a new one, gets UTF-8 when a line has others.
+
+Any number of mods can add to one file, and never conflict by it. The order is the same on every PC: a
+mod's own lines stay together in the order it lists them; those of a mod it `requires` come before;
+otherwise mods with `"multiplayer": "everyone"` come first, and then the alphabet decides, by the lines
+themselves. They go in after everything else that is done to the file.
+
+"All off" takes out the lines that weren't there before, and a file that has nothing else in it. When
+only `lines` and `ini` steps change a file, the game and the player may change it, too: lines they
+added, took out or moved stay that way, also those of the mods that they moved. A mod's line that was
+taken out is put back at the next Apply while the mod is on. Write the lines the way the game writes
+them: one it rewrites differently isn't recognized any more.
 
 ### archive
 

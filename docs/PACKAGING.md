@@ -24,6 +24,7 @@ Don't build any of this into a mod or its installer. Declare it in `mod.json` an
 | Finds the game through Steam on Windows and Linux; asks for the folder once if it isn't a Steam game | `game` |
 | Tells the Windows game on Linux (Proton) from the game's own Linux version, and uses the right folders for each | a probe file; `when` on steps |
 | Copies files in; keeps every game file it replaces and puts it back when the mod goes | `copy`, `remove` |
+| Adds a mod's lines to a list the game reads (plugins, paths, arguments), beside those of other mods and the player's own | `lines` |
 | Patches the game's exe from the original each time, so mods combine and come out cleanly | `patch`, `delta` |
 | Replaces files inside the game's zip-style archives (`.scd` and the like); several mods share one archive | `archive` |
 | Has a plugin make the checksum or signature file a game checks its archive against | `derive` |
@@ -140,7 +141,10 @@ a game's Linux version `{config}` and `{data}`. Use `/`.
 ```
 
 A game file that is replaced is kept and comes back when the mod is switched off. You don't write
-any backup logic.
+any backup logic. When your file only fits one version of the game's, give the step
+`"expect": ["<sha256 of the original>"]` and the mod `"min_manager": "0.8.0"`: after a game update the
+mod is refused, instead of putting the old file over the new one. That works for a step that copies a
+single file, and for `remove`.
 
 **A loader mod (BepInEx, UnityDoorstop, an ASI loader, a proxy DLL).** Copy the loader and the
 plugin, and tell Proton to load the proxy:
@@ -189,6 +193,17 @@ boolean is written `1`/`0` unless the setting says `"true": "on", "false": "off"
 written as the Windows key code (`119`), or with `"write": "name"` as `F8`. Settings a mod reads from
 a file that only the mod writes need no `copy`: an `ini` step makes the file.
 
+**A line in a list** the game or its launcher reads: active plugins, load paths, arguments. Don't
+`copy` the whole list, or no two mods for the game can be on together:
+
+```json
+{ "op": "lines", "file": "{game}/plugins.txt", "add": ["MyMod.esp"] }
+{ "op": "lines", "file": "{game}/Engine.ini", "section": "Core.System", "add": ["Paths=../../../MyMod/Content"] }
+```
+
+`ini` sets one value for a key; `lines` is for a key that stands there several times. It needs GDIMM
+0.8.0; an older one refuses the mod.
+
 **Change a few bytes of the game's exe.** By position, or by pattern so it survives a game update:
 
 ```json
@@ -207,7 +222,8 @@ gdimm-cli delta original/Game.exe modified/Game.exe -o mymod/patches/Game.exe.gd
 ```
 
 It only applies to exactly the original it was made from, and the manager says "made for a
-different version of the game" otherwise.
+different version" otherwise. For a mod that supports several versions of the game, make a delta from
+each and list them (since 0.8.0): `"patch": ["patches/1.0.gdelta", "patches/1.1.gdelta"]`.
 
 **Change files inside one of the game's archives** (when `unzip -l` can list it):
 
@@ -358,11 +374,13 @@ Keep `mod.json` (and `.gdimm-releases.json`) in git; the staged `files/`, `docs/
   manager writes its setting into the file at every Apply, so a player's hand edit of that value
   doesn't last. Offer a value one way: in the manager, or in a file that is the player's.
 - **Two steps that install the same path with different contents** (from two mods): a conflict.
-  Share identical files, or split the common part into a mod the others require.
+  Share identical files, or split the common part into a mod the others require. For a list that every
+  mod has a line in, use `lines`.
 - **A `patch` without `expect`, tested against one version of the game.** It will "apply" to any
   file whose bytes at that place happen to match. Give the original's hash.
 - **Folder capitals.** Write paths as the game has them. On Linux the manager matches a path to the
-  spelling that exists, but a folder the mod newly creates is created as written.
+  spelling that exists, but a folder the mod newly creates is created as written (the first spelling
+  counts, when steps or mods differ).
 - **Two files that differ only in capitals** (`Data/Readme.txt` and `data/readme.txt`). Windows has
   one name for both. `pack` refuses the mod and names the two.
 - **Changing what a released version contains.** Raise the version instead. The manager tells a

@@ -279,6 +279,11 @@ public static class Delta
 /// <param name="Set">The value the mods gave it, as it stands in the file; null in a record that doesn't say.</param>
 public sealed record IniKey(string Section, string Key, string? Before, bool NewSection, string? Set);
 
+/// <summary>A line that mods put into a text file that didn't have it.</summary>
+/// <param name="Section">The section it was put into; null when it could be anywhere in the file.</param>
+/// <param name="NewSection">The file had no such section: it goes with the last thing in it.</param>
+public sealed record AddedLine(string? Section, string Line, bool NewSection);
+
 /// <summary>Sets values in an .ini/.cfg file and leaves every other line, comment and the line endings as they were.</summary>
 public static class IniEditor
 {
@@ -308,11 +313,22 @@ public static class IniEditor
     /// A key that no longer has the value the mods gave it was changed by the player or the game: it stays as it is.
     /// </summary>
     /// <param name="original">The file as it was before the mods, if there is one: it tells how letters like é are to be written when none are left in the file.</param>
-    public static byte[] TakeOut(byte[] now, IReadOnlyList<IniKey> keys, byte[]? original)
+    /// <param name="added">Lines that go, too. One that isn't there any more was taken out by the player or the game.</param>
+    public static byte[] TakeOut(byte[] now, IReadOnlyList<IniKey> keys, byte[]? original, IReadOnlyList<AddedLine>? added = null)
     {
         var file = Read(now);
         if (now.All(b => b < 0x80) && original is not null && Read(original).Encoding is UTF8Encoding { Preamble.Length: 0 } utf8) file = file with { Encoding = utf8 };
         var lines = file.Lines;
+        foreach (var line in (added ?? []).Reverse())      // they were put in after the values
+        {
+            if (Part(lines, line.Section) is not { } part) continue;
+            if (FindLine(lines, part.Start, part.End, line.Line) is >= 0 and var there)
+            {
+                lines.RemoveAt(there);
+                part.End--;
+            }
+            if (line.NewSection) RemoveIfEmpty(lines, part.Start, part.End);
+        }
         foreach (var known in keys)
         {
             var value = ValueOf(lines, known.Section, known.Key);
@@ -326,14 +342,82 @@ public static class IniEditor
             if (FindSection(lines, known.Section) is not { } section) continue;
             var (start, end) = section;
             for (int at; (at = FindKey(lines, start, end, known.Key)) >= 0; end--) lines.RemoveAt(at);
-            if (!known.NewSection || lines[start..end].Any(l => l.Trim().Length > 0)) continue;
-            // the section came with the mods and nothing else is in it: it goes, with the empty line that was put before it
-            var last = end == lines.Count;
-            lines.RemoveRange(start - 1, end - start + 1);
-            if (last && lines.Count > 0 && lines[^1].Trim().Length == 0) lines.RemoveAt(lines.Count - 1);
+            if (known.NewSection) RemoveIfEmpty(lines, start, end);
         }
         return Write(file);
     }
+
+    /// <summary>A section that came with the mods and has nothing else in it goes, with the empty line that was put before it.</summary>
+    static void RemoveIfEmpty(List<string> lines, int start, int end)
+    {
+        if (lines[start..end].Any(l => l.Trim().Length > 0)) return;
+        var last = end == lines.Count;
+        lines.RemoveRange(start - 1, end - start + 1);
+        if (last && lines.Count > 0 && lines[^1].Trim().Length == 0) lines.RemoveAt(lines.Count - 1);
+    }
+
+    /// <summary>
+    /// Puts each line at the end of its section (null: of the file), before empty lines there, unless it is there already.
+    /// The file keeps its encoding; one with only plain letters so far gets UTF-8 when a line has others.
+    /// </summary>
+    public static byte[] AddLines(byte[] original, IEnumerable<(string? Section, string Line)> add)
+    {
+        var file = Read(original);
+        var lines = file.Lines;
+        var changed = false;
+        foreach (var (section, line) in add)
+        {
+            if (section is not null && line.TrimStart().StartsWith('[')) throw new GdimmException($"the line '{line}' can't be put into a section, because it would begin another one");
+            if (Part(lines, section) is not { } part)
+            {
+                if (lines.Count > 0 && lines[^1].Trim().Length > 0) lines.Add("");
+                lines.Add("[" + section + "]");
+                part = (lines.Count, lines.Count);
+            }
+            if (FindLine(lines, part.Start, part.End, line) >= 0) continue;
+            if (file.Encoding == Encoding.Latin1 && line.Any(c => c >= 0x80) && original.All(b => b < 0x80)) file = file with { Encoding = new UTF8Encoding(false) };
+            if (file.Encoding == Encoding.Latin1 && line.Any(c => c > 0xFF)) throw new GdimmException($"the line '{line}' has letters that the file can't hold in the encoding it has");
+            var at = part.End;
+            while (at > part.Start && lines[at - 1].Trim().Length == 0) at--;
+            lines.Insert(at, line);
+            changed = true;
+        }
+        return changed ? Write(file) : original;
+    }
+
+    /// <summary>Those of the lines that a file doesn't have: the ones AddLines puts in.</summary>
+    public static List<AddedLine> Missing(byte[] file, IEnumerable<(string? Section, string Line)> add)
+    {
+        var lines = Read(file).Lines;
+        var result = new List<AddedLine>();
+        foreach (var (section, line) in add)
+        {
+            var part = Part(lines, section);
+            if (part is { } p && FindLine(lines, p.Start, p.End, line) >= 0 || result.Any(r => SameLine(r, section, line))) continue;
+            result.Add(new AddedLine(section, line, part is null));
+        }
+        return result;
+    }
+
+    /// <summary>Whether the mods' lines were moved: taken out and put in again, those that are still there would stand somewhere else.</summary>
+    public static bool Moved(byte[] now, IReadOnlyList<IniKey> keys, IReadOnlyList<AddedLine> added)
+    {
+        var with = TakeOut(now, keys, null);
+        var gone = Missing(with, added.Select(l => (l.Section, l.Line)));
+        var again = AddLines(TakeOut(now, keys, null, added), added.Where(l => !gone.Any(g => SameLine(g, l.Section, l.Line))).Select(l => (l.Section, l.Line)));
+        return !again.AsSpan().SequenceEqual(with);
+    }
+
+    public static bool SameLine(AddedLine known, string? section, string line) =>
+        string.Equals(known.Section, section, StringComparison.OrdinalIgnoreCase) && known.Line.Trim().Equals(line.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Nothing but empty lines, whatever the encoding.</summary>
+    public static bool IsBlank(byte[] file) => Read(file).Lines.All(l => l.Trim().Length == 0);
+
+    static (int Start, int End)? Part(List<string> lines, string? section) => section is null ? (0, lines.Count) : FindSection(lines, section);
+
+    static int FindLine(List<string> lines, int start, int end, string line) =>
+        lines.FindIndex(start, end - start, l => l.Trim().Equals(line.Trim(), StringComparison.OrdinalIgnoreCase));
 
     sealed record IniText(List<string> Lines, Encoding Encoding, string NewLine, bool EndsWithNewLine);
 

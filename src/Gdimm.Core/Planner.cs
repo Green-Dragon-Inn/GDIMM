@@ -126,8 +126,8 @@ public static class Planner
 {
     abstract record Contribution(EnabledMod Mod);
     sealed record Derived(EnabledMod Mod, DeriveOp Op) : Contribution(Mod);
-    sealed record Put(EnabledMod Mod, PayloadFile File, CopyMode Mode) : Contribution(Mod);
-    sealed record Rem(EnabledMod Mod) : Contribution(Mod);
+    sealed record Put(EnabledMod Mod, PayloadFile File, CopyMode Mode, IReadOnlyList<string> Expect) : Contribution(Mod);
+    sealed record Rem(EnabledMod Mod, IReadOnlyList<string> Expect) : Contribution(Mod);
     sealed record Xform(EnabledMod Mod, Op Op) : Contribution(Mod);
     sealed record Built(EnabledMod Mod, BuildGroup Group, string Output) : Contribution(Mod);
     sealed class Chain(TargetPath target)
@@ -156,8 +156,9 @@ public static class Planner
                 Derived derived => [(mod, "", derived.Op.From.Key + " " + derived.Op.With)],
                 Built built => gifts.Where(g => g.With == built.Group.PluginId + "/" + built.Group.Name).Select(g => (g.Mod, "given " + g.Name.ToLowerInvariant(), g.Sha)),
                 Xform { Op: PatchOp patch } => patch.Bytes.Select(b => (mod, "at " + b.Offset, Hex.Of(b.New))).Concat(patch.Find.Select(f => (mod, "find " + f.Pattern, f.Replace + " " + f.Occurrences))),
-                Xform { Op: DeltaOp delta } => [(mod, "delta", mod.Package.Files[delta.Patch].Sha256)],
+                Xform { Op: DeltaOp delta } => [(mod, "delta", string.Join(' ', delta.Patches.Select(p => mod.Package.Files[p].Sha256)))],
                 Xform { Op: IniOp ini } => ini.Set.Select(s => (mod, "[" + s.Section.ToLowerInvariant() + "] " + s.Key.ToLowerInvariant(), Render(s.Value, mod))),
+                Xform { Op: LinesOp lines } => Rendered(lines, mod).Select(l => (mod, "line [" + l.Section?.ToLowerInvariant() + "] " + l.Line.Trim().ToLowerInvariant(), l.Line)),
                 Xform { Op: ArchiveOp archive } => archive.Replace.Concat(archive.Add).Where(e => !plan.LeftOut.Contains((mod.Id, PartName(archive, e))))
                     .Select(e => (mod, "entry " + ZipEdit.KeyOf(e.Entry), e.Text is not null ? "text " + Render(e.Text, mod) : mod.Package.Files[e.From!].Sha256)),
                 _ => throw new InvalidOperationException(),
@@ -289,6 +290,36 @@ public static class Planner
         }
     }
 
+    /// <summary>What a "lines" step puts in, with the player's settings; a line that is nothing but an empty setting is left out.</summary>
+    static IEnumerable<(string? Section, string Line)> Rendered(LinesOp op, EnabledMod mod) =>
+        op.Add.Select(line => (op.Section, Line: Render(line, mod))).Where(l => l.Line.Trim().Length > 0);
+
+    /// <summary>
+    /// Every mod's lines for one file, in the order they go in. A mod's own lines stay together, in its order. What a mod
+    /// needs comes before it; then mods that everyone needs come before the others, so that a friend's local mod doesn't
+    /// move their lines; then the lines' own text decides. Never a mod's name: it can change without the mod being another
+    /// build, and equal fingerprints have to mean equal files. Lines for the end of the file come before those for a
+    /// section, which may have to be made there.
+    /// </summary>
+    static List<(EnabledMod Mod, List<(string? Section, string Line)> Add)> LinesOf(IEnumerable<(EnabledMod Mod, LinesOp Op)> steps, Dictionary<string, EnabledMod> byId)
+    {
+        var blocks = steps.GroupBy(s => s.Mod.Id).Select(g => (g.First().Mod, Add: g.SelectMany(s => Rendered(s.Op, s.Mod)).ToList()))
+            .OrderBy(b => b.Mod.Manifest.Multiplayer == Multiplayer.Everyone ? 0 : 1)
+            .ThenBy(b => string.Join('\n', b.Add.Select(a => a.Line + "\t" + a.Section)).ToLowerInvariant(), StringComparer.Ordinal).ThenBy(b => b.Mod.Id, StringComparer.Ordinal).ToList();
+        bool Needs(EnabledMod mod, string id, HashSet<string> seen) =>
+            seen.Add(mod.Id) && mod.Manifest.Requires.Any(q => q.Id == id || byId.TryGetValue(q.Id, out var needed) && Needs(needed, id, seen));
+        var ordered = new List<(EnabledMod Mod, List<(string? Section, string Line)> Add)>();
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        void Visit((EnabledMod Mod, List<(string? Section, string Line)> Add) block)
+        {
+            if (!visited.Add(block.Mod.Id)) return;
+            foreach (var other in blocks) if (Needs(block.Mod, other.Mod.Id, [])) Visit(other);
+            ordered.Add(block);
+        }
+        foreach (var block in blocks) Visit(block);
+        return [.. new[] { true, false }.SelectMany(end => ordered.Select(b => (b.Mod, b.Add.Where(a => a.Section is null == end).ToList()))).Where(b => b.Item2.Count > 0)];
+    }
+
     /// <param name="knownNames">The names of mods that are in the list but off, so a message can say "needs GOME Mod Loader" instead of its id.</param>
     /// <param name="sameGame">Turns a game's key into the one it is kept under, for mods that name the same game differently.</param>
     public static Plan Build(GameContext ctx, GameState state, IReadOnlyList<EnabledMod> enabled, HashCache hashes, IReadOnlyDictionary<string, string>? knownNames = null,
@@ -369,11 +400,11 @@ public static class Planner
                                 Block(ProblemKind.Other, $"{mod.Manifest.Name}: the copy of the file '{copy.From}' needs a file name to copy to.", mod.Id);
                                 continue;
                             }
-                            ChainOf(relative.Length == 0 ? copy.To : copy.To.Combine(relative)).Steps.Add(new Put(mod, file, copy.Mode));
+                            ChainOf(relative.Length == 0 ? copy.To : copy.To.Combine(relative)).Steps.Add(new Put(mod, file, copy.Mode, copy.Expect));
                         }
                         break;
                     case RemoveOp remove:
-                        ChainOf(remove.File).Steps.Add(new Rem(mod));
+                        ChainOf(remove.File).Steps.Add(new Rem(mod, remove.Expect));
                         break;
                     case PatchOp patch:
                         ChainOf(patch.File).Steps.Add(new Xform(mod, patch));
@@ -383,6 +414,9 @@ public static class Planner
                         break;
                     case IniOp ini:
                         ChainOf(ini.File).Steps.Add(new Xform(mod, ini));
+                        break;
+                    case LinesOp lines:
+                        ChainOf(lines.File).Steps.Add(new Xform(mod, lines));
                         break;
                     case ArchiveOp archive:
                         ChainOf(archive.File).Steps.Add(new Xform(mod, archive));
@@ -422,8 +456,8 @@ public static class Planner
             }
         }
 
-        // a file that only "ini" steps change and that the game has saved since: as it is now, with the keys that still
-        // have the mods' values as they were before the mods. Null when it isn't such a file, or when it isn't known which keys the mods had set
+        // a file that only "ini" and "lines" steps change and that the game has saved since: as it is now, with the keys that still
+        // have the mods' values as they were before the mods, and without the lines that came with them. Null when it isn't such a file, or when it isn't known which keys the mods had set
         Content? WithoutIniKeys(FileEntry known, string path)
         {
             var steps = chains.GetValueOrDefault(known.Key)?.Steps ?? [];
@@ -442,12 +476,12 @@ public static class Planner
                 {
                     // a record from an older manager: the mods' steps tell, if they are still the ones that made the file
                     if (known.Original is not null && before is null) return null;
-                    var made = steps.Aggregate(before ?? [], (data, step) => Transform((Xform)step, data, known.Shown));
+                    var made = WithIni(steps, before, known.Shown);      // such a manager knew no "lines" steps
                     if (Hashing.Sha256(made) != known.DeployedSha) return null;
                     keys = IniKeysOf(steps, before, made);
                 }
-                var without = IniEditor.TakeOut(File.ReadAllBytes(path), keys, before);
-                if (known.Original is null && without.All(b => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')) return new Absent();      // the mods made it, and nothing else is in it
+                var without = IniEditor.TakeOut(File.ReadAllBytes(path), keys, before, known.AddedLines);
+                if (known.Original is null && IniEditor.IsBlank(without)) return new Absent();      // the mods made it, and nothing else is in it
                 return new InMemory(without, Hashing.Sha256(without));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or GdimmException)
@@ -537,6 +571,7 @@ public static class Planner
         // a file that is made from another one comes after it: it needs to know what became of that one
         var finals = new Dictionary<string, (Content Content, string OriginalSha)>(StringComparer.Ordinal);
         var failedKeys = new HashSet<string>(StringComparer.Ordinal);
+        var newFolders = new Dictionary<string, string>(StringComparer.Ordinal);
         var depths = new Dictionary<string, int>(StringComparer.Ordinal);
         var circular = new HashSet<string>(StringComparer.Ordinal);
         int Depth(string key)      // how many files come before it, each made from the one before
@@ -571,7 +606,7 @@ public static class Planner
             string abs;
             try
             {
-                abs = ctx.Resolve(target);
+                abs = ctx.Resolve(target, newFolders);
             }
             catch (GdimmException e)
             {
@@ -593,6 +628,7 @@ public static class Planner
             var diskSha = disk?.Sha ?? "";
             var recorded = entry;
             InMemory? settled = null;      // the original, when it was worked out from a file the game has saved
+            var arranged = entry is { Arranged: true } && diskSha == entry.DeployedSha;      // the mods' lines stay where the game or the player has put them
 
             // has something else changed the file since the last Apply?
             if (entry is not null && !entry.Config && diskSha != entry.DeployedSha)
@@ -603,7 +639,8 @@ public static class Planner
                     plan.Notes.Add($"{entry.Shown} is gone. Something outside GDIMM deleted it; antivirus programs do that to mod files.");
                 else if (disk is not null && WithoutIniKeys(entry, abs) is { } without)
                 {
-                    plan.Notes.Add($"{entry.Shown} was changed outside GDIMM (games save their settings like that). Those changes are kept; a value that a mod sets is the mod's for as long as the mod is on.");
+                    plan.Notes.Add($"{entry.Shown} was changed outside GDIMM (games save their settings like that). Those changes are kept; a value or line that a mod sets is the mod's for as long as the mod is on.");
+                    arranged = entry.AddedLines is { Count: > 0 } theirs && (entry.Arranged || IniEditor.Moved(File.ReadAllBytes(abs), entry.IniKeys ?? [], theirs));
                     settled = without as InMemory;
                     entry = entry with { Original = settled is null ? null : new OriginalInfo(settled.Sha, settled.Data.Length) };
                 }
@@ -639,6 +676,19 @@ public static class Planner
             };
 
             // ---- what the mods make of it
+            var start = original;
+            arranged &= chain is not null && OnlyIni(chain.Steps);
+            if (arranged)
+            {
+                // what is still wanted stays in its place; the rest goes, and what is new is put in below
+                var values = chain!.Steps.Select(s => ((Xform)s).Op).OfType<IniOp>().SelectMany(o => o.Set).ToList();
+                var lines = chain.Steps.SelectMany(s => ((Xform)s).Op is LinesOp o ? Rendered(o, s.Mod) : []).ToList();
+                var now = IniEditor.TakeOut(File.ReadAllBytes(abs),
+                    [.. (recorded!.IniKeys ?? []).Where(k => !values.Any(v => v.Section.Equals(k.Section, StringComparison.OrdinalIgnoreCase) && v.Key.Equals(k.Key, StringComparison.OrdinalIgnoreCase)))],
+                    original is Absent ? null : Materialize(original, ctx),
+                    [.. (recorded.AddedLines ?? []).Where(k => !lines.Any(l => IniEditor.SameLine(k, l.Section, l.Line)))]);
+                start = new InMemory(now, Hashing.Sha256(now));
+            }
             // the steps in the order of the mods; when that is refused, by kind: a mod may put the file that one before it changes
             var steps = chain?.Steps ?? [];
             var byKind = ByKind(steps, deltasLast: false);
@@ -651,7 +701,7 @@ public static class Planner
             var notesBefore = plan.Notes.Count;
             var leftOutBefore = plan.LeftOut.Count;
         again:;
-            var current = original;
+            var current = start;
             var owners = new List<string>();
             var config = false;
             var patched = false;
@@ -664,6 +714,7 @@ public static class Planner
             var failed = false;
             string? derivedWith = null;
             var pending = new List<(EnabledMod Mod, ArchiveOp Op)>();
+            var toAdd = new List<(EnabledMod Mod, LinesOp Op)>();      // every mod's lines go in together, after everything else
             void Refuse(Action say, bool clash = false)
             {
                 failed = true;
@@ -673,7 +724,7 @@ public static class Planner
             for (var s = 0; s <= steps.Count; s++)
             {
                 var step = s < steps.Count ? steps[s] : null;
-                var mod = step?.Mod ?? (pending.Count > 0 ? pending[^1].Mod : null)!;
+                var mod = step?.Mod ?? (pending.Count > 0 ? pending[^1].Mod : toAdd.Count > 0 ? toAdd[0].Mod : null)!;
                 try
                 {
                     // a file that a plugin builds is the plugin's alone: it doesn't exist yet while this is worked out
@@ -695,11 +746,26 @@ public static class Planner
                     if (step is null)
                     {
                         CheckIni(iniValues, target, byId, plan);
+                        if (toAdd.Count == 0) break;
+                        if (current is Made theirs) throw new Clash($"{mod.Manifest.Name} changes files that the plugin '{theirs.Group.PluginId}' builds for {theirs.Group.Mods[0].Manifest.Name}", theirs.Group.Mods[0]);
+                        if (current is Absent && removedBy is not null && toAdd.FirstOrDefault(l => l.Mod.Id != removedBy.Id).Mod is { } loser)
+                            throw new Clash($"{removedBy.Manifest.Name} removes files that {loser.Manifest.Name} changes", removedBy, loser);
+                        // one mod that makes the file is enough: for the others it is there then
+                        if (current is Absent && toAdd.All(l => !l.Op.Create)) throw new FileTrouble(ProblemKind.GameFiles, $"{mod.Manifest.Name} changes files that the game doesn't have");
+                        var text = current is Absent ? [] : Materialize(current, ctx);
+                        foreach (var (by, add) in LinesOf(toAdd, byId))
+                        {
+                            mod = by;      // for what is said when it fails
+                            text = IniEditor.AddLines(text, add);
+                        }
+                        current = new InMemory(text, Hashing.Sha256(text));
+                        patched = true;
                         break;
                     }
                     switch (step)
                     {
                         case Put put:
+                            CheckOriginal(put.Expect, originalInfo, mod);
                             if (removedBy is not null && removedBy.Id != mod.Id)
                                 throw new Clash($"{removedBy.Manifest.Name} removes files that {mod.Manifest.Name} installs", removedBy);
                             if (putBy is not null && putBy.Id != mod.Id)
@@ -725,7 +791,8 @@ public static class Planner
                             replaced = true;
                             iniValues.Clear();
                             break;
-                        case Rem:
+                        case Rem removal:
+                            CheckOriginal(removal.Expect, originalInfo, mod);
                             if (putBy is not null && putBy.Id != mod.Id)
                                 throw new Clash($"{mod.Manifest.Name} removes files that {putBy.Manifest.Name} installs", putBy);
                             if (changedBy.FirstOrDefault(c => c.Id != mod.Id) is { } user)
@@ -735,6 +802,9 @@ public static class Planner
                             removedBy = mod;
                             replaced = true;
                             iniValues.Clear();
+                            break;
+                        case Xform { Op: LinesOp lines }:
+                            toAdd.Add((mod, lines));
                             break;
                         case Xform { Op: ArchiveOp archive }:
                             if (current is Absent && !archive.Create && pending.Count == 0)
@@ -892,6 +962,9 @@ public static class Planner
                 DeployedSize = keptTheirs ? recorded?.DeployedSize ?? SizeOf(current) : SizeOf(current),
                 Owners = owners, Config = config, Customized = entry?.Customized ?? false, Recipe = (current as Made)?.Recipe,
                 IniKeys = OnlyIni(steps) ? IniKeysOf(steps, original is Absent ? null : Materialize(original, ctx), Materialize(current, ctx)) : null,
+                AddedLines = OnlyIni(steps) && toAdd.Count > 0
+                    ? IniEditor.Missing(WithIni(steps, original is Absent ? null : Materialize(original, ctx), target.ToString()), LinesOf(toAdd, byId).SelectMany(l => l.Add)) : null,
+                Arranged = arranged, CantRun = recorded?.CantRun ?? false,
             };
             if (diskSha == wantedSha)
             {
@@ -931,6 +1004,12 @@ public static class Planner
     static FileTrouble Unreadable() => new(ProblemKind.NotReady, "GDIMM can't read these files. The game may be running, or another program is using them: close it and try again");
 
     static FileTrouble TooBig(long size) => new(ProblemKind.GameFiles, $"These files are too big to be changed in place ({ByteSize.Of(size)}). A mod can replace or remove files this big, but not patch them, edit them or make others from them");
+
+    /// <summary>For "copy" and "remove": whether the game's own file is one of those the mod says it is for.</summary>
+    static void CheckOriginal(IReadOnlyList<string> expect, OriginalInfo? original, EnabledMod mod)
+    {
+        if (expect.Count > 0 && !expect.Contains(original?.Sha256 ?? "absent")) throw WrongVersion(mod);
+    }
 
     static FileTrouble WrongVersion(EnabledMod mod) => new(ProblemKind.GameFiles, $"{mod.Manifest.Name} was made for a different version of these files");
 
@@ -1090,7 +1169,7 @@ public static class Planner
                 {
                     var key = (relative.Length == 0 ? copy.To : copy.To.Combine(relative)).Key;
                     if (!plan.Executables.Add(key) || written.Contains(key)) continue;
-                    if ((plan.EntryUpdates.TryGetValue(key, out var updated) ? updated : state.Files.GetValueOrDefault(key)) is not { } entry) continue;
+                    if ((plan.EntryUpdates.TryGetValue(key, out var updated) ? updated : state.Files.GetValueOrDefault(key)) is not { CantRun: false } entry) continue;
                     if (AtomicFile.ModeOf(ctx.Resolve(new TargetPath(entry.Root, entry.Rel))) is { } mode && AtomicFile.Runnable(mode) != mode) plan.AppliedChanged = true;
                 }
     }
@@ -1104,12 +1183,16 @@ public static class Planner
                 BytePatcher.Apply(copy, patch, shown);
                 return copy;
             case DeltaOp delta:
-                var data = step.Mod.Package.ReadFile(delta.Patch);
-                var header = Delta.ReadHeader(data);
-                if (Hashing.Sha256(input) == header.TargetSha256) return input;       // already the result
-                if (input.Length != header.SourceSize || Hashing.Sha256(input) != header.SourceSha256)
-                    throw WrongVersion(step.Mod);
-                return Delta.Apply(input, data);
+                var sha = Hashing.Sha256(input);
+                var already = false;      // it is the result of one of them
+                foreach (var patch in delta.Patches)
+                {
+                    var data = step.Mod.Package.ReadFile(patch);
+                    var header = Delta.ReadHeader(data);
+                    if (input.Length == header.SourceSize && sha == header.SourceSha256) return Delta.Apply(input, data);
+                    already |= sha == header.TargetSha256;
+                }
+                return already ? input : throw WrongVersion(step.Mod);
             case IniOp ini:
                 return IniEditor.Apply(input, ini.Set.Select(s => (s.Section, s.Key, Render(s.Value, step.Mod))));
             default:
@@ -1130,11 +1213,15 @@ public static class Planner
         }
     }
 
-    static bool OnlyIni(List<Contribution> steps) => steps.All(s => s is Xform { Op: IniOp });
+    static bool OnlyIni(List<Contribution> steps) => steps.All(s => s is Xform { Op: IniOp or LinesOp });
+
+    /// <summary>The file with what the "ini" steps among these set, and no more.</summary>
+    static byte[] WithIni(List<Contribution> steps, byte[]? original, string shown) =>
+        steps.OfType<Xform>().Where(s => s.Op is IniOp).Aggregate(original ?? [], (data, step) => Transform(step, data, shown));
 
     /// <summary>The keys that these "ini" steps set, with what the file has there without mods and with them.</summary>
     static List<IniKey> IniKeysOf(List<Contribution> steps, byte[]? original, byte[] modded) =>
-        IniEditor.Compare(original, modded, steps.SelectMany(s => ((IniOp)((Xform)s).Op).Set).Select(s => (s.Section, s.Key)));
+        IniEditor.Compare(original, modded, steps.SelectMany(s => (((Xform)s).Op as IniOp)?.Set ?? []).Select(s => (s.Section, s.Key)));
 
     internal static byte[] Materialize(Content content, GameContext ctx) => content switch
     {

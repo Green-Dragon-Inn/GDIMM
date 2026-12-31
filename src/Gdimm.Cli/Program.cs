@@ -758,11 +758,12 @@ static class Program
             }.Where(x => x is not null)) + "]";
             Console.WriteLine("  " + op switch
             {
-                CopyOp c => $"copy {c.From} → {c.To}  ({package.Expand(c.From).Count()} file(s){(c.Mode == CopyMode.Replace ? "" : ", " + c.Mode.ToString().ToLowerInvariant())})",
-                RemoveOp r => $"remove {r.File}",
+                CopyOp c => $"copy {c.From} → {c.To}  ({package.Expand(c.From).Count()} file(s){(c.Mode == CopyMode.Replace ? "" : ", " + c.Mode.ToString().ToLowerInvariant())}{Expecting(c.Expect)})",
+                RemoveOp r => $"remove {r.File}{(r.Expect.Count > 0 ? $"  ({Expecting(r.Expect)[2..]})" : "")}",
                 PatchOp p => $"patch {p.File}  ({p.Bytes.Count + p.Find.Count} change(s))",
-                DeltaOp d => $"delta {d.File}  ({d.Patch}, {package.Files[d.Patch].Size} bytes)",
+                DeltaOp d => $"delta {d.File}  ({string.Join("; ", d.Patches.Select(p => $"{p}, {package.Files[p].Size} bytes"))})",
                 IniOp i => $"set {string.Join(", ", i.Set.Select(s => (s.Section.Length > 0 ? "[" + s.Section + "] " : "") + s.Key + "=" + s.Value))} in {i.File}",
+                LinesOp l => $"lines {l.File}{(l.Section is null ? "" : l.Section.Length == 0 ? " before the first section" : $" [{l.Section}]")}  (has to have {string.Join(", ", l.Add.Select(x => $"\"{x}\""))}{(l.Create ? "" : "; the file must be there")})",
                 DllOverrideOp d => $"Proton: load the game folder's {string.Join(", ", d.Dlls.Keys.Select(k => k + ".dll"))}",
                 ArchiveOp a => $"archive {a.File}  ({(a.Create ? "made if missing; " : "")}{a.Replace.Count} entr{(a.Replace.Count == 1 ? "y" : "ies")} replaced, {a.Add.Count} added)",
                 DeriveOp d => $"derive {d.File} from {d.From}  (by the plugin {d.PluginId}: {d.MakerName})",
@@ -771,6 +772,7 @@ static class Program
             } + when);
         }
         return 0;
+        static string Expecting(IReadOnlyList<string> expect) => expect.Count == 0 ? "" : $", only for {expect.Count} known version{(expect.Count == 1 ? "" : "s")} of the original";
     }
 
     /// <summary>
@@ -837,6 +839,7 @@ static class Program
                             case DeltaOp { File.Root: "game" } d: wanted.Add(d.File.Rel); break;
                             case RemoveOp { File.Root: "game" } r: wanted.Add(r.File.Rel); break;
                             case IniOp { File.Root: "game" } i: wanted.Add(i.File.Rel); break;
+                            case LinesOp { File.Root: "game" } l: wanted.Add(l.File.Rel); break;
                             case ArchiveOp { File.Root: "game" } a: wanted.Add(a.File.Rel); break;
                             case DeriveOp { File.Root: "game" } d:
                                 wanted.Add(d.File.Rel);
@@ -893,8 +896,8 @@ static class Program
             game = manager.Game(game.Game.Key);
             var ctx = game.Context!;
             Console.WriteLine($"\nTrying {string.Join(", ", mods.Select(m => m.Label))} in a pretend {game.Game.Name}, as {ctx.Platform switch { "proton" => "the Windows game on Linux", "linux" => "the Linux version", _ => "on Windows" }}.");
-            if (from is null && mods.Any(m => m.Manifest.Install.Any(op => op is PatchOp or DeltaOp or ArchiveOp { Create: false } or DeriveOp or BuildOp)))
-                Console.WriteLine("These mods patch files of the game. A pretend game doesn't have them: name a real game folder with --from to copy them from.");
+            if (from is null && mods.Any(m => m.Manifest.Install.Any(op => op is PatchOp or DeltaOp or ArchiveOp { Create: false } or LinesOp { Create: false } or CopyOp { Expect.Count: > 0 } or RemoveOp { Expect.Count: > 0 } or DeriveOp or BuildOp)))
+                Console.WriteLine("These mods work on files of the game. A pretend game doesn't have them: name a real game folder with --from to copy them from.");
 
             Dictionary<string, string> Snapshot() =>
                 Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)

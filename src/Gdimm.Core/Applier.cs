@@ -225,7 +225,10 @@ public static class Applier
             }
             foreach (var key in plan.Executables)
                 if (state.Files.TryGetValue(key, out var program) && ctx.Resolve(new TargetPath(program.Root, program.Rel)) is var path && AtomicFile.ModeOf(path) is { } mode)
+                {
                     AtomicFile.SetMode(path, AtomicFile.Runnable(mode));
+                    state.Files[key] = program with { CantRun = AtomicFile.ModeOf(path) is { } now && AtomicFile.Runnable(now) != now };
+                }
 
             if (ctx.PrefixDir is { } prefix && File.Exists(Path.Combine(prefix, "user.reg")))
             {

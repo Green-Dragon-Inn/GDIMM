@@ -161,11 +161,23 @@ public sealed record CopyOp(string From, TargetPath To, CopyMode Mode, Condition
 {
     /// <summary>The files are programs or scripts: on Linux they get the permission to run.</summary>
     public bool Executable { get; init; }
+    /// <summary>Hashes of the versions of the game's own file that this one may replace, and "absent" when the game may have none; empty: any.</summary>
+    public IReadOnlyList<string> Expect { get; init; } = [];
 }
-public sealed record RemoveOp(TargetPath File, Condition? When) : Op(When);
+public sealed record RemoveOp(TargetPath File, Condition? When) : Op(When)
+{
+    /// <summary>As for a copy step.</summary>
+    public IReadOnlyList<string> Expect { get; init; } = [];
+}
 public sealed record PatchOp(TargetPath File, IReadOnlyList<string> Expect, IReadOnlyList<BytePatch> Bytes, IReadOnlyList<FindPatch> Find, Condition? When) : Op(When);
-public sealed record DeltaOp(TargetPath File, string Patch, Condition? When) : Op(When);
+/// <summary>Patches: one for each version of the game's file that the mod is for. The one that was made from the player's is used.</summary>
+public sealed record DeltaOp(TargetPath File, IReadOnlyList<string> Patches, Condition? When) : Op(When);
 public sealed record IniOp(TargetPath File, IReadOnlyList<(string Section, string Key, string Value)> Set, Condition? When) : Op(When);
+/// <summary>
+/// Lines that have to be in a text file, whoever else puts some there. Section: the part of an ini-style file they
+/// belong in ("" is what comes before the first header); null: anywhere in the file. Create: the file is made if there is none.
+/// </summary>
+public sealed record LinesOp(TargetPath File, string? Section, IReadOnlyList<string> Add, bool Create, Condition? When) : Op(When);
 public sealed record DllOverrideOp(IReadOnlyDictionary<string, string> Dlls, Condition? When) : Op(When);
 
 /// <summary>
@@ -582,6 +594,14 @@ public sealed class Manifest
                     var text = Str(o, key, where, required: true);
                     return text is null ? null : Try(where + key, () => TargetPath.Parse(text, rootOk));
                 }
+                List<string> Expect(bool absentOk)
+                {
+                    var expect = StrList(o, "expect", where).Select(e => e.ToLowerInvariant()).ToList();
+                    foreach (var e in expect)
+                        if (!Regex.IsMatch(e, "^[0-9a-f]{64}$") && !(absentOk && e == "absent"))
+                            Error(where + "expect", $"must be SHA-256 hashes of the original file (64 hex digits; 'gdimm-cli sha256 FILE' prints one){(absentOk ? ", or \"absent\" when the game may have no such file" : "")}");
+                    return expect;
+                }
                 switch (Str(o, "op", where, required: true))
                 {
                     case null:
@@ -601,11 +621,13 @@ public sealed class Manifest
                         if (o["executable"] is { } run && !(run is JsonValue rv && rv.TryGetValue(out executable))) Error(where + "executable", "must be true or false");
                         var cleanFrom = from is null ? null : Try(where + "from", () => PathRules.Normalize(from, from));
                         if (cleanFrom is { Length: 0 }) Error(where + "from", "name a file or folder inside the package");
-                        if (cleanFrom is { Length: > 0 } && to is not null) ops.Add(new CopyOp(cleanFrom, to, mode, when) { Executable = executable });
+                        var expect = Expect(absentOk: true);
+                        if (expect.Count > 0 && mode == CopyMode.Config) Error(where + "expect", "doesn't go with \"mode\": \"config\", which never replaces a file that is there");
+                        if (cleanFrom is { Length: > 0 } && to is not null) ops.Add(new CopyOp(cleanFrom, to, mode, when) { Executable = executable, Expect = expect });
                         break;
                     }
                     case "remove":
-                        if (Target("file") is { } removed) ops.Add(new RemoveOp(removed, when));
+                        if (Target("file") is { } removed) ops.Add(new RemoveOp(removed, when) { Expect = Expect(absentOk: true) });
                         break;
                     case "patch":
                     {
@@ -644,18 +666,23 @@ public sealed class Manifest
                             }
                         }
                         if (bytes.Count + find.Count == 0) Error(where, "a patch needs \"bytes\" or \"find\"");
-                        var expect = StrList(o, "expect", where).Select(e => e.ToLowerInvariant()).ToList();
-                        foreach (var e in expect)
-                            if (!Regex.IsMatch(e, "^[0-9a-f]{64}$")) Error(where + "expect", "must be SHA-256 hashes of the original file (64 hex digits; 'gdimm-cli sha256 FILE' prints one)");
+                        var expect = Expect(absentOk: false);
                         if (file is not null) ops.Add(new PatchOp(file, expect, bytes, find, when));
                         break;
                     }
                     case "delta":
                     {
                         var file = Target("file");
-                        var patch = Str(o, "patch", where, required: true);
-                        var clean = patch is null ? null : Try(where + "patch", () => PathRules.Normalize(patch, patch));
-                        if (file is not null && clean is { Length: > 0 }) ops.Add(new DeltaOp(file, clean, when));
+                        var patches = new List<string>();
+                        if (o["patch"] is null) Error(where + "patch", "is missing");
+                        if (o["patch"] is JsonArray { Count: 0 }) Error(where + "patch", "is empty: name a file in the package");
+                        foreach (var patch in StrList(o, "patch", where))
+                        {
+                            var clean = Try(where + "patch", () => PathRules.Normalize(patch, patch));
+                            if (clean is { Length: > 0 }) patches.Add(clean);
+                            else if (clean is not null && o["patch"] is JsonArray) Error(where + "patch", "has an empty name: each one is a file in the package");
+                        }
+                        if (file is not null && patches.Count > 0) ops.Add(new DeltaOp(file, patches, when));
                         break;
                     }
                     case "ini":
@@ -678,6 +705,25 @@ public sealed class Manifest
                         }
                         if (set.Count == 0) Error(where + "set", "is missing: { \"Section\": { \"Key\": \"value\" } }");
                         if (file is not null) ops.Add(new IniOp(file, set, when));
+                        break;
+                    }
+                    case "lines":
+                    {
+                        var file = Target("file");
+                        var section = Str(o, "section", where)?.Trim();
+                        if (section is not null && section.IndexOfAny(['[', ']', '\n', '\r']) >= 0) Error(where + "section", "must be the section's name as it is, without brackets: Core.System");
+                        var add = StrList(o, "add", where);
+                        if (o["add"] is null or JsonArray { Count: 0 }) Error(where + "add", "is missing: the lines that have to be in the file, like [\"MyMod.esp\"]");
+                        foreach (var line in add)
+                        {
+                            if (line.Trim().Length == 0 || line.Contains('\n') || line.Contains('\r')) Error(where + "add", $"'{line}' must be one line with something in it");
+                            if (section is not null && line.TrimStart().StartsWith('[')) Error(where + "add", $"'{line}' would begin another section: name that one in \"section\"");
+                            foreach (Match m in Regex.Matches(line, @"\{setting\.([A-Za-z0-9_]+)\}"))
+                                if (settings.All(s => s.Id != m.Groups[1].Value)) Error(where + "add", $"there is no setting '{m.Groups[1].Value}'");
+                        }
+                        var create = true;
+                        if (o["create"] is { } make && !(make is JsonValue mv && mv.TryGetValue(out create))) Error(where + "create", "must be true or false");
+                        if (file is not null) ops.Add(new LinesOp(file, section, add, create, when));
                         break;
                     }
                     case "archive":
@@ -789,7 +835,7 @@ public sealed class Manifest
                         break;
                     }
                     case var other:
-                        Error(where + "op", $"'{other}' is not a step this manager knows (copy, remove, patch, delta, ini, archive, derive, build, dll-override)");
+                        Error(where + "op", $"'{other}' is not a step this manager knows (copy, remove, patch, delta, ini, lines, archive, derive, build, dll-override)");
                         break;
                 }
             }

@@ -55,7 +55,7 @@ public class AuthorTests
     [Theory]
     [InlineData("""{ "op": "copy", "from": "files", "to": "{game}", "wen": { "platform": ["windows"] } }""", "install[0].wen: 'wen' is not something a copy step can have. Did you mean 'when'?")]
     [InlineData("""{ "op": "copy", "from": "files", "to": "{game}", "mod": "config" }""", "Did you mean 'mode'?")]
-    [InlineData("""{ "op": "remove", "file": "{game}/a", "mode": "config" }""", "'mode' is not something a remove step can have. It can have: op, when, file.")]
+    [InlineData("""{ "op": "remove", "file": "{game}/a", "mode": "config" }""", "'mode' is not something a remove step can have. It can have: op, when, file, expect.")]
     [InlineData("""{ "op": "copy", "form": "files", "to": "{game}" }""", "Did you mean 'from'?")]
     [InlineData("""{ "op": "copy", "from": "files", "to": "{game}", "when": { "platfrom": ["windows"] } }""", "Did you mean 'platform'?")]
     [InlineData("""{ "op": "patch", "file": "{game}/a", "find": [ { "pattern": "01 02 03 04", "replace": "01 02 03 05", "occurences": 2 } ] }""", "install[0].find[0].occurences")]

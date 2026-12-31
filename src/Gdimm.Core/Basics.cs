@@ -252,10 +252,18 @@ public static class AtomicFile
     /// <summary>Who may read, write and run a file, on Linux and macOS; null on Windows and when there is no such file.</summary>
     public static UnixFileMode? ModeOf(string path) => OperatingSystem.IsWindows() || !File.Exists(path) ? null : File.GetUnixFileMode(path);
 
+    /// <summary>How a file's permissions are changed. The tests put their own in, for a drive that takes the change and keeps nothing of it.</summary>
+    internal static Action<string, UnixFileMode> ChangeMode { get; set; } = RealChangeMode;
+
+    internal static void RealChangeMode(string path, UnixFileMode mode)
+    {
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, mode);
+    }
+
     public static void SetMode(string path, UnixFileMode? mode)
     {
         if (OperatingSystem.IsWindows() || mode is not { } wanted || ModeOf(path) == wanted) return;
-        try { File.SetUnixFileMode(path, wanted); }
+        try { ChangeMode(path, wanted); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }      // a drive that knows no such thing (a Windows one)
     }
 

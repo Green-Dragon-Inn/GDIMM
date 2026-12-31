@@ -1279,15 +1279,18 @@ public partial class MainWindow
             var when = op.When?.Settings is { Count: > 0 } settings
                 ? " (when " + string.Join(", ", settings.Select(s => $"{mod.Manifest.Settings.FirstOrDefault(d => d.Id == s.Key)?.Label ?? s.Key} is {s.Value}")) + ")"
                 : "";
+            const string onlyIfKnown = " (only in a version of the game that it knows)";
             var text = op switch
             {
                 CopyOp c when mod.Package.Expand(c.From).Count() == 1 =>
-                    $"Adds or replaces {(mod.Package.Expand(c.From).First().Relative is { Length: > 0 } rel ? c.To.Combine(rel) : c.To)}" + (c.Mode == CopyMode.Config ? " (yours to edit)" : ""),
+                    $"Adds or replaces {(mod.Package.Expand(c.From).First().Relative is { Length: > 0 } rel ? c.To.Combine(rel) : c.To)}" + (c.Mode == CopyMode.Config ? " (yours to edit)" : "") + (c.Expect.Count > 0 ? onlyIfKnown : ""),
                 CopyOp c => $"Adds or replaces {mod.Package.Expand(c.From).Count()} files in {c.To}" + (c.Mode == CopyMode.Config ? " (yours to edit)" : ""),
-                RemoveOp r => $"Removes {r.File}",
+                RemoveOp r => $"Removes {r.File}" + (r.Expect.Count > 0 ? onlyIfKnown : ""),
                 PatchOp p => $"Patches {p.File} in {p.Bytes.Count + p.Find.Count} place{(p.Bytes.Count + p.Find.Count == 1 ? "" : "s")}",
-                DeltaOp d => $"Rewrites {d.File}",
+                DeltaOp d => $"Rewrites {d.File}" + (d.Patches.Count > 1 ? $" (it knows {d.Patches.Count} versions of it)" : ""),
                 IniOp i => $"Writes its settings into {i.File}",
+                LinesOp { Add.Count: 1 } l => $"Makes sure the line \"{l.Add[0]}\" is in {l.File}",
+                LinesOp l => $"Makes sure {l.Add.Count} lines are in {l.File}",
                 DllOverrideOp d => $"On Linux, tells Wine to use the game folder's {string.Join(", ", d.Dlls.Keys.Select(k => k + ".dll"))}",
                 ArchiveOp { Create: true } a => $"Writes {a.File}",
                 ArchiveOp a => $"Changes {a.Replace.Count + a.Add.Count} file{(a.Replace.Count + a.Add.Count == 1 ? "" : "s")} inside {a.File}",

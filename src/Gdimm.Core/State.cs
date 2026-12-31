@@ -39,13 +39,20 @@ public sealed record FileEntry
     /// saved since can be told apart into the player's settings and the mods'. Null for other files, and in records that older managers wrote.
     /// </summary>
     public IReadOnlyList<IniKey>? IniKeys { get; init; }
+    /// <summary>For such a file, when "lines" steps change it too: the lines that weren't there before the mods. Null when there are none.</summary>
+    public IReadOnlyList<AddedLine>? AddedLines { get; init; }
+    /// <summary>The game or the player has moved the mods' lines: they stay where they are now, and new ones go after them.</summary>
+    public bool Arranged { get; init; }
+    /// <summary>On Linux: the file was to get the permission to run, and it had no effect (a drive that knows no such thing). It isn't tried again until the file is written anew.</summary>
+    public bool CantRun { get; init; }
 
     public string Key => Root + ":" + Rel.ToLowerInvariant();
     public string Shown => "{" + Root + "}/" + Rel;
 
     public bool SameAs(FileEntry? other) =>
         other is not null && Root == other.Root && Rel == other.Rel && Original == other.Original && DeployedSha == other.DeployedSha &&
-        Config == other.Config && Recipe == other.Recipe && (IniKeys ?? []).SequenceEqual(other.IniKeys ?? []) && Owners.SequenceEqual(other.Owners);      // not Customized: the file itself shows that, until the manager next writes it
+        Config == other.Config && Recipe == other.Recipe && (IniKeys ?? []).SequenceEqual(other.IniKeys ?? []) &&
+        (AddedLines ?? []).SequenceEqual(other.AddedLines ?? []) && Arranged == other.Arranged && Owners.SequenceEqual(other.Owners);      // not Customized: the file itself shows that, until the manager next writes it
 
     public JsonObject ToJson() => new()
     {
@@ -55,6 +62,8 @@ public sealed record FileEntry
         ["owners"] = new JsonArray([.. Owners.Select(o => (JsonNode)o)]),
         ["config"] = Config, ["customized"] = Customized, ["recipe"] = Recipe,
         ["ini"] = IniKeys is null ? null : new JsonArray([.. IniKeys.Select(k => (JsonNode)new JsonObject { ["section"] = k.Section, ["key"] = k.Key, ["before"] = k.Before, ["new_section"] = k.NewSection, ["set"] = k.Set })]),
+        ["lines"] = AddedLines is null ? null : new JsonArray([.. AddedLines.Select(l => (JsonNode)new JsonObject { ["section"] = l.Section, ["line"] = l.Line, ["new_section"] = l.NewSection })]),
+        ["arranged"] = Arranged, ["cant_run"] = CantRun,
     };
 
     public static FileEntry FromJson(JsonObject o) => new()
@@ -65,6 +74,8 @@ public sealed record FileEntry
         Owners = [.. (o["owners"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
         Config = o["config"]?.GetValue<bool>() ?? false, Customized = o["customized"]?.GetValue<bool>() ?? false, Recipe = o["recipe"]?.GetValue<string>(),
         IniKeys = o["ini"] is not JsonArray ini ? null : [.. ini.Select(k => new IniKey(k!["section"]!.GetValue<string>(), k["key"]!.GetValue<string>(), k["before"]?.GetValue<string>(), k["new_section"]!.GetValue<bool>(), k["set"]?.GetValue<string>()))],
+        AddedLines = o["lines"] is not JsonArray lines ? null : [.. lines.Select(l => new AddedLine(l!["section"]?.GetValue<string>(), l["line"]!.GetValue<string>(), l["new_section"]!.GetValue<bool>()))],
+        Arranged = o["arranged"]?.GetValue<bool>() ?? false, CantRun = o["cant_run"]?.GetValue<bool>() ?? false,
     };
 }
 

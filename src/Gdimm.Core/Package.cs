@@ -51,7 +51,7 @@ public sealed class Package
         foreach (var op in manifest.Install)
         {
             if (op is CopyOp copy) used.UnionWith(Expand(copy.From).Select(f => f.File.Path));
-            else if (op is DeltaOp delta) used.Add(delta.Patch);
+            else if (op is DeltaOp delta) used.UnionWith(delta.Patches);
             else if (op is ArchiveOp archive) used.UnionWith(archive.Replace.Concat(archive.Add).Select(e => e.From).OfType<string>());
         }
         var docs = manifest.Docs.Select(d => d.File).ToHashSet(StringComparer.Ordinal);
@@ -63,7 +63,7 @@ public sealed class Package
     static bool NamedByStep(Manifest manifest, string path) => manifest.Install.Any(op => op switch
     {
         CopyOp copy => path == copy.From || path.StartsWith(copy.From + "/", StringComparison.Ordinal),
-        DeltaOp delta => path == delta.Patch,
+        DeltaOp delta => delta.Patches.Contains(path),
         ArchiveOp archive => archive.Replace.Concat(archive.Add).Any(e => e.From == path),
         BuildOp build => path == build.From || path.StartsWith(build.From + "/", StringComparison.Ordinal),
         _ => false,
@@ -181,8 +181,11 @@ public sealed class Package
                 case CopyOp copy when !Expand(copy.From).Any():
                     problems.Add($"a copy step names '{copy.From}', which is not in the package");
                     break;
-                case DeltaOp delta when !Files.ContainsKey(delta.Patch):
-                    problems.Add($"a delta step names '{delta.Patch}', which is not in the package");
+                case CopyOp { Expect.Count: > 0 } copy when Expand(copy.From).Count() is > 1 and var several:
+                    problems.Add($"a copy step with \"expect\" copies {several} files ('{copy.From}'): its hashes are about one file, so give that file a copy step of its own");
+                    break;
+                case DeltaOp delta:
+                    problems.AddRange(delta.Patches.Where(p => !Files.ContainsKey(p)).Select(p => $"a delta step names '{p}', which is not in the package"));
                     break;
                 case ArchiveOp archive:
                     foreach (var entry in archive.Replace.Concat(archive.Add))
@@ -224,15 +227,22 @@ public sealed class Package
     {
         foreach (var op in Manifest.Install)
         {
+            var patch = "";
             try
             {
-                if (op is DeltaOp delta) Delta.ReadHeader(ReadFile(delta.Patch));
+                var sources = new Dictionary<string, string>();
+                foreach (var file in (op as DeltaOp)?.Patches ?? [])
+                {
+                    patch = $"'{file}' is ";
+                    var source = Delta.ReadHeader(ReadFile(file)).SourceSha256;
+                    if (!sources.TryAdd(source, file)) throw new GdimmException($"made from the same version of the game's file as '{sources[source]}': only one of the two would ever be used");
+                }
                 if (op is ArchiveOp archive)
                     foreach (var entry in archive.Replace.Concat(archive.Add).Where(e => e.Deflated && e.From is not null)) ZipEdit.Inflate(ReadFile(entry.From!), $"'{entry.From}'");
             }
             catch (GdimmException e)
             {
-                throw new GdimmException($"{Label}: {(op is DeltaOp d ? $"'{d.Patch}' is " : "")}{e.Message}");
+                throw new GdimmException($"{Label}: {patch}{e.Message}");
             }
         }
         // one mod's build steps that are always done, giving one name twice: the plugin can only get one of the files

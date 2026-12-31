@@ -205,11 +205,17 @@ public sealed class GameContext
     /// The path below dir in the spelling that exists there. Windows games don't tell "Mods" from "mods"; Linux does,
     /// and a second folder with other capitals would never be seen by the game.
     /// </summary>
-    public static string ResolveIn(string dir, string relative)
+    /// <param name="newFolders">
+    /// The folders that don't exist yet, as they will be made: the first path through one says how it is spelled, and
+    /// every later one with the same list follows it. So one plan never makes both "Mods" and "mods".
+    /// </param>
+    public static string ResolveIn(string dir, string relative, Dictionary<string, string>? newFolders = null)
     {
         var path = dir;
-        foreach (var part in relative.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        var parts = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < parts.Length; i++)
         {
+            var part = parts[i];
             var exact = Path.Combine(path, part);
             if (!OperatingSystem.IsWindows() && !File.Exists(exact) && !Directory.Exists(exact) && Directory.Exists(path))
             {
@@ -221,15 +227,17 @@ public sealed class GameContext
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
                 if (match is not null) exact = Path.Combine(path, match);
             }
+            if (newFolders is not null && i < parts.Length - 1 && !OperatingSystem.IsWindows() && !Directory.Exists(exact) &&
+                !newFolders.TryAdd(Path.Combine(path, part.ToLowerInvariant()), exact)) exact = newFolders[Path.Combine(path, part.ToLowerInvariant())];
             path = exact;
         }
         return path;
     }
 
-    public string Resolve(TargetPath target)
+    public string Resolve(TargetPath target, Dictionary<string, string>? newFolders = null)
     {
         var root = RootDir(target.Root, out var whyNot) ?? throw new GdimmException(whyNot);
-        var path = ResolveIn(root, target.Rel);
+        var path = ResolveIn(root, target.Rel, newFolders);
         // a link inside the game folder could still lead elsewhere
         var full = Path.GetFullPath(path);
         if (!full.StartsWith(Path.GetFullPath(root) + Path.DirectorySeparatorChar, StringComparison.Ordinal))
