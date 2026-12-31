@@ -259,7 +259,7 @@ public sealed class SelfUpdateTests : IDisposable
     // ---- when it asks
 
     [Fact]
-    public async Task At_start_it_asks_once_a_day_and_by_hand_always()
+    public async Task At_start_it_asks_once_an_hour_at_most_and_by_hand_always()
     {
         _files["/releases/latest"] = Bytes(Json(New));
         var manager = new Manager(Path.Combine(_dir, "home"));
@@ -267,13 +267,13 @@ public sealed class SelfUpdateTests : IDisposable
         async Task<bool> Offers(bool byHand, DateTime when) => (await SelfUpdate.Ask(manager, Running, byHand, when)).Newer is not null;
 
         Assert.True(await Offers(false, now));
-        Assert.False(await Offers(false, now.AddHours(23)));
+        Assert.False(await Offers(false, now.AddMinutes(59)));
         manager = new Manager(Path.Combine(_dir, "home"));      // after closing and starting again
-        Assert.False(await Offers(false, now.AddHours(23)));
+        Assert.False(await Offers(false, now.AddMinutes(59)));
         Assert.Single(_asked);
         Assert.True(await Offers(true, now.AddMinutes(1)));
         Assert.Equal(2, _asked.Count);
-        Assert.True(await Offers(false, now.AddHours(25)));
+        Assert.True(await Offers(false, now.AddMinutes(61)));
         Assert.True(await Offers(false, now.AddDays(-30)));      // the clock was a month ahead
 
         manager.SetOption("check_updates", "false");

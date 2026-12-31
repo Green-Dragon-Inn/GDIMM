@@ -406,7 +406,7 @@ What comes back from a remembered address has to be for the same game. On the co
 plugin's update needs `--trust-plugins` like its first install. Names from a package are cleaned of
 control and direction characters where they are read, because they are now shown from anywhere.
 
-**The manager itself** (0.8.4) is updated from its releases on GitHub. At start, at most once a day,
+**The manager itself** (0.8.4) is updated from its releases on GitHub. At start, at most once an hour (0.8.6; once a day before, which missed a release that came out later the same day),
 and when the player asks, it sends one plain request with nothing in it but the program's name and
 version. A newer release is a notice; nothing is downloaded or replaced without a click. The place
 the files come from is not trusted: an updater that believes its server installs whatever somebody

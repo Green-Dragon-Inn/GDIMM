@@ -155,7 +155,7 @@ public static class SelfUpdate
     const string AskedOption = "manager_asked", LeftOption = "manager_left";
 
     /// <summary>
-    /// The same for the window. At start it asks only with "Check for updates on start" on, once a day, and says nothing of
+    /// The same for the window. At start it asks only with "Check for updates on start" on, at most once an hour, and says nothing of
     /// a version the player has left. When the player asks, none of that counts.
     /// </summary>
     public static async Task<(ManagerRelease? Newer, string? Problem)> Ask(Manager manager, string running, bool byHand, DateTime now)
@@ -164,7 +164,7 @@ public static class SelfUpdate
         {
             if (manager.Option("check_updates", "true") != "true") return (null, null);
             // a time that is still to come is from a clock that was wrong
-            if (long.TryParse(manager.Option(AskedOption, ""), out var asked) && now.Ticks - asked is >= 0 and < TimeSpan.TicksPerDay) return (null, null);
+            if (long.TryParse(manager.Option(AskedOption, ""), out var asked) && now.Ticks - asked is >= 0 and < TimeSpan.TicksPerHour) return (null, null);
         }
         try { manager.SetOption(AskedOption, now.Ticks.ToString()); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or GdimmException)

@@ -280,7 +280,7 @@ public partial class MainWindow
                 Render();
             }, 200)));
         page.Children.Add(Ui.SetRow("Advanced details", "Show file paths, build IDs and sizes, across the app. Leave off for a simpler view.", Ui.Switch(_adv, SetAdvanced)));
-        page.Children.Add(Ui.SetRow("Check for updates on start", "Looks for newer versions of your mods each time the manager opens, and once a day for a newer version of the manager itself. Only mods that name an address for their updates are asked about; the manager's own releases are on GitHub.",
+        page.Children.Add(Ui.SetRow("Check for updates on start", "Looks for newer versions of your mods each time the manager opens, and for a newer version of the manager itself (that at most once an hour). Only mods that name an address for their updates are asked about; the manager's own releases are on GitHub.",
             Ui.Switch(_manager.Option("check_updates", "true") == "true", on => _manager.SetOption("check_updates", on ? "true" : "false"))));
 
         page.Children.Add(Ui.SetRow("Older versions of mods", "How much room each mod's older versions may take. The version in use, the newest, the one before it and the ones you pinned are always kept.",
