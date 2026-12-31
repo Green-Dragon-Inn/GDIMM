@@ -135,7 +135,12 @@ public partial class MainWindow : Window
         var files = args.Where(a => !a.StartsWith('-')).ToList();
         Render();
         if (files.Count > 0) Dispatcher.UIThread.Post(async () => await AddFiles(files));
-        else if (_manager.Option("check_updates", "true") == "true") Dispatcher.UIThread.Post(async () => await CheckUpdates(quiet: true));
+        else if (_manager.Option("check_updates", "true") == "true")
+        {
+            Dispatcher.UIThread.Post(async () => await CheckUpdates(quiet: true));
+            Dispatcher.UIThread.Post(async () => await LookForManager(byHand: false));
+        }
+        ClearAfterUpdate();
     }
 
     internal Manager Manager => _manager;
@@ -481,13 +486,16 @@ public partial class MainWindow : Window
     /// <summary>A newer (or other) build was put where this manager was started from. It has to be started again: see ProgramFile.</summary>
     void CheckProgramFile()
     {
-        if (TopNotice.IsVisible || !ProgramFile.Replaced) return;
+        if (_replacedShown || _updating || !ProgramFile.Replaced) return;
+        _replacedShown = true;      // more urgent than a newer version, which may have been offered in the same place
         var text = Ui.Column(0,
             Ui.Text("The manager was replaced by another version while this window was open.", "b"),
             Ui.Text(ProgramFile.CanRestart ? "Start it again to use the new one. Until then, parts of this window can fail." : "Close this window and open the manager again. Until then, parts of this window can fail.", "cap"));
         TopNotice.Content = ProgramFile.CanRestart ? Ui.Info("warn", "warn", text, Ui.Btn("Start again", classes: "accent", click: Restart)) : Ui.Info("warn", "warn", text);
         TopNotice.IsVisible = true;
     }
+
+    bool _replacedShown;
 
     void Restart()
     {

@@ -105,6 +105,10 @@ The releases are at <https://github.com/Green-Dragon-Inn/GDIMM/releases>. Player
 `GDIMM-<version>-windows.zip` or `GDIMM-<version>-linux.tar.gz`: one program, nothing to install. Mod makers
 take the `modkit` for their system as well: the command line, the guides, the examples and the plugin API.
 
+The manager tells you when there is a newer version and, if you click *Update now*, replaces itself and starts
+again; it accepts only releases signed with our key. *Check for updates on start* in Settings turns the looking off,
+and `gdimm-cli update-check` looks from the command line (the mod kit doesn't update itself).
+
 ## Licence
 
 MIT: see [LICENSE](LICENSE). Mods and plugins are their authors' own.

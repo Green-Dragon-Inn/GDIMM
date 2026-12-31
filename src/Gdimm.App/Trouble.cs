@@ -48,6 +48,11 @@ static class ProgramFile
         }
     }
 
+    /// <summary>The published program, which an update can take the place of; not one that runs from a build folder.</summary>
+#pragma warning disable IL3000      // that it is empty inside the one file is what is asked
+    public static bool CanUpdate => SelfUpdate.CanReplace(Location, typeof(ProgramFile).Assembly.Location);
+#pragma warning restore IL3000
+
     public static bool CanRestart => Location is not null && File.Exists(Location);
 
     public static bool Restart()

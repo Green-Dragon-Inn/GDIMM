@@ -15,6 +15,8 @@ static class Program
           gdimm-cli games                      the games on this PC that have mods in the list
           gdimm-cli add FILE...                add mods (.gdimod files, or a zip of them) and plugins (.gdiplugin)
           gdimm-cli updates [--install]        look for newer versions of your mods and plugins; with --install, get them
+          gdimm-cli update-check               whether there is a newer GDIMM, and where. It only looks. Ends with 0 when
+                                               there is none, 1 when there is one, 2 when it couldn't tell
           gdimm-cli list [GAME]                the mods and whether each is on
           gdimm-cli on GAME ID...              switch mods on and apply
           gdimm-cli off GAME ID...             switch mods off and apply
@@ -90,6 +92,7 @@ static class Program
             switch (command)
             {
                 case "version": Console.WriteLine($"gdimm-cli {ManagerInfo.Shown}, package format {ManagerInfo.Format}"); return 0;
+                case "update-check": return UpdateCheck();
                 case "init": return Init(args);
                 case "pack": return Pack(args);
                 case "desktop-entry": return MenuEntry(Flag(args, "--remove"));
@@ -348,6 +351,20 @@ static class Program
 
     static string[] Fingerprints(IReadOnlyList<AppliedMod> applied) =>
         [$"{Fingerprint.AllLabel}:    {Fingerprint.OfAll(applied)}", $"{Fingerprint.MultiplayerLabel}: {Fingerprint.Of(applied)}"];
+
+    static int UpdateCheck()
+    {
+        Console.WriteLine($"This is GDIMM {ManagerInfo.Shown}.");
+        var (newer, problem) = SelfUpdate.Look(ManagerInfo.Version).GetAwaiter().GetResult();
+        if (problem is not null)
+        {
+            Console.Error.WriteLine("note: " + problem);
+            Console.WriteLine("Couldn't tell whether there is a newer version.");
+            return 2;
+        }
+        Console.WriteLine(newer is null ? "No newer version is known." : $"GDIMM {newer.Version} is out: {newer.Page}");
+        return newer is null ? 0 : 1;
+    }
 
     static int CheckUpdates(Manager manager, bool install)
     {

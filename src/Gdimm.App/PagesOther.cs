@@ -278,7 +278,7 @@ public partial class MainWindow
                 Render();
             }, 200)));
         page.Children.Add(Ui.SetRow("Advanced details", "Show file paths, build IDs and sizes, across the app. Leave off for a simpler view.", Ui.Switch(_adv, SetAdvanced)));
-        page.Children.Add(Ui.SetRow("Check for updates on start", "Looks for newer versions of your mods each time the manager opens. Only mods that name an address for their updates are asked about.",
+        page.Children.Add(Ui.SetRow("Check for updates on start", "Looks for newer versions of your mods each time the manager opens, and once a day for a newer version of the manager itself. Only mods that name an address for their updates are asked about; the manager's own releases are on GitHub.",
             Ui.Switch(_manager.Option("check_updates", "true") == "true", on => _manager.SetOption("check_updates", on ? "true" : "false"))));
 
         page.Children.Add(Ui.SetRow("Older versions of mods", "How much room each mod's older versions may take. The version in use, the newest, the one before it and the ones you pinned are always kept.",
@@ -349,7 +349,9 @@ public partial class MainWindow
         page.Children.Add(Ui.Text("About", "h2"));
         var system = OperatingSystem.IsWindows() ? "Windows" : "Linux";
         page.Children.Add(Ui.SetRow("Green Dragon Inn Mod Manager " + ManagerInfo.Shown, $"Reads mod format {ManagerInfo.Format} and plugin format {ManagerInfo.PluginFormat} · {system} {System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant()}",
-            Ui.Btn("Open the manager's folder", "folder", click: () => OpenFolder(_manager.Home))));
+            Ui.Row(8,
+                Ui.Btn("Look for a newer version", "refresh", click: async () => await LookForManager(byHand: true)),
+                Ui.Btn("Open the manager's folder", "folder", click: () => OpenFolder(_manager.Home)))));
         return page;
     }
 }

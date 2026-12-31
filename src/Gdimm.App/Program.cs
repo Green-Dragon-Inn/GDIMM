@@ -20,6 +20,14 @@ public class App : Application
 static class Program
 {
     [STAThread]
-    public static void Main(string[] args) =>
+    public static void Main(string[] args)
+    {
+        // asked by an older manager that is about to put this one in its place (SelfUpdate.TryOut), so without a window
+        if (args is ["--version"])
+        {
+            Console.WriteLine(Gdimm.Core.ManagerInfo.Version);
+            return;
+        }
         AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime(args);
+    }
 }

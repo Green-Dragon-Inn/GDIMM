@@ -97,6 +97,13 @@ mkdir dist; copy out\MyPlugin.dll dist\; copy plugin.json dist\
 .\gdimm-cli.exe pack dist
 ```
 
+## Keeping the kit current
+
+`gdimm-cli` doesn't update itself. Before starting on a mod, and always when an agent does the work
+for you, run `.\gdimm-cli.exe update-check`: it says which version this is and whether a newer one is
+out. An older kit packs mods without the newer checks and steps, and a mod made with a newer kit may
+need `"min_manager"` for players who haven't updated (`pack` says when).
+
 ## Which build this is
 
 `.\gdimm-cli.exe version` says it, with the commit it was made from. The same is at the right of the

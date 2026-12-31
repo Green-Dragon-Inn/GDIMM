@@ -384,9 +384,26 @@ reads it. `gdimm-cli feed FOLDER` writes one.
   share. No API of any one site is used.
 - The manager only ever fetches files. It sends nothing about the player or their games.
 - A download is announced, fetched and installed in three steps the player sees, and the new version
-  goes into the game only with Apply. Nothing updates itself.
+  goes into the game only with Apply. No mod updates itself.
 - There is no catalogue and no searching for mods. Finding a mod is still someone sending a file;
   the feed is for the second version of it.
+
+**The manager itself** (0.8.4) is updated from its releases on GitHub. At start, at most once a day,
+and when the player asks, it sends one plain request with nothing in it but the program's name and
+version. A newer release is a notice; nothing is downloaded or replaced without a click. The place
+the files come from is not trusted: an updater that believes its server installs whatever somebody
+who took the server over puts there. So SHA256SUMS.txt has to be signed (RSA-3072, PSS, SHA-256) with
+a key whose public half is built in (ReleaseKeys.cs) and whose private half is on the release makers'
+own PCs and never on GitHub; `scripts/release.sh` signs, and refuses to publish without the key. The
+version and the archive's hash are taken from that signed list, and a version that isn't newer than
+the running one is never installed. It talks only to GitHub's own hosts, over https, and follows no
+redirect elsewhere. The new program is started once, only to say its version, before it takes the old
+one's place. On Linux it is renamed over the old one; on Windows the running one is renamed aside
+first and removed at the next start. If anything fails, the old one is put back. It waits for an
+Apply to end. What stays possible for someone who takes over the repository is hiding a release, or
+offering an older signed one that is still newer than the player's; a stolen key defeats all of it,
+and a key is replaced by a release that knows both the old and the new one. The command line in the
+mod kit doesn't update itself: `gdimm-cli update-check` says whether a newer kit is out.
 
 ## The window
 
