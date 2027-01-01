@@ -99,7 +99,7 @@ public partial class MainWindow
         box.Classes.Add("pic");
         RenderOptions.SetBitmapInterpolationMode(box, BitmapInterpolationMode.HighQuality);
         var words = new Panel { Margin = new Thickness(8) };
-        if (picture is null) words.Children.Add(new TextBlock { Text = Ui.Initials(name), FontSize = 22, FontWeight = SystemText.Bold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(4, 0, 0, 2) });
+        if (picture is null) words.Children.Add(new TextBlock { Text = Ui.Initials(name), FontSize = 22, LineHeight = double.NaN, FontWeight = SystemText.Bold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(4, 0, 0, 2) });
         if (over is not null) words.Children.Add(over);
         if (words.Children.Count > 0) box.Child = words;
         return new BannerBox { Child = box, ClipToBounds = true };

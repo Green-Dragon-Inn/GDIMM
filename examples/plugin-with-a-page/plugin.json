@@ -1,0 +1,13 @@
+{
+  "format": "gdimm-plugin-1",
+  "id": "example.tools",
+  "name": "Example tools",
+  "version": "0.1.0",
+  "authors": ["you"],
+  "description": "The example from the mod kit: starts a pretend game, keeps notes, counts files.",
+  // a game that isn't on Steam has an id. For one on Steam: "steam_appid": 12810 in its place
+  "game": { "id": "example-game", "name": "The Example Game", "probe": ["ExampleGame.bat", "ExampleGame.sh"] },
+  "assembly": "ExamplePlugin.dll",
+  "type": "ExamplePlugin.Plugin",
+  "min_manager": "0.9.0"
+}

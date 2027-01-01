@@ -135,7 +135,25 @@ public class HoldTests
         File.Delete(Path.Combine(game.Dir, "engine.dll"));
         Assert.Single(game.Plan().Held);
         game.Apply();
-        Assert.False(game.Exists("engine.dll"));
+        Assert.Equal("engine v1", game.Read("engine.dll"));      // who took it away isn't known: what was saved goes back, so that nothing is lost
+    }
+
+    [Fact]
+    public void When_Steam_doesnt_say_when_it_updated_nothing_says_that_the_update_wrote_the_file()
+    {
+        using var game = new SteamGame("1") { Ago = null };
+        game.Update("1");
+        game.Write("engine.dll", "engine v1");
+        game.Add("a.mod", "1.0.0", CopyAll, "", ("files/engine.dll", "modded engine"));
+        game.Apply("a.mod");
+        game.Update("2", ("engine.dll", "engine v2"));
+        var plan = game.Plan();
+        Assert.Empty(plan.Held);
+        Assert.Contains(plan.Notes, n => n.Contains("counts as the game's own"));
+        game.Apply();
+        Assert.Equal("modded engine", game.Read("engine.dll"));
+        game.Apply([]);
+        Assert.Equal("engine v2", game.Read("engine.dll"));
     }
 
     [Fact]
@@ -268,9 +286,8 @@ public class HoldTests
         game.Add("a.mod", "1.0.0", CopyAll, "", ("files/settings.cfg", "modded settings"), ("files/extra.dll", "extra"));
         game.Apply("a.mod");
         // an update that touches nothing of the mod's, finished an hour ago; then the game saves its settings on the way out
+        game.Ago = TimeSpan.FromHours(1);
         game.Update("2");
-        var manifest = Directory.GetFiles(Path.Combine(game.Box.Root, "steam", "steamapps"), "appmanifest_*.acf").Single();
-        File.WriteAllText(manifest, File.ReadAllText(manifest).Replace("\"buildid\"", $"\"LastUpdated\" \"{DateTimeOffset.UtcNow.AddHours(-1).ToUnixTimeSeconds()}\" \"buildid\""));
         game.Write("settings.cfg", "saved by the game");
         Assert.Empty(game.Plan("a.mod").Held);
 
@@ -526,6 +543,8 @@ public class HoldTests
         public string Dir => Path.Combine(Steam, "steamapps", "common", "Some Game");
         /// <summary>More for the mods' "game" part.</summary>
         public string Tested { get; set; } = "";
+        /// <summary>How long ago Steam finished the next Update, as its record says; null: the record doesn't say.</summary>
+        public TimeSpan? Ago { get; set; } = TimeSpan.Zero;
 
         public SteamGame(string build)
         {
@@ -539,8 +558,9 @@ public class HoldTests
 
         public void Update(string build, params (string File, string Text)[] files)
         {
+            var finished = Ago is { } ago ? $"\"LastUpdated\" \"{(DateTimeOffset.UtcNow - ago).ToUnixTimeSeconds()}\"" : "";
             File.WriteAllText(Path.Combine(Steam, "steamapps", "appmanifest_556.acf"),
-                $$""" "AppState" { "appid" "556" "name" "Some Game" "installdir" "Some Game" "buildid" "{{build}}" } """);
+                $$""" "AppState" { "appid" "556" "name" "Some Game" "installdir" "Some Game" {{finished}} "buildid" "{{build}}" } """);
             foreach (var (file, text) in files) Write(file, text);
         }
 

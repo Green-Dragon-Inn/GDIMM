@@ -3,6 +3,15 @@ namespace Gdimm.Plugins;
 /// <summary>
 /// A plugin adds pages of tools to one game in the manager. The class named in plugin.json implements this
 /// and has a constructor without parameters.
+///
+/// Its life: the manager makes one of it and asks it for its pages once. Both are kept until a newer build takes the
+/// plugin's place, the player reloads it or removes it: then <see cref="IDisposable.Dispose"/> is called on every page and on the
+/// plugin, where they have it. It is not called when the manager is closed.
+///
+/// When the game isn't found any more (its folder was moved, a drive is away), the pages go out of the list, and nothing is
+/// called: no Dispose, and no Build while it is away. When the game is found again the same pages are back, with the state they had.
+/// Until then <see cref="IPluginHost.Game"/> says what it said last; afterwards it may be another folder. The manager doesn't
+/// notice at once that a folder went away, so Build, a handler and a timer that read the game's files have to be ready for that.
 /// </summary>
 public interface IPlugin
 {
@@ -114,8 +123,19 @@ public interface IPluginPage
     string Title { get; }
 
     /// <summary>
-    /// What the page shows right now. Called when the page is opened and after every <see cref="IPluginHost.Refresh"/>:
-    /// keep the state in the plugin and describe it here, rather than changing a page that was built before.
+    /// What the page shows right now: keep the state in the plugin and describe it here, rather than changing a page that
+    /// was built before. While the page shows, it is called
+    /// - when the page is opened, and again each time the player comes back to it;
+    /// - after a handler of one of the page's own controls (a button, an input) has returned; for a button with a Task, when
+    ///   the Task is done;
+    /// - after <see cref="IPluginHost.Refresh"/> and <see cref="IPluginHost.Say"/>;
+    /// - after the manager has noticed that the game's folder, its prefix or its mods changed, and when the player comes back to the
+    ///   manager's window from another program.
+    /// Several of these at once make one call, and there can be more calls than these: it only describes, and it is quick.
+    /// So a handler needs no Refresh of its own at its end. It is for what changes at another time (a timer, a step of a
+    /// longer work), with one difference: after a handler alone, the box the player is typing in keeps what was typed,
+    /// even if Value says something else; after a Refresh it shows Value. (Before 0.9.0 only opening the page,
+    /// Refresh and Say were sure to call it: a plugin for older managers, too, calls Refresh.)
     /// </summary>
     View Build();
 }
@@ -144,18 +164,48 @@ public sealed record GameMod(string Id, string Name, string Version, bool On, st
     public bool Held => HeldBecause is not null;
     /// <summary>For a mod that is held, what the manager tells the player about it: whole sentences, with the mod's name. Otherwise null.</summary>
     public string? HeldBecause { get; init; }
+
+    // ---- since 0.9.0: "min_manager": "0.9.0"
+
+    /// <summary>
+    /// The files this mod has in the game now, put there or changed by it, as the manager shows them: "{game}/maps/a.map",
+    /// "{documents}/My Game/a.ini", in the spelling they have on disk. Empty when it isn't in the game. What is in a folder of the game
+    /// and in no mod's Files is the game's own or the player's. For a whole path, give <see cref="IPluginHost.PathOf"/> what comes after "{game}/".
+    /// </summary>
+    public IReadOnlyList<string> Files { get; init; } = [];
+
+    /// <summary>As before there was <see cref="Files"/>, which doesn't count here: a plugin can go on comparing what it is told now with what it was told before.</summary>
+    public bool Equals(GameMod? other) => other is not null && (Id, Name, Version, On, VersionInGame, HeldBecause) == (other.Id, other.Name, other.Version, other.On, other.VersionInGame, other.HeldBecause);
+    public override int GetHashCode() => HashCode.Combine(Id, Version, On, VersionInGame);
 }
 
-/// <summary>What the manager does for a plugin. All of it is called from the window's own thread, as the callbacks are.</summary>
+/// <summary>
+/// What the manager does for a plugin. All of it is called from the window's own thread, as the callbacks are: while a
+/// handler or Build is at work, the whole window stands still. What takes longer than a moment belongs in a Task (a button
+/// takes an async handler), and <see cref="Post"/> brings what it found back to the window. A handler that holds the window
+/// up for more than a second is written down in the manager's errors.log, by the plugin's name and the control's.
+/// </summary>
 public interface IPluginHost
 {
+    /// <summary>
+    /// The game as it is known now; its GameDir is the game's folder itself (for a file in it there is <see cref="PathOf"/>). The player
+    /// can choose another folder or prefix at any time: ask when it is needed, and don't keep the answer.
+    /// </summary>
     GameFacts Game { get; }
-    /// <summary>A folder of the plugin's own, for its settings. It exists.</summary>
+    /// <summary>
+    /// A folder of the plugin's own, for its settings. It exists. It is "plugin-data/(the plugin's id)" in the manager's folder, apart from
+    /// the plugin's own files: it stays as it is when the plugin is updated, and when it is removed, too, so a plugin that is
+    /// added again finds its settings. Nothing but the plugin ever clears it.
+    /// </summary>
     string DataDir { get; }
     string PluginVersion { get; }
     string ManagerVersion { get; }
 
-    /// <summary>Shows a line to the player: what just happened, or what went wrong.</summary>
+    /// <summary>
+    /// Shows a line to the player: what just happened, or what went wrong. It is in the bar under the page, where it moves nothing, until the
+    /// player closes it or goes to another page, or the next one takes its place. While another page than one of the
+    /// plugin's shows, it is only in the line at the window's bottom, for a few seconds.
+    /// </summary>
     void Say(string text, bool problem = false);
     /// <summary>Draws the page again from <see cref="IPluginPage.Build"/>. The input the player is typing in keeps its cursor.</summary>
     void Refresh();
@@ -172,13 +222,14 @@ public interface IPluginHost
     void CloseDialog();
 
     /// <summary>
-    /// Starts one of the game's programs the way this PC needs it. Use this and not Process.Start: on Linux a Windows
+    /// Starts one of the game's programs the way this PC needs it: a Windows program, and the native program or script of a
+    /// game's Linux version just as well. Use this and not Process.Start: on Linux a Windows
     /// program runs inside Wine or Proton, in the game's own prefix, and the manager knows which. A plugin that was
     /// written on Windows then starts the game on Linux too, without knowing anything about either.
     /// Throws with a sentence for the player when the program can't be started here (the file isn't there, the game's
     /// Wine prefix isn't chosen yet, Wine isn't installed).
     /// </summary>
-    /// <param name="program">The program: a path from the game's folder ("bin/game.exe"), or a whole path. An .exe, or a .bat.</param>
+    /// <param name="program">The program: a path from the game's folder ("bin/game.exe"), or a whole path. An .exe or a .bat; for a Linux game also its own program ("bin/linux_x64/game") or a .sh, which needs its permission to run.</param>
     /// <param name="arguments">What comes after the program's name, one entry each: no quoting needed.</param>
     /// <param name="environment">Environment variables for the program, on top of the manager's own.</param>
     /// <returns>The running program, to wait for or to forget.</returns>
@@ -207,7 +258,7 @@ public interface IPluginHost
     string MultiplayerFingerprint => throw new NotSupportedException("This host doesn't know the game's mods.");
 
     /// <summary>
-    /// The whole path of something in the game's folder: "data/options.ini". On Linux it is given in the spelling it has on
+    /// The whole path of something below the game's folder: "data/options.ini". (The folder itself is Game.GameDir.) On Linux it is given in the spelling it has on
     /// disk (Data/Options.INI), which a Windows game doesn't care about and Linux does. It doesn't have to exist.
     /// Throws when the path leads out of the game's folder.
     /// </summary>
@@ -238,6 +289,21 @@ public interface IPluginHost
     /// player, and helps when something goes wrong. Ask a player for that file. What a plugin throws is written there anyway.
     /// </summary>
     void Log(string text) => throw new NotSupportedException("This host has no log.");
+
+    // ---- since 0.9.0: a plugin that uses any of these says "min_manager": "0.9.0" in its plugin.json.
+
+    /// <summary>
+    /// Shows a folder in the system's file manager: a whole path, or one from the game's folder ("maps"). Only a folder that is there: for
+    /// anything else, a program or a document too, it throws with a sentence for the player and opens nothing.
+    /// </summary>
+    void OpenFolder(string path) => throw new NotSupportedException("This host can't open folders.");
+
+    /// <summary>
+    /// Takes the player from the plugin's page to this game's page of mods, where the switches and Apply are: for a page that says "apply your mods
+    /// first". It only leads there; what is switched on and applied is the player's to decide, and a plugin can't do it.
+    /// It happens after the handler has returned, and does nothing when none of the plugin's pages shows. What was said with Say stays behind with the page.
+    /// </summary>
+    void ShowMods() => throw new NotSupportedException("This host can't show the game's mods.");
 }
 
 public sealed class View
@@ -285,6 +351,7 @@ public sealed class TextInput(string id, string value, Action<string> changed) :
     public string? Placeholder { get; init; }
     /// <summary>More than 1 makes a box of that many lines.</summary>
     public int Lines { get; init; } = 1;
+    /// <summary>In the fixed-width face, for codes and paths.</summary>
     public bool Mono { get; init; }
     public int Width { get; init; }
     public int MaxLength { get; init; }
@@ -338,7 +405,10 @@ public sealed class Button : Item
         };
     }
 
-    /// <summary>For work that takes a while: the button is greyed until the task is done, and what it throws is shown to the player.</summary>
+    /// <summary>
+    /// For work that takes a while: the button is greyed until the task is done, and what it throws is shown to the player. What comes before the
+    /// first await that really waits still holds the window up: put heavy work into Task.Run.
+    /// </summary>
     public Button(string label, Func<Task> clicked)
     {
         Label = label;

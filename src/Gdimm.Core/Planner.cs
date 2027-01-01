@@ -102,6 +102,12 @@ public sealed class Plan
     internal Dictionary<string, OverrideEntry> NewOverrides { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Originals that were worked out instead of found in the game, by hash: Apply stores them with the others.</summary>
     internal Dictionary<string, byte[]> NewOriginals { get; } = [];
+    /// <summary>The files whose saved original is dropped without going back into the game, as they were on record: Apply keeps those originals in SetAsideDir.</summary>
+    internal List<FileEntry> Dropped { get; } = [];
+    /// <summary>Where such originals of this game go.</summary>
+    public required string SetAsideDir { get; init; }
+    /// <summary>After Apply: where the originals are that it set aside.</summary>
+    public IReadOnlyList<string> Kept { get; internal set; } = [];
     /// <summary>The files (by key) that get the permission to run, on Linux.</summary>
     internal HashSet<string> Executables { get; } = new(StringComparer.Ordinal);
     internal bool AppliedChanged { get; set; }
@@ -417,13 +423,15 @@ public static class Planner
     /// <param name="knownNames">The names of mods that are in the list but off, so a message can say "needs GOME Mod Loader" instead of its id.</param>
     /// <param name="sameGame">Turns a game's key into the one it is kept under, for mods that name the same game differently.</param>
     /// <param name="ranked">The mods the player has ranked, highest first: whose is used when they bring the same thing differently.</param>
-    public static Plan Build(GameContext ctx, GameState state, IReadOnlyList<EnabledMod> enabled, HashCache hashes, IReadOnlyDictionary<string, string>? knownNames = null,
+    /// <param name="setAside">Where originals go that nothing puts back (Plan.Dropped).</param>
+    /// <param name="knownBuild">The game's build when its files were last seen to be as the manager left them (Holds.Updated).</param>
+    public static Plan Build(GameContext ctx, GameState state, IReadOnlyList<EnabledMod> enabled, HashCache hashes, string setAside, string? knownBuild, IReadOnlyDictionary<string, string>? knownNames = null,
         Func<string, string>? sameGame = null, Func<string, string, FileMaker?>? makers = null,
         Func<string, string, (Gdimm.Plugins.IFileBuilder Builder, string Build)?>? builders = null, Func<string, PluginInfo?>? plugins = null,
         IReadOnlyList<string>? ranked = null)
     {
         var mods = Order(enabled);
-        var plan = new Plan { Context = ctx, NewApplied = [.. mods.Select(m => m.ToApplied())] };
+        var plan = new Plan { Context = ctx, SetAsideDir = setAside, NewApplied = [.. mods.Select(m => m.ToApplied())] };
         void Block(ProblemKind kind, string message, params string[] modIds) => plan.Problems.Add(new Problem(Severity.Blocking, message, modIds, kind));
         plan.StateStamp = state.Stamp;
         if (state.Busy) Block(ProblemKind.NotReady, $"Another GDIMM (a window, or the command line) is applying mods to {ctx.Game.Name} right now. Wait until it is done, then look again.");
@@ -627,9 +635,9 @@ public static class Planner
             Content AsItIs() => now is null ? new Absent() : new OnDisk(path, now.Value.Sha, now.Value.Size);
             if (known is null) return AsItIs();
             // changed since the last Apply: the same rules as below, file by file
-            if (!known.Config && (now?.Sha ?? "") != known.DeployedSha && now?.Sha != known.Original?.Sha256)
+            if (!known.Config && now is not null && now.Value.Sha != known.DeployedSha && now.Value.Sha != known.Original?.Sha256)
             {
-                if (now is not null && WithoutIniKeys(known, path) is { } without) return without;
+                if (WithoutIniKeys(known, path) is { } without) return without;
                 return AsItIs();
             }
             if (known.Original is null) return new Absent();
@@ -690,6 +698,23 @@ public static class Planner
                 [with, found.Build, .. job.Files.Select(f => f.Name + "\t" + f.Sha256), "from", .. read.Select(r => r.Key.ToLowerInvariant() + "\t" + r.Value), "to", .. writes.Select(w => w.ToLowerInvariant())]));
             var group = new BuildGroup { PluginId = pluginId, PluginName = pluginName, Name = name, Builder = found.Builder, Job = job, Mods = who, Writes = writes, Recipe = recipe };
             foreach (var file in writes) ChainOf(new TargetPath("game", file)).Steps.Add(new Built(who[0], group, file));
+        }
+
+        // a file that a game update brought: what was there before is the game's old version, which nobody needs. An update only
+        // writes Steam's own files, so one that isn't on Steam's list was written by the game before the update came, and what was
+        // under the mod there can be the player's. Without the list nobody knows whose it is, and then it is kept
+        SteamFiles? steams = null;
+        var looked = false;
+        bool BroughtByUpdate(FileEntry file, string path)
+        {
+            if (file.Root != "game" || !Gdimm.Core.Holds.Updated(ctx, knownBuild) || !Gdimm.Core.Holds.ByUpdate(ctx, path)) return false;
+            if (!looked && ctx.Game.SteamAppId is { } appId)
+            {
+                looked = true;
+                try { steams = SteamFiles.Of(appId, ctx.GameDir); }
+                catch (Exception e) when (e is GdimmException or IOException or UnauthorizedAccessException) { }
+            }
+            return steams?.Files.ContainsKey(file.Rel) == true;
         }
 
         // ---- file by file: what is there, what should be there, what to do about it
@@ -762,6 +787,8 @@ public static class Planner
                     plan.Notes.Add($"{entry.Shown} is the game's own file again (Steam's \"Verify integrity\" does that).");
                 else if (entry.Original is null && disk is null)
                     plan.Notes.Add($"{entry.Shown} is gone. Something outside GDIMM deleted it; antivirus programs do that to mod files.");
+                else if (disk is null && File.Exists(GameState.BackupFile(ctx, entry.Original!.Sha256)))
+                    plan.Notes.Add($"{entry.Shown} is gone. Something outside GDIMM deleted it. What was there before the mods is saved all the same, {(chain is null ? "and Apply puts it back" : "and comes back when the mods go; until then Apply puts the mods' file there again")}.");
                 else if (disk is not null && WithoutIniKeys(entry, abs) is { } without)
                 {
                     plan.Notes.Add($"{entry.Shown} was changed outside GDIMM (games save their settings like that). Those changes are kept; a value or line that a mod sets is the mod's for as long as the mod is on.");
@@ -771,7 +798,10 @@ public static class Planner
                 }
                 else
                 {
-                    plan.Notes.Add($"{entry.Shown} was changed outside GDIMM (a game update?). The file as it is now counts as the game's own from here on.");
+                    var before = entry.Original is { } saved && File.Exists(GameState.BackupFile(ctx, saved.Sha256));
+                    var old = before && BroughtByUpdate(entry, abs);
+                    if (before && !old) plan.Dropped.Add(entry);
+                    plan.Notes.Add($"{entry.Shown} was changed outside GDIMM (a game update?). The file as it is now counts as the game's own from here on.{(old ? " Its previous version was the game's own before the update and is not kept." : before ? $" What was there before the mods isn't thrown away: Apply moves it to {setAside}" : "")}");
                     entry = entry with { Original = disk is null ? null : new OriginalInfo(disk.Value.Sha, disk.Value.Size) };
                 }
             }
@@ -1058,6 +1088,9 @@ public static class Planner
                 continue;
             }
             finals[key] = (current, originalInfo?.Sha256 ?? "");
+            // a file for the player to edit that was there before the mod ever was: the mod's own isn't in the game, and nothing else shows that
+            if (entry is null && config && current is OnDisk && putBy is not null && ShaOf(current) != putSha)
+                plan.Notes.Add($"{target} was there already and is for the player to edit, so it was left as it is. {putBy.Manifest.Name}'s own version of it is not in the game.");
 
             var wantedSha = ShaOf(current);
             var wantsOriginal = chain is null || wantedSha == (originalInfo?.Sha256 ?? "");
@@ -1318,7 +1351,8 @@ public static class Planner
     {
         if (state.LostPrefix is { } lost)
         {
-            plan.Notes.Add($"The Wine prefix the mods were put into is gone ({lost}), so what they had changed in it is off the record. {(ctx.PrefixDir is null ? "" : $"From here on it is {ctx.PrefixDir}.")}".TrimEnd());
+            plan.Notes.Add($"The Wine prefix the mods were put into is gone ({lost}), so what they had changed in it is off the record. {(ctx.PrefixDir is null ? "" : $"From here on it is {ctx.PrefixDir}.")}{(state.Lost.Count == 0 ? "" : $" What was there before the mods ({string.Join(", ", state.Lost.Select(f => f.Shown))}) isn't thrown away: Apply moves it to {plan.SetAsideDir}")}".TrimEnd());
+            plan.Dropped.AddRange(state.Lost);
             plan.AppliedChanged = true;
         }
         if (InOtherPrefix(ctx, state) is not { } elsewhere) return;

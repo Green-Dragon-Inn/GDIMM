@@ -26,6 +26,7 @@ public sealed class PluginInfo
     public required string TypeName { get; init; }
     public ModVersion? MinManager { get; init; }
     public string? Updates { get; init; }
+    public string? Homepage { get; init; }
     /// <summary>The folder (an installed or unpacked plugin) or the .gdiplugin file.</summary>
     public required string Location { get; init; }
     public required IReadOnlyDictionary<string, PayloadFile> Files { get; init; }
@@ -95,6 +96,11 @@ public sealed class PluginInfo
         if (making)
         {
             KnownKeys.Check(root, plugin: true, reader.Error);
+            KnownKeys.CheckMinManager(minManager, reader.Error);
+            // these are only read for the player to see, and a finished plugin gets away with them
+            reader.Str(root, "description", "");
+            reader.StrList(root, "authors", "");
+            reader.Str(root, "homepage", "");
             if (reader.Str(root, "updates", "") is { } feed && !Uri.TryCreate(feed, UriKind.Absolute, out _)) reader.Error("updates", "must be the full address of a feed file, like https://example.org/mods/feed.json");
         }
         if (reader.Errors.Count > 0)
@@ -106,7 +112,7 @@ public sealed class PluginInfo
         return new PluginInfo
         {
             Id = id, Name = Manifest.Clean(name), Version = version!, Authors = reader.StrList(root, "authors", ""), Description = reader.Str(root, "description", "") ?? "",
-            Game = game!, AssemblyFile = cleanAssembly!, TypeName = type!, MinManager = minManager, Updates = reader.Str(root, "updates", ""),
+            Game = game!, AssemblyFile = cleanAssembly!, TypeName = type!, MinManager = minManager, Updates = reader.Str(root, "updates", ""), Homepage = reader.Str(root, "homepage", ""),
             Location = location, Files = files, ContentHash = Hashing.Sha256Text(hash.ToString()),
         };
     }

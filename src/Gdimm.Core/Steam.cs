@@ -90,8 +90,7 @@ public static class Steam
     public static IReadOnlyList<string> Roots()
     {
         var candidates = new List<string>();
-        var fromEnvironment = Environment.GetEnvironmentVariable("GDIMM_STEAM_ROOTS");
-        if (!string.IsNullOrEmpty(fromEnvironment)) candidates.AddRange(fromEnvironment.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries));
+        if (Pretend.Steam is { } fromEnvironment) candidates.AddRange(fromEnvironment.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries));
         else if (OperatingSystem.IsWindows())
         {
             candidates.AddRange(RegistryRoots());

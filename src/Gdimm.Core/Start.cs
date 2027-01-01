@@ -51,6 +51,10 @@ public static class GameStart
     {
         var path = Path.IsPathRooted(program) ? program : GameContext.ResolveIn(ctx.GameDir, program.Replace('\\', '/'));
         if (!File.Exists(path)) throw new GdimmException($"There is no {program} in {ctx.GameDir}.");
+        // "../" or a link could lead from a pretend game to a real one
+        var within = Folders.Real(ctx.GameDir) + Path.DirectorySeparatorChar;
+        if (Pretend.Steam is not null && !Path.IsPathRooted(program) && !Folders.Real(path).StartsWith(within, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            throw new GdimmException($"{program} leads out of {ctx.GameDir}. A pretend Steam library is in use (GDIMM_STEAM_ROOTS is set), and then only what is in the pretend game's folder is started like that.");
         var start = new ProcessStartInfo { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path)! };
         // a .bat needs nothing special on either: Windows runs it when asked to start it, and so does Wine. (Giving it
         // to cmd /c by hand goes wrong as soon as its folder has a space in its name.)
@@ -59,7 +63,7 @@ public static class GameStart
         else
         {
             var prefix = ctx.PrefixDir ?? throw new GdimmException(
-                $"{Path.GetFileName(path)} needs Wine, and {ctx.Game.Name} has no Wine prefix chosen. Choose one under the game's ⋯: “Select Wine prefix” (the folder with drive_c in it).");
+                $"{Path.GetFileName(path)} needs Wine, and {ctx.Game.Name} has no Wine prefix chosen. Choose one under the game's ⋯: “Select Wine prefix” (the folder with drive_c and user.reg in it).");
             if (Protons(prefix).FirstOrDefault() is { } proton)
             {
                 start.FileName = Path.Combine(proton, "proton");
@@ -76,6 +80,8 @@ public static class GameStart
             // settings of the .NET this manager runs on are not for programs in the prefix
             foreach (var name in start.Environment.Keys.Where(k => k.StartsWith("DOTNET_", StringComparison.Ordinal)).ToList()) start.Environment.Remove(name);
         }
+        // a script of a pretend game that calls Wine itself gets the pretend prefix, not the one this manager was started with
+        if (Pretend.Steam is not null && ctx.PrefixDir is { } pretend) start.Environment["WINEPREFIX"] = pretend;
         foreach (var argument in arguments ?? []) start.ArgumentList.Add(argument);
         foreach (var (name, value) in environment ?? new Dictionary<string, string>()) start.Environment[name] = value;
         return start;

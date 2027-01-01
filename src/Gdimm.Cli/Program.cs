@@ -17,8 +17,8 @@ static class Program
           gdimm-cli add URL...                 the same from an address: one of those files, a feed.json, or a GitHub
                                                repository (its latest release). Shows what it found and asks first. With
                                                --yes it adds mods; a plugin is a program, and needs --trust-plugins as well
-                                               A file that isn't signed as the version you have is asked about too, and with
-                                               --yes it needs --trust-key-change
+                                               A file that isn't signed as the version you have is asked about too, and so is
+                                               one with the same id from somebody else; with --yes it needs --trust-key-change
           gdimm-cli updates [--install]        look for newer versions of your mods and plugins; with --install, get them
                                                (mods only: a plugin's newer version needs --trust-plugins as well, and one
                                                that isn't signed as the version you have needs --trust-key-change)
@@ -59,6 +59,8 @@ static class Program
 
         FOR MOD MAKERS
           gdimm-cli init DIR                   start a mod: writes an example mod.json
+          gdimm-cli init DIR --plugin          start a plugin: a small one that can be built as it is. Make DIR beside the
+                                               kit's plugin-api folder
           gdimm-cli pack DIR [-o OUT]          build the .gdimod, or the .gdiplugin for a folder with plugin.json
                                            (a test build: its version gets a -dev label)
           gdimm-cli pack DIR --release         build a release; refuses a version number that was already used
@@ -72,17 +74,72 @@ static class Program
           gdimm-cli inspect FILE|DIR           what a mod is and what it would do, and whether it is signed
           gdimm-cli try FILE... [--from DIR]   put mods into a throwaway pretend game, show what they do, take them out again
                                                and check nothing is left. --from: a real game folder to copy the files from
-                                               that the mods patch or replace. Nothing real is touched. --keep leaves it there
+                                               that the mods patch or replace. Nothing real is touched. A plugin is loaded
+                                               and asked for its pages
+          gdimm-cli try FILE... --set ID=VALUE   with another value for a setting, as often as needed (MODID.ID=VALUE with
+                                               several mods)
+          gdimm-cli try FILE... --keep         leave the pretend game there, and say how to open the manager's window on it: to
+                                               see a mod or a plugin's page without touching a real game
           gdimm-cli delta ORIGINAL MODIFIED -o FILE   the difference between two versions of a file, for a "delta" step
           gdimm-cli sha256 FILE...             hashes for a patch step's "expect"
           gdimm-cli feed DIR [--base-url URL]  write feed.json for a folder of released files, for the mods' "updates" address
           gdimm-cli plugins                    the plugins that are added
           gdimm-cli steam                      every Steam game found on this PC, with its number and build
           gdimm-cli known                      the ids we have agreed on for games (games.json); pack checks against them
+          gdimm-cli version                    which version of gdimm-cli this is
 
-        GAME is a part of the game's name, or its Steam number.
+        GAME is a part of the game's name, its Steam number, or its id when it isn't on Steam. A command with --help shows its own lines of this.
         Options: --dry-run (show, change nothing), --home DIR (another list of mods), --yes
         """;
+
+    /// <summary>The options that each command knows beside the ones for all of them; "=" is after those that a value follows.</summary>
+    static readonly Dictionary<string, string> Options = new()
+    {
+        ["add"] = "--trust-plugins --trust-key-change",
+        ["updates"] = "--install --trust-plugins --trust-key-change",
+        ["revert"] = "--put-back --verify",
+        ["desktop-entry"] = "--remove",
+        ["init"] = "--plugin",
+        ["pack"] = "-o= --output= --bump= --release --new-game --sign --with-private-keys",
+        ["sign"] = "--key= --with-private-keys",
+        ["try"] = "--from= --set= --keep",
+        ["delta"] = "-o= --output=",
+        ["feed"] = "-o= --base-url=",
+    };
+
+    /// <summary>A command's own lines of the help. Empty for what isn't a command.</summary>
+    static string UsageOf(string command)
+    {
+        var lines = new List<string>();
+        var its = false;
+        foreach (var line in Help.ReplaceLineEndings("\n").Split('\n'))
+        {
+            var text = line.Trim();
+            if (text.StartsWith("gdimm-cli ")) its = (text + " ").StartsWith($"gdimm-cli {command} ");
+            else if (!line.StartsWith("   ")) its = false;
+            if (its) lines.Add(line);
+        }
+        return string.Join('\n', lines);
+    }
+
+    /// <summary>An option that the command doesn't know is a mistake, and never the name of a file or a folder. True when the command's help was asked for.</summary>
+    static bool Explained(string command, List<string> args)
+    {
+        if (UsageOf(command) is not { Length: > 0 } usage) return false;      // not a command: that is said below
+        if (args.Any(a => a is "--help" or "-h"))
+        {
+            Console.WriteLine(usage);
+            return true;
+        }
+        var known = Options.GetValueOrDefault(command, "").Split(' ');
+        for (var i = 0; i < args.Count; i++)
+        {
+            if (!args[i].StartsWith('-') || command == "option" && i == 3) continue;      // a setting's value can be -5
+            if (known.Contains(args[i] + "=")) i++;
+            else if (!known.Contains(args[i])) throw new GdimmException($"{command} has no option {args[i]}.\n{usage}\n(A file or folder whose name begins with a - is written ./{args[i]})");
+        }
+        return false;
+    }
 
     static bool _dryRun;
     static bool _yes;
@@ -90,7 +147,7 @@ static class Program
     static int Main(string[] argv)
     {
         var args = new List<string>(argv);
-        string? home = Take(args, "--home");
+        string? home = null;
         _dryRun = Flag(args, "--dry-run") || Flag(args, "-n");
         _yes = Flag(args, "--yes") || Flag(args, "-y");
         _leftOut = false;
@@ -102,8 +159,11 @@ static class Program
         }
         try
         {
+            home = Take(args, "--home");
+            if (args.Count == 0) throw new GdimmException("Say what to do: 'gdimm-cli help' lists the commands.");
             var command = args[0];
             args.RemoveAt(0);
+            if (Explained(command, args)) return 0;
             switch (command)
             {
                 case "version": Console.WriteLine($"gdimm-cli {ManagerInfo.Shown}, package format {ManagerInfo.Format}"); return 0;
@@ -138,6 +198,7 @@ static class Program
             }
             var manager = new Manager(home);
             ErrorLog.LogFile = Path.Combine(manager.Home, "errors.log");
+            if (Pretend.Ignored is { } ignored) Console.Error.WriteLine("note: " + ignored);
             foreach (var problem in manager.LibraryProblems) Console.Error.WriteLine("note: " + problem);
             switch (command)
             {
@@ -259,6 +320,7 @@ static class Program
         if (at < 0) return null;
         if (at + 1 >= args.Count) throw new GdimmException($"{name} needs a value");
         var value = args[at + 1];
+        if (value.StartsWith('-')) throw new GdimmException($"{name} needs a value, and {value} is an option. (A file or folder whose name begins with a - is written ./{value})");
         args.RemoveRange(at, 2);
         return value;
     }
@@ -275,6 +337,7 @@ static class Program
     static int Games(Manager manager)
     {
         var games = manager.Games();
+        if (manager.PretendLine() is { } pretend) Console.WriteLine("note: " + pretend);
         foreach (var note in manager.JoinNotes) Console.WriteLine("note: " + note);
         manager.JoinNotes.Clear();
         if (games.Count == 0) Console.WriteLine("No mods in the list yet. Add one: gdimm-cli add FILE.gdimod");
@@ -368,6 +431,7 @@ static class Program
         var applied = manager.State(plan.Context).Applied;
         Console.WriteLine(applied.Count == 0 ? plan.Held.Count > 0 ? $"Done. No mods are in {game.Game.Name} now." : $"Done. {game.Game.Name} is the normal game again." : "Done.");
         foreach (var line in Fingerprints(applied)) Console.WriteLine(line);
+        foreach (var file in plan.Kept) Console.WriteLine("Kept what was there before the mods: " + file);
         foreach (var mod in manager.Mods(manager.Game(game.Game.Key)).Where(m => m.Applied is not null && !before.Contains(m.Id) && m.Manifest.AfterInstall is not null))
             Console.WriteLine($"{mod.Manifest.Name}: {mod.Manifest.AfterInstall}");
         Console.Write(HowToLift(game, plan));
@@ -576,6 +640,7 @@ static class Program
         Need(args, 1, "status GAME");
         var game = manager.FindGame(args[0]);
         var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
+        if (manager.PretendLine() is { } pretend) Console.WriteLine("note: " + pretend);
         Console.WriteLine($"{ctx.GameDir}  [{ctx.Platform}{(ctx.BuildId is { Length: > 0 } b ? ", build " + b : "")}]");
         if (ctx.Platform == "proton") Console.WriteLine("prefix: " + (ctx.PrefixDir ?? "not known (gdimm-cli prefix GAME DIR)"));
         Console.Write(manager.Report(game));
@@ -585,6 +650,8 @@ static class Program
         if (!plan.NothingToDo && plan.CanApply) Console.WriteLine("Not applied yet: " + plan.Summary());
         var state = manager.State(ctx);
         if (state.Files.Count > 0) Console.WriteLine($"{state.Files.Count} file{(state.Files.Count == 1 ? "" : "s")} changed in the game; {state.Files.Values.Count(f => f.Original is not null)} original{(state.Files.Values.Count(f => f.Original is not null) == 1 ? "" : "s")} saved in .gdimm");
+        if (manager.KeptFor(game.Game.Key) is { Files.Count: > 0 } kept)
+            Console.WriteLine($"{kept.Files.Count} file{(kept.Files.Count == 1 ? "" : "s")} that {(kept.Files.Count == 1 ? "was" : "were")} in the game before the mods, and that nothing put back, {(kept.Files.Count == 1 ? "is" : "are")} kept for you in {string.Join(" and ", kept.Folders)}");
         Console.Write(HowToLift(game, plan));
         return 0;
     }
@@ -676,7 +743,7 @@ static class Program
         var mod = manager.Mods(game).FirstOrDefault(m => m.Id == args[1]) ?? throw new GdimmException($"There is no mod '{args[1]}' for {game.Game.Name}.");
         if (args.Count >= 4)
         {
-            manager.SetSetting(game.Game.Key, mod.Id, args[2], args[3] == "default" ? null : args[3]);
+            manager.SetSetting(game.Game.Key, mod.Id, args[2], args[3] == "default" ? null : mod.Manifest.Settings.FirstOrDefault(s => s.Id == args[2])?.Typed(args[3]) ?? args[3]);
             Console.WriteLine("Saved. It takes effect with the next apply: gdimm-cli apply " + args[0]);
             return 0;
         }
@@ -687,7 +754,7 @@ static class Program
             var range = def.Type switch
             {
                 SettingType.Integer => $"a number{(def.Min is { } lo ? " from " + lo : "")}{(def.Max is { } hi ? " to " + hi : "")}",
-                SettingType.Boolean => "true or false",
+                SettingType.Boolean => "true or false (on and off do, too)",
                 SettingType.Choice => string.Join(" | ", def.Choices.Select(c => c.Value)),
                 SettingType.Key => "a key, like F8 or K",
                 _ => "text",
@@ -739,15 +806,18 @@ static class Program
 
     static int Init(List<string> args)
     {
-        Need(args, 1, "init DIR");
+        var plugin = Flag(args, "--plugin");
+        Need(args, 1, "init DIR [--plugin]");
         var dir = args[0];
+        if (plugin) return PluginTemplate.Write(dir);
         var file = Path.Combine(dir, "mod.json");
         if (File.Exists(file)) throw new GdimmException($"{file} is already there.");
         Directory.CreateDirectory(Path.Combine(dir, "files"));
         File.WriteAllText(file, """
             {
               "format": "gdimm-1",
-              "id": "yourname.modname",
+              // a short name for the game, a dot, the mod: lowercase. It can never change once friends have the mod
+              "id": "thegame.mymod",
               "name": "My Mod",
               "version": "0.1.0",
               "authors": ["you"],
@@ -781,8 +851,6 @@ static class Program
         if (check.Problem is not null && !_newGame) throw new GdimmException(check.Problem);
         return check.Hint;
     }
-
-    static string LedgerFile(string dir) => Path.Combine(dir, ".gdimm-releases.json");
 
     static (string? Commit, bool Dirty) Git(string dir)
     {
@@ -868,6 +936,8 @@ static class Program
         var key = SignWith(args);
         Need(args, 1, "pack DIR [-o OUT] [--release] [--bump patch|minor|major] [--sign [KEYFILE]]");
         var dir = Path.GetFullPath(args[0]);
+        if (!Directory.Exists(dir)) throw new GdimmException($"{args[0]}: there is no such folder. pack makes the file from a folder with a mod.json or a plugin.json in it");
+        if (!File.Exists(Path.Combine(dir, "mod.json")) && !File.Exists(Path.Combine(dir, "plugin.json"))) throw new GdimmException($"{args[0]}: there is no mod.json (for a mod) and no plugin.json (for a plugin) in this folder");
         if (File.Exists(Path.Combine(dir, "plugin.json")) && !File.Exists(Path.Combine(dir, "mod.json"))) return PackPlugin(dir, args[0], output, bump, release, key);
         var manifestFile = Path.Combine(dir, "mod.json");
 
@@ -888,7 +958,8 @@ static class Program
         if (manifest.Version.Label is not null && release) throw new GdimmException($"{manifest.Version} has a label; a release is a plain version like 1.2.0.");
 
         // the record of what each released version number contained
-        var ledger = File.Exists(LedgerFile(dir)) ? JsonNode.Parse(File.ReadAllText(LedgerFile(dir))) as JsonObject ?? [] : [];
+        var record = new ReleaseRecord(dir);
+        var ledger = record.Versions;
         var releasedAs = ledger[manifest.Version.ToString()] is JsonObject r ? r["content_id"]?.GetValue<string>() : null;
         var isTheRelease = releasedAs == source.ContentId;
         if (release && releasedAs is not null && !isTheRelease)
@@ -902,7 +973,7 @@ static class Program
         var label = release || isTheRelease || manifest.Version.Label is not null ? null : "dev." + source.ContentId;
         var packagedVersion = label is null ? manifest.Version.ToString() : manifest.Version + "-" + label;
 
-        var fileName = Regex.Replace(manifest.Name, @"[^A-Za-z0-9._ -]", "_").Trim() + " " + packagedVersion + ManagerInfo.PackageExtension;
+        var fileName = PackName.For(manifest.Name, manifest.Id, packagedVersion, ManagerInfo.PackageExtension);
         var outFile = output is null ? Path.Combine(Directory.GetCurrentDirectory(), fileName)
             : Directory.Exists(output) || output.EndsWith('/') || output.EndsWith('\\') ? Path.Combine(output, fileName) : output;
 
@@ -913,18 +984,14 @@ static class Program
             return true;
         });
 
-        if (release && releasedAs is null)
-        {
-            ledger[manifest.Version.ToString()] = new JsonObject { ["content_id"] = source.ContentId, ["commit"] = commit, ["date"] = DateTime.Now.ToString("yyyy-MM-dd") };
-            File.WriteAllText(LedgerFile(dir), ledger.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
-        }
+        if (release && releasedAs is null) record.Add(manifest.Version, source.ContentId, commit);
         Console.WriteLine($"{outFile}");
         Console.WriteLine($"  {package.Manifest.Name} {package.Manifest.Version}  build {package.ContentId}  ({package.Files.Count} files, {new FileInfo(outFile).Length / 1024.0:0.#} KB)");
         SignPacked(outFile, key, release, plugin: false);
         if (label is not null)
             Console.WriteLine($"  A test build. For the file you hand to friends: gdimm-cli pack \"{args[0]}\" --release" +
                               (releasedAs is not null ? " --bump patch   (" + manifest.Version + " is already out)" : ""));
-        else if (release) Console.WriteLine($"  Released. {Path.GetFileName(LedgerFile(dir))} records it: commit that file with the mod.");
+        else if (release) Console.WriteLine($"  Released. {Path.GetFileName(record.File)} records it: commit that file with the mod.");
         ArtNotes(package.Manifest.Game, package.ReadFile);
         foreach (var unused in package.Unused()) Console.WriteLine("  note: " + unused);
         if (hint is not null) Console.WriteLine("\nnote: " + hint);
@@ -964,16 +1031,16 @@ static class Program
         PluginCode.CheckLibrary(source);
         var hint = CheckGame(source.Game);
         if (source.Version.Label is not null && release) throw new GdimmException($"{source.Version} has a label; a release is a plain version like 1.2.0.");
-        var ledger = File.Exists(LedgerFile(dir)) ? JsonNode.Parse(File.ReadAllText(LedgerFile(dir))) as JsonObject ?? [] : [];
-        var releasedAs = ledger[source.Version.ToString()] is JsonObject r ? r["content_id"]?.GetValue<string>() : null;
+        var record = new ReleaseRecord(dir, source.Id);
+        var releasedAs = record.Versions[source.Version.ToString()] is JsonObject r ? r["content_id"]?.GetValue<string>() : null;
         var isTheRelease = releasedAs == source.ContentId;
         if (release && releasedAs is not null && !isTheRelease)
             throw new GdimmException($"{source.Name} {source.Version} was already released with other contents (build {releasedAs}; this is {source.ContentId}).\n" +
-                                     "Two different plugins must not share a version number. Raise it: gdimm-cli pack DIR --release --bump patch");
+                                     "Two different plugins must not share a version number. Raise it: " + (Path.GetDirectoryName(record.File) == dir ? "gdimm-cli pack DIR --release --bump patch" : "\"version\" in the plugin.json that is copied into this folder, then build it again"));
         var (commit, dirty) = Git(dir);
         var label = release || isTheRelease || source.Version.Label is not null ? null : "dev." + source.ContentId;
         var packagedVersion = label is null ? source.Version.ToString() : source.Version + "-" + label;
-        var fileName = Regex.Replace(source.Name, @"[^A-Za-z0-9._ -]", "_").Trim() + " " + packagedVersion + ManagerInfo.PluginExtension;
+        var fileName = PackName.For(source.Name, source.Id, packagedVersion, ManagerInfo.PluginExtension);
         var outFile = output is null ? Path.Combine(Directory.GetCurrentDirectory(), fileName)
             : Directory.Exists(output) || output.EndsWith('/') || output.EndsWith('\\') ? Path.Combine(output, fileName) : output;
         var packed = PluginInfo.Pack(dir, outFile, json =>
@@ -982,15 +1049,13 @@ static class Program
             if (commit is not null) json["build"] = new JsonObject { ["commit"] = commit, ["dirty"] = dirty };
             return true;
         });
-        if (release && releasedAs is null)
-        {
-            ledger[source.Version.ToString()] = new JsonObject { ["content_id"] = source.ContentId, ["commit"] = commit, ["date"] = DateTime.Now.ToString("yyyy-MM-dd") };
-            File.WriteAllText(LedgerFile(dir), ledger.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
-        }
+        // written for a known release, too, when it is on record only in the folder of built files: that goes with the next build
+        if (release && (releasedAs is null || !File.Exists(record.File))) record.Add(source.Version, source.ContentId, commit);
         Console.WriteLine(outFile);
         Console.WriteLine($"  plugin {packed.Name} {packed.Version}  build {packed.ContentId}  ({packed.Files.Count} files, {new FileInfo(outFile).Length / 1024.0:0.#} KB)");
         SignPacked(outFile, key, release, plugin: true);
         if (label is not null) Console.WriteLine($"  A test build. For the file you hand to friends: gdimm-cli pack \"{shown}\" --release");
+        else if (release) Console.WriteLine($"  Released. {record.File} records it: commit that file with the plugin.");
         ArtNotes(packed.Game, packed.ReadFile);
         if (hint is not null) Console.WriteLine("\nnote: " + hint);
         return 0;
@@ -1022,6 +1087,7 @@ static class Program
         Console.WriteLine($"for {m.Game.Name} ({m.Game.Key}; found by {string.Join(" or ", m.Game.Probe)})");
         if (m.Game.LookIn.Count > 0) Console.WriteLine($"looked for in {string.Join(", ", m.Game.LookIn.Select(GameHints.Shown))}");
         if (m.Authors.Count > 0) Console.WriteLine("by " + string.Join(", ", m.Authors));
+        if (m.Homepage is { Length: > 0 } homepage) Console.WriteLine("homepage: " + Manifest.Clean(homepage));
         Console.WriteLine("multiplayer: " + m.Multiplayer switch
         {
             Multiplayer.Everyone => "every player needs it (part of the fingerprint)",
@@ -1072,7 +1138,9 @@ static class Program
     {
         var from = Take(args, "--from");
         var keep = Flag(args, "--keep");
-        Need(args, 1, "try FILE... [--from GAME_DIR] [--keep]");
+        var set = new List<string>();
+        while (Take(args, "--set") is { } value) set.Add(value);
+        Need(args, 1, "try FILE... [--from GAME_DIR] [--set ID=VALUE] [--keep]");
         var root = Path.Combine(Path.GetTempPath(), "gdimm-try-" + Guid.NewGuid().ToString("N")[..8]);
         var gameDir = Path.Combine(root, "game");
         var prefix = Path.Combine(root, "pfx");
@@ -1080,8 +1148,15 @@ static class Program
         foreach (var dir in new[] { "Documents", "AppData/Roaming", "AppData/Local", "AppData/LocalLow" })
             Directory.CreateDirectory(Path.Combine(prefix, "drive_c", "users", "steamuser", dir));
         File.WriteAllText(Path.Combine(prefix, "user.reg"), "WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\DllOverrides] 1\n#time=1\n\n");
-        Environment.SetEnvironmentVariable("GDIMM_STEAM_ROOTS", Path.Combine(root, "no-steam"));
-        Environment.SetEnvironmentVariable("GDIMM_PREFIX", prefix);
+        var pretend = new List<(string Name, string Value)> { ("GDIMM_HOME", Path.Combine(root, "home")), ("GDIMM_STEAM_ROOTS", Path.Combine(root, "no-steam")), ("GDIMM_PREFIX", prefix) };
+        // the player's own folders, on every system: {documents}, {config} and the others are in there, each under its name
+        var own = Pretend.Roots(OperatingSystem.IsWindows());
+        pretend.Add((Pretend.FoldersVariable, root));
+        foreach (var name in own) Directory.CreateDirectory(Path.Combine(root, name));
+        if (OperatingSystem.IsLinux()) pretend.AddRange([("XDG_CONFIG_HOME", Path.Combine(root, "config")), ("XDG_DATA_HOME", Path.Combine(root, "data"))]);
+        var asBefore = pretend.Select(v => (v.Name, Value: Environment.GetEnvironmentVariable(v.Name))).ToList();
+        var (ready, modsToo) = (false, false);
+        foreach (var (name, value) in pretend) Environment.SetEnvironmentVariable(name, value);
         try
         {
             var manager = new Manager(Path.Combine(root, "home"));
@@ -1099,6 +1174,12 @@ static class Program
                 var plugin = PluginInfo.Pack(folder, to);
                 PluginCode.CheckLibrary(plugin);
                 return plugin.Location;
+            }
+            foreach (var plugin in manager.Plugins())
+            {
+                PluginCode.Forget(plugin.Id);
+                try { PluginCode.Load(plugin); }
+                catch (GdimmException e) { throw new GdimmException($"PROBLEM: the plugin {plugin.Name} can't be loaded: {e.Message}"); }
             }
             foreach (var plugin in manager.Plugins())
                 if (PluginCode.CheckNames(plugin) is { } wrong) Console.WriteLine("warning: " + wrong);
@@ -1183,13 +1264,42 @@ static class Program
             manager.SetChosenDir(game.Game, gameDir);
             game = manager.Game(game.Game.Key);
             var ctx = game.Context!;
-            Console.WriteLine($"\nTrying {string.Join(", ", mods.Select(m => m.Label))} in a pretend {game.Game.Name}, as {ctx.Platform switch { "proton" => "the Windows game on Linux", "linux" => "the Linux version", _ => "on Windows" }}.");
+            (ready, modsToo) = (true, mods.Count > 0);
+            // what is tried below with the settings that were asked for
+            var changed = set.Select(text => Trial.Set(manager, game.Game.Key, mods, text)).ToHashSet();
+            var trying = mods.Select(m => m.Label).Concat(manager.Plugins().Select(p => "the plugin " + p.Label));
+            Console.WriteLine($"\nTrying {string.Join(", ", trying)} in a pretend {game.Game.Name}, as {ctx.Platform switch { "proton" => "the Windows game on Linux", "linux" => "the Linux version", _ => "on Windows" }}.");
             if (from is null && mods.Any(m => m.Manifest.Install.Any(op => op is PatchOp or DeltaOp or ArchiveOp { Create: false } or LinesOp { Create: false } or CopyOp { Expect.Count: > 0 } or RemoveOp { Expect.Count: > 0 } or DeriveOp or BuildOp)))
                 Console.WriteLine("These mods work on files of the game. A pretend game doesn't have them: name a real game folder with --from to copy them from.");
 
+            bool PluginsWork()
+            {
+                var all = true;
+                foreach (var plugin in manager.Plugins())
+                {
+                    Console.WriteLine();
+                    var (pages, problem) = Trial.Pages(manager, plugin, ctx, text => Console.WriteLine($"  {plugin.Name} says: {text}"));
+                    if (problem is not null) Console.WriteLine("PROBLEM: " + problem);
+                    else Console.WriteLine($"The plugin {plugin.Name} was loaded and asked {(pages.Count == 0 ? "for its pages: it has none." : $"what is on its page{(pages.Count == 1 ? "" : "s")}: {string.Join(", ", pages)}. That works.")}");
+                    all &= problem is null;
+                }
+                if (manager.Plugins().Count > 0) Console.WriteLine("Not tried: what the buttons and inputs on a plugin's pages do, and how the pages look. " +
+                    (keep ? "How to see them is said below." : "To see them, run this again with --keep."));
+                return all;
+            }
+
+            if (mods.Count == 0)
+            {
+                var work = PluginsWork();
+                Console.WriteLine("No mod was given, so nothing was put into the pretend game" + (manager.Plugins().Any(p => PluginCode.Load(p) is Gdimm.Plugins.IFileMaker or Gdimm.Plugins.IFileBuilder)
+                    ? ", and what the plugin makes for mods wasn't tried: name a mod that uses it, too." : "."));
+                if (work) Console.WriteLine("\nOK, as far as it was tried.");
+                return work ? 0 : 3;
+            }
+
             Dictionary<string, string> Snapshot() =>
                 Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
-                    .Where(f => (f.StartsWith(gameDir + Path.DirectorySeparatorChar) || f.StartsWith(prefix + Path.DirectorySeparatorChar)) && !f.EndsWith(".gdimm-backup"))
+                    .Where(f => own.Concat(["game", "pfx"]).Contains(Path.GetRelativePath(root, f).Split(Path.DirectorySeparatorChar)[0]) && !f.EndsWith(".gdimm-backup"))
                     .ToDictionary(f => Path.GetRelativePath(root, f).Replace('\\', '/'), f => Hashing.Sha256File(f) + " " + AtomicFile.ModeOf(f));
             var before = Snapshot();
 
@@ -1201,18 +1311,27 @@ static class Program
                 Console.Error.Write(PlanReport.Problems(plan));
                 return 2;
             }
-            Console.WriteLine("\nApply:");
+            Console.WriteLine(plan.Changes.Count > 0 ? "\nApply:" : "\nApply changes nothing:");
             foreach (var change in plan.Changes) Console.WriteLine("  " + change);
+            foreach (var nothing in Trial.NothingChanged(plan, [.. mods.Select(m => EnabledMod.Of(m, manager.SettingsOf(game.Game.Key, m.Manifest.Id)))])) Console.WriteLine("  " + nothing);
             manager.Apply(plan);
             var applied = manager.State(ctx).Applied;
             foreach (var line in Fingerprints(applied)) Console.WriteLine(line);
             foreach (var mod in mods.Where(m => m.Manifest.Settings.Count > 0))
-                Console.WriteLine($"{mod.Manifest.Name} has settings ({string.Join(", ", mod.Manifest.Settings.Select(s => s.Id))}): they were tried at their defaults.");
+            {
+                var chosen = EnabledMod.Of(mod, manager.SettingsOf(game.Game.Key, mod.Manifest.Id)).Settings;
+                var mine = mod.Manifest.Settings.Where(s => changed.Contains((mod.Manifest.Id, s.Id))).ToList();
+                var rest = mod.Manifest.Settings.Except(mine).Select(s => s.Id).ToList();
+                Console.WriteLine($"{mod.Manifest.Name} has settings." + (mine.Count > 0 ? $" Tried with {string.Join(", ", mine.Select(s => $"{s.Id}={chosen[s.Id]}"))}." : "")
+                    + (rest.Count > 0 ? $" Tried at {(rest.Count == 1 ? "its default" : "their defaults")}: {string.Join(", ", rest)} (--set ID=VALUE tries another value)." : ""));
+            }
             var skipped = mods.SelectMany(m => m.Manifest.Install).Count(op => op.When?.Platforms is { Count: > 0 } only && !only.Contains(ctx.Platform));
             if (skipped > 0) Console.WriteLine($"{skipped} step{(skipped == 1 ? " is" : "s are")} for another system and {(skipped == 1 ? "was" : "were")} not tried here.");
 
             var again = manager.Plan(manager.Game(game.Game.Key));
             if (!again.NothingToDo) Console.WriteLine("PROBLEM: right after Apply there is still something to apply: " + string.Join(", ", again.Changes));
+
+            var pluginsWork = PluginsWork();
 
             void Switch(IEnumerable<string> ids)
             {
@@ -1240,17 +1359,48 @@ static class Program
             var differences = before.Keys.Union(after.Keys).Where(k => before.GetValueOrDefault(k) != after.GetValueOrDefault(k)).OrderBy(k => k).ToList();
             if (differences.Count == 0 && again.NothingToDo && !varies)
             {
-                Console.WriteLine("\nAll off: the pretend game and its prefix are exactly as they were. OK.");
-                return 0;
+                Console.WriteLine(plan.Changes.Count > 0 ? "\nAll off: the pretend game, its prefix and the player's pretend folders are exactly as they were." + (pluginsWork ? " OK." : "")
+                    : "\nNothing was put into the game, so taking it out again wasn't tried either.");
+                return pluginsWork ? 0 : 3;
             }
             foreach (var difference in differences) Console.WriteLine($"PROBLEM: after All off, {difference} is {(before.ContainsKey(difference) ? after.ContainsKey(difference) ? before[difference][..64] == after[difference][..64] ? "the same, with other permissions" : "changed" : "gone" : "left behind")}.");
             return 3;
         }
         finally
         {
-            if (keep) Console.WriteLine("Kept: " + root);
+            foreach (var (name, value) in asBefore) Environment.SetEnvironmentVariable(name, value);
+            if (keep && ready) Console.WriteLine(HowToSee(root, pretend, modsToo));      // before that there is nothing to see in it
             else Directory.Delete(root, recursive: true);
         }
+    }
+
+    /// <summary>After "try --keep": the manager's window on the pretend game, and on nothing else.</summary>
+    static string HowToSee(string root, List<(string Name, string Value)> pretend, bool mods)
+    {
+        var windows = OperatingSystem.IsWindows();
+        // the window isn't in the mod kit: it is the players' own download
+        var beside = Path.Combine(AppContext.BaseDirectory, windows ? "GDIMM.exe" : "GDIMM");
+        var program = File.Exists(beside) ? beside : windows ? @"C:\path\to\GDIMM.exe" : "/path/to/GDIMM";
+        string Quoted(string text) => windows ? $"'{text.Replace("'", "''")}'" : $"'{text.Replace("'", "'\\''")}'";
+        if (windows) pretend = [.. pretend.Where(v => v.Name != "GDIMM_PREFIX")];
+        var start = windows
+            ? string.Concat(pretend.Select(v => $"  $env:{v.Name} = {Quoted(v.Value)}\n")) + $"  & {Quoted(program)}"
+            : string.Concat(pretend.Select(v => $"  {v.Name}={Quoted(v.Value)} \\\n")) + $"  {Quoted(program)}";
+        return $"""
+
+            Kept: {root}
+            To see it in the manager's window{(windows ? ", in a PowerShell window of its own (what is set there stays set in it)" : "")}:
+
+            {start}
+
+            {(File.Exists(beside) ? "" : "GDIMM is the program that players use, a download of its own: write where yours is.\n")}{(mods ? "The mods are in its list, switched off.\n" : "")}Your own list of mods and your Steam games are not used: GDIMM_HOME is where the manager then keeps its list, its
+            settings and the plugins' data, and GDIMM_STEAM_ROOTS the only place where it looks for Steam, which isn't there.
+            {(windows
+                ? $"GDIMM_PRETEND_FOLDERS has the folders that stand for your own: {string.Join(", ", Pretend.Roots(windows: true).Select(r => $"{{{r}}} is {r}"))}."
+                : "GDIMM_PREFIX is the Wine prefix; a Windows game's {documents} and the others are in there. GDIMM_PRETEND_FOLDERS has the folders\nthat stand for your own, config for {config} and data for {data}, and the XDG ones say the same to plugins.")}
+            A plugin is a program, and can still reach everything.
+            When you are done, delete it: {(windows ? "Remove-Item -Recurse -Force " : "rm -r ")}{Quoted(root)}
+            """;
     }
 
     static int MakeDelta(List<string> args)

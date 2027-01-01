@@ -268,11 +268,15 @@ public partial class MainWindow
         return plugins > 0 ? counts + $" · {plugins} plugin{(plugins == 1 ? "" : "s")}" : counts;
     }
 
+    /// <summary>A game that Steam knows can be here without Steam, in a folder that was chosen by hand.</summary>
+    string FromWhere(GameInfo game) => game.Game.SteamAppId is null ? "Not on Steam"
+        : game.Context is { BuildId: null } || game.Context is null && _manager.ChosenDir(game.Game.Key) is not null ? "Not from Steam" : "Steam";
+
     static string PlatformOf(GameContext context) => context.Platform switch { "proton" => "Windows game on Linux", "linux" => "Linux version", _ => "Windows" };
 
     Control HeroMeta(GameInfo game)
     {
-        var parts = new List<string> { GameCounts(game, _mods), game.Game.SteamAppId is null ? "Not on Steam" : "Steam" };
+        var parts = new List<string> { GameCounts(game, _mods), FromWhere(game) };
         if (game.Context is { } found)
         {
             parts.Add(PlatformOf(found));
@@ -297,6 +301,7 @@ public partial class MainWindow
         if (game.Context is null) actions.Children.Add(Ui.Btn("Select folder", "folder", "accent big", async () => await ChooseGameFolder(game), game.WhyNot));
         else if (Manager.PlayAddress(game) is not null)
             actions.Children.Add(Ui.Btn("Play", "play", "accent big", () => Play(game), Pending ? "Starts the game as it is now: your changes are not applied yet" : "Starts the game through Steam", fill: true));
+        else if (_pretendSteam is not null && Manager.RunBySteam(game)) actions.Children.Add(NoPlay("big"));
         actions.Children.Add(MoreButton(game, onPage: true));
         return actions;
     }
@@ -544,7 +549,9 @@ public partial class MainWindow
         }
         else if (_notice is { Bad: false } said)
         {
-            content = BarLine(Ui.Icon("check", 16, "okc"), said.Title.Length > 0 ? said.Title : "Done", said.Text.ReplaceLineEndings("  ·  "), out _, Closes());
+            content = BarLine(Ui.Icon("check", 16, "okc"), said.Title.Length > 0 ? said.Title : "Done", said.Text.ReplaceLineEndings("  ·  "), out _,
+                // a plugin can have more to say than fits on the line
+                _page == "plugin" && (said.Text.Length > 120 || said.Text.Contains('\n')) ? [Ui.Btn("Show details", click: () => ShowText(said.Title, said.Text)), Closes()] : [Closes()]);
         }
         if (content is not null) ApplyBarHost.Content = content;      // while it slides away it keeps what it said
         ApplyBar.Classes.Set("warn", tone == "warn");
@@ -1030,12 +1037,13 @@ public partial class MainWindow
             }
             needs = wrap;
         }
-        about.Children.Add(Ui.Kv(
+        about.Children.Add(Ui.Kv([
             ("Version", version),
             ("Who needs it", new SelectableTextBlock { Text = WhoNeeds(m.Multiplayer).Long, TextWrapping = TextWrapping.Wrap }),
             ("Size", new SelectableTextBlock { Text = Ui.Size(mod.Package.InstalledSize) }),
             ("Needs", needs),
-            ("Signature", new SelectableTextBlock { Text = _manager.SignatureOf(mod.Package), TextWrapping = TextWrapping.Wrap })).Margin(0, 14, 0, 0));
+            ("Signature", new SelectableTextBlock { Text = _manager.SignatureOf(mod.Package), TextWrapping = TextWrapping.Wrap }),
+            .. HomepageRow(m.Homepage)]).Margin(0, 14, 0, 0));
 
         if (m.AfterInstall is { Length: > 0 } after)
         {
@@ -1061,6 +1069,15 @@ public partial class MainWindow
         }
         if (versions.Count > 1) AddVersions(about, mod);
         return about;
+    }
+
+    /// <summary>The address a maker gave as the home of a mod or plugin. Only a web address is something to click: the text is a stranger's, and the system would open anything.</summary>
+    (string Key, Control Value)[] HomepageRow(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address)) return [];
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)
+            return [("Homepage", new SelectableTextBlock { Text = Manifest.Clean(address), TextWrapping = TextWrapping.Wrap })];
+        return [("Homepage", Ui.Btn(uri.Host + (uri.AbsolutePath == "/" ? "" : uri.AbsolutePath), classes: "req", click: () => OpenAddress(uri.AbsoluteUri), tip: "Opens " + uri.AbsoluteUri).With(b => b.HorizontalAlignment = HorizontalAlignment.Left))];
     }
 
     /// <summary>The mod's versions on this PC: what each takes, why it stays, and a pin for those that are to stay whatever the limit says.</summary>

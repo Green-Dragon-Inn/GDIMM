@@ -51,8 +51,7 @@ static class Holds
         JsonObject? kept, JsonObject? anyway, out bool leftAlone)
     {
         leftAlone = false;
-        // another build number says that an update happened. The same one says nothing: a game can patch itself under it
-        var updated = !string.IsNullOrEmpty(ctx.BuildId) && !string.IsNullOrEmpty(known) && ctx.BuildId != known && !state.Busy;
+        var updated = Updated(ctx, known) && !state.Busy;
         var changed = updated ? Changed(ctx, state, hashes, out leftAlone) : [];
         var held = new List<HeldMod>();
         foreach (var mod in enabled)
@@ -78,6 +77,16 @@ static class Holds
         return held;
     }
 
+    /// <summary>Another build number says that an update happened. The same one says nothing: a game can patch itself under it.</summary>
+    /// <param name="known">as for Find</param>
+    public static bool Updated(GameContext ctx, string? known) => !string.IsNullOrEmpty(ctx.BuildId) && !string.IsNullOrEmpty(known) && ctx.BuildId != known;
+
+    /// <summary>
+    /// Whether the update can have done what was done to a file. Not when Steam doesn't say when it was finished: then nothing
+    /// speaks for it. And not when the file was written well after that: the game or the player did that.
+    /// </summary>
+    public static bool ByUpdate(GameContext ctx, string path) => ctx.UpdatedAt is { } done && (!File.Exists(path) || File.GetLastWriteTimeUtc(path) <= done + AfterUpdate);
+
     /// <summary>The files on record that the game has a file of its own for, and that are now neither what the manager put there nor that file: by key, with what is there now.</summary>
     static Dictionary<string, (string Shown, string Sha)> Changed(GameContext ctx, GameState state, HashCache hashes, out bool leftAlone)
     {
@@ -94,8 +103,7 @@ static class Holds
                 if (now == file.DeployedSha) continue;
                 leftAlone = false;
                 if (now == file.Original!.Sha256) continue;
-                // written well after Steam was done with the update: the game or the player did that, not the update
-                if (ctx.UpdatedAt is { } done && now.Length > 0 && File.GetLastWriteTimeUtc(path) > done + AfterUpdate) continue;
+                if (!ByUpdate(ctx, path)) continue;
                 changed[file.Key] = (file.Shown, now);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or GdimmException)

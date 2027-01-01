@@ -33,14 +33,18 @@ public sealed record Offered(string Kind, string? Id, string Name, ModVersion? V
 
     /// <summary>
     /// Which version of an installed mod or plugin this is; null when it is something else. A release without a feed has
-    /// only file names, and those begin with the mod's name ("gdimm-cli pack" makes them so, and GitHub puts dots for spaces).
+    /// only file names, and those begin with the mod's name ("gdimm-cli pack" makes them so: "My-Mod-1.0.0", and before 0.9.0
+    /// "My Mod 1.0.0", where GitHub puts dots for the spaces).
     /// </summary>
     internal ModVersion? VersionOf(string kind, string id, string name)
     {
         if (kind != Kind) return null;
         if (Id is not null) return Id == id ? Version : null;
+        var (whole, stem) = (Path.GetFileNameWithoutExtension(Name), PackName.Stem(name, id) + "-");
+        // "Map-2-1.0.0" is version 1.0.0 of "Map 2", not version 2-1.0.0 of "Map"
+        if (whole.StartsWith(stem, StringComparison.OrdinalIgnoreCase) && ModVersion.TryParse(whole[stem.Length..], out var named) && !(named.Label is { } label && char.IsAsciiDigit(label[0]))) return named;
         static string Plain(string text) => Regex.Replace(text, "[^A-Za-z0-9-]", ".");
-        var (file, start) = (Plain(Path.GetFileNameWithoutExtension(Name)), Plain(name) + ".");
+        var (file, start) = (Plain(whole), Plain(name) + ".");
         return file.StartsWith(start, StringComparison.OrdinalIgnoreCase) && ModVersion.TryParse(file[start.Length..], out var version) ? version : null;
     }
 

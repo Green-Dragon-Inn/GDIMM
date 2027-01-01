@@ -301,6 +301,12 @@ public partial class MainWindow
     /// <summary>Hands an address to the system (Steam's, here). False, with the reason in the status line, when nothing took it.</summary>
     bool OpenAddress(string address)
     {
+        var steams = address.StartsWith("steam:", StringComparison.OrdinalIgnoreCase);
+        if (steams && Pretend.Steam is not null)
+        {
+            Say(Pretend.NoPlay);
+            return false;
+        }
         try
         {
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(address) { UseShellExecute = true });
@@ -308,7 +314,7 @@ public partial class MainWindow
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            Say("Couldn't reach Steam: " + e.Message);
+            Say((steams ? "Couldn't reach Steam: " : "Couldn't open it: ") + e.Message);
             return false;
         }
     }

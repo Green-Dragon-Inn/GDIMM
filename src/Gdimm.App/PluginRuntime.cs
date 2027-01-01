@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.Loader;
 using Avalonia;
@@ -131,10 +132,7 @@ public sealed class PluginHost(MainWindow window, Manager manager, PluginRuntime
 {
     Window? _dialog;
     Func<View>? _dialogBuild;
-    bool _refreshQueued;
-
-    /// <summary>Logged: it is what the plugin threw, and the rest of it is in errors.log.</summary>
-    public (string Text, bool Problem, bool Logged)? Notice { get; set; }
+    bool _refreshQueued, _asked;
 
     /// <summary>How many of the plugin's buttons are still doing their work.</summary>
     internal int Working;
@@ -186,10 +184,10 @@ public sealed class PluginHost(MainWindow window, Manager manager, PluginRuntime
 
     public void Say(string text, bool problem = false) => Say(text, problem, logged: false);
 
+    /// <param name="logged">it is what the plugin threw, and the rest of it is in errors.log</param>
     void Say(string text, bool problem, bool logged) => Post(() =>
     {
-        Notice = (text, problem, logged);
-        window.Say(text);
+        window.PluginSays(this, plugin.Info.Name, text, problem, logged);
         Refresh();
     });
 
@@ -200,18 +198,34 @@ public sealed class PluginHost(MainWindow window, Manager manager, PluginRuntime
         Say(e.Message, problem: true, logged: true);
     }
 
-    public void Refresh()
+    /// <summary>A handler was at work for this long, and the window stood still.</summary>
+    internal void Took(string control, TimeSpan time) => ErrorLog.Slow(plugin.Info, control, time);
+
+    public void Refresh() => Refresh(asked: true);
+
+    /// <param name="asked">the plugin wants it. Without that, after a handler, the box that is being typed in is left as it is:
+    /// plugins from before 0.9.0 count on it that only Refresh puts their value into it</param>
+    internal void Refresh(bool asked)
     {
+        _asked |= asked;
         // several changes in one go draw the page once, after the click or key press that caused them is over
         if (_refreshQueued) return;
         _refreshQueued = true;
         Dispatcher.UIThread.Post(() =>
         {
             _refreshQueued = false;
+            (LeaveTyping, _asked) = (!_asked, false);
             if (_dialog is not null && _dialogBuild is not null && _dialogSurface is not null) Try(() => _dialogSurface.Update(_dialogBuild()));
             window.RedrawPlugin(this);
+            LeaveTyping = false;
         });
     }
+
+    internal bool LeaveTyping { get; private set; }
+
+    public void OpenFolder(string path) => window.OpenFolder(View.FolderToOpen(path));
+
+    public void ShowMods() => Dispatcher.UIThread.Post(() => window.ShowModsFor(this, _game.Game.Key));
 
     public void Post(Action action)
     {
@@ -256,8 +270,7 @@ public sealed class PluginHost(MainWindow window, Manager manager, PluginRuntime
         catch (Exception e)
         {
             ErrorLog.Plugin(plugin.Info, "drawing its window", e);
-            Notice = (e.Message, true, true);
-            window.Say(e.Message);
+            window.PluginSays(this, plugin.Info.Name, e.Message, problem: true, logged: true);
         }
     }
 
@@ -396,6 +409,7 @@ public sealed class PluginSurface(PluginHost host, bool inDialog = false)
     /// <summary>What a plugin throws while the player works in its page is shown, not allowed to take the manager down.</summary>
     void Guard(string input, Action action)
     {
+        var clock = Stopwatch.StartNew();
         try
         {
             action();
@@ -404,6 +418,8 @@ public sealed class PluginSurface(PluginHost host, bool inDialog = false)
         {
             host.Caught($"after '{input}' was changed", e);
         }
+        host.Took($"the input '{input}'", clock.Elapsed);
+        host.Refresh(asked: false);
     }
 
     static Control Labelled(string label, Control control, bool beside)
@@ -440,7 +456,7 @@ public sealed class PluginSurface(PluginHost host, bool inDialog = false)
                     box.HorizontalAlignment = HorizontalAlignment.Left;
                 }
                 if (input.MaxLength > 0) box.MaxLength = input.MaxLength;
-                if (input.Mono) box.Classes.Add("mono");
+                if (input.Mono) box.Bind(Avalonia.Controls.Primitives.TemplatedControl.FontFamilyProperty, box.GetResourceObservable("Mono"));
                 box.TextChanged += (_, _) =>
                 {
                     // only what the player changed is reported: a box also "changes" to the text it is given
@@ -508,17 +524,23 @@ public sealed class PluginSurface(PluginHost host, bool inDialog = false)
                     node.Busy = true;
                     host.Working++;
                     control.IsEnabled = false;
+                    var label = ((Gdimm.Plugins.Button)node.Model).Label;
                     try
                     {
-                        await ((Gdimm.Plugins.Button)node.Model).Clicked();
+                        Task work;
+                        var clock = Stopwatch.StartNew();
+                        try { work = ((Gdimm.Plugins.Button)node.Model).Clicked(); }
+                        finally { host.Took($"the button '{label}'", clock.Elapsed); }      // what it does from its first await on doesn't hold anything up
+                        await work;
                     }
                     catch (Exception e)
                     {
-                        host.Caught($"the button '{((Gdimm.Plugins.Button)node.Model).Label}'", e);
+                        host.Caught($"the button '{label}'", e);
                     }
                     host.Working--;
                     node.Busy = false;
                     control.IsEnabled = ((Gdimm.Plugins.Button)node.Model).Enabled;
+                    host.Refresh(asked: false);
                 };
                 node.Control = control;
                 break;
@@ -557,10 +579,10 @@ public sealed class PluginSurface(PluginHost host, bool inDialog = false)
                 case TextInput input:
                 {
                     var was = (TextInput)before;
-                    if (was.Id != input.Id || was.Label != input.Label || was.Lines != input.Lines || was.Width != input.Width) return false;
+                    if (was.Id != input.Id || was.Label != input.Label || was.Lines != input.Lines || was.Width != input.Width || was.Mono != input.Mono) return false;
                     var box = node.Control as TextBox ?? (TextBox)node.Control.Tag!;
                     // the plugin's value differs from what the box last told it: the plugin changed it (a code was normalised, a form was cleared)
-                    if (input.Value != node.LastText)
+                    if (input.Value != node.LastText && !(host.LeaveTyping && box.IsKeyboardFocusWithin))
                     {
                         node.LastText = input.Value;
                         box.Text = input.Value;
@@ -619,17 +641,22 @@ public sealed class PluginSurface(PluginHost host, bool inDialog = false)
     static Grid TableGrid(Table table)
     {
         var grid = new Grid();
+        // a column with no header and nothing in it takes no room, and neither does a line of headers that are all empty
+        var empty = Enumerable.Range(0, table.Headers.Count).Where(c => table.Headers[c].Length == 0 && table.Rows.All(r => c >= r.Length || r[c].Text.Length == 0)).ToHashSet();
         for (var c = 0; c < table.Headers.Count; c++) grid.ColumnDefinitions.Add(new ColumnDefinition(c == table.Headers.Count - 1 ? GridLength.Star : GridLength.Auto));
         void Cell(int r, int c, string text, string? classes)
         {
             var cell = Ui.Text(text, classes, wrap: c == table.Headers.Count - 1);
-            cell.Margin = new Thickness(0, 3, 24, 3);
+            cell.Margin = new Thickness(0, 3, empty.Contains(c) ? 0 : 24, 3);
             Grid.SetRow(cell, r);
             Grid.SetColumn(cell, c);
             grid.Children.Add(cell);
         }
-        grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-        for (var c = 0; c < table.Headers.Count; c++) Cell(0, c, table.Headers[c], "cap");
+        if (table.Headers.Any(h => h.Length > 0))
+        {
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            for (var c = 0; c < table.Headers.Count; c++) Cell(0, c, table.Headers[c], "cap");
+        }
         foreach (var cells in table.Rows)
         {
             var r = grid.RowDefinitions.Count;
@@ -645,7 +672,7 @@ public partial class MainWindow
 {
     PluginSurface? _surface;
     PluginHost? _surfaceHost;
-    ContentControl? _surfaceNotice;
+    Notice? _drawingFailed;
     int _surfacePage;
 
     /// <summary>In words, what differs between a plugin that runs and what is installed: for its page, the Settings, and the line at the bottom.</summary>
@@ -666,6 +693,7 @@ public partial class MainWindow
     {
         var name = _plugins.Get(id)?.Info.Name ?? id;
         _plugins.Restart(id);
+        if (_page == "plugin" && _pluginId == id) _notice = null;      // the old one said it
         var now = _plugins.Get(id);
         if (_pluginId == id)
         {
@@ -695,32 +723,53 @@ public partial class MainWindow
         return Ui.Info("warn", "warn", text, Ui.Btn(removed ? "Close its pages" : "Reload plugin", removed ? "x" : "refresh", "accent", () => ReloadPlugin(id)));
     }
 
-    Control? PluginNotice(PluginHost host) => host.Notice is not { } notice
-        ? null
-        : Ui.Info(notice.Problem ? "crit" : "ok", notice.Problem ? "warn" : "check", notice.Logged ? Ui.Column(0, Ui.Text(notice.Text), Ui.Text(ErrorLog.Where, "cap")) : Ui.Text(notice.Text), Ui.Btn(null, "x", "ghost", () =>
-        {
-            host.Notice = null;
-            host.Refresh();
-        }, "Close"));
+    bool Shows(PluginHost host) => _page == "plugin" && _game?.Context is not null && _plugins.Get(_pluginId)?.Host == host;
 
-    /// <summary>The plugin asked for its page to be drawn again: what is on screen is brought up to date where it stands.</summary>
+    /// <summary>What a plugin has to say goes into the bar under its page, as on every other page. Without its page there, only into the line at the bottom.</summary>
+    internal void PluginSays(PluginHost host, string name, string text, bool problem, bool logged)
+    {
+        if (Shows(host))
+        {
+            _notice = new(logged ? text + "\n" + ErrorLog.Where : text, problem, name);
+            _noticeTimer.Stop();
+            RenderBar();
+        }
+        Say(text);
+    }
+
+    /// <summary>A plugin's page leads the player to the game's mods. Only from that page: a plugin in the background doesn't take anybody anywhere.</summary>
+    internal void ShowModsFor(PluginHost host, string key)
+    {
+        if (!Shows(host)) return;
+        host.CloseDialog();
+        PickGame(_manager.Canon(key));
+    }
+
+    /// <summary>The page is to be drawn again: what is on screen is brought up to date where it stands.</summary>
     internal void RedrawPlugin(PluginHost host)
     {
         var loaded = _plugins.Get(_pluginId);
         if (_page != "plugin" || loaded?.Host != host || loaded.Pages is null) return;
-        if (_surface is null || _surfaceHost != host || _surfacePage != _pluginPage || _surfaceNotice is null)
+        if (_surface is null || _surfaceHost != host || _surfacePage != _pluginPage)
         {
             Render();
             return;
         }
         try
         {
-            _surfaceNotice.Content = PluginNotice(host);
             _surface.Update(loaded.Pages[_pluginPage].Build());
+            if (_drawingFailed is not null && ReferenceEquals(_notice, _drawingFailed))
+            {
+                _notice = _drawingFailed = null;      // it can be drawn again
+                RenderBar();
+            }
         }
         catch (Exception e)
         {
-            _surfaceNotice.Content = DrawingFailed(loaded.Info, e);
+            // the page stays as it was drawn last, and the bar says why
+            ErrorLog.Plugin(loaded.Info, "drawing its page", e);
+            _notice = _drawingFailed = new($"It ran into a problem drawing this page: {e.Message}\n{ErrorLog.Where}", true, loaded.Info.Name);
+            RenderBar();
         }
         RenderStatus();
     }
@@ -743,6 +792,14 @@ public partial class MainWindow
             page.Children.Add(Ui.Info("crit", "warn", Ui.Text(loaded?.Error is { } error ? $"{loaded.Info.Name} couldn't be started: {error}" : "This plugin's page isn't there any more.")));
             return page;
         }
+        if (_game.Context is null)
+        {
+            // the plugin is kept as it is and not asked for anything: its pages are back when the game is
+            _notice = null;
+            page.Children.Add(Crumb(_game.Game.Name));
+            page.Children.Add(Ui.Info("warn", "warn", Ui.Column(0, Ui.Text(_game.WhyNot), Ui.Text($"The pages of {loaded.Info.Name} are back when the game is found.", "cap"))));
+            return page;
+        }
         var info = loaded.Info;
         var pluginPage = loaded.Pages[_pluginPage];
         // the way back to the game. Starting the game is the plugin's own business: it may have a way of its own to do that
@@ -752,8 +809,6 @@ public partial class MainWindow
 
         // what the plugin draws, and beside it what the plugin is: the same place a mod's details have on its game's page
         var left = new StackPanel();
-        _surfaceNotice = new ContentControl { Content = PluginNotice(loaded.Host!) };
-        left.Children.Add(_surfaceNotice);
         try
         {
             var surface = new PluginSurface(loaded.Host!);
@@ -820,6 +875,7 @@ public partial class MainWindow
             ("Pages", pages == 0 ? "none" : string.Join(", ", loaded.Pages!.Select(p => p.Title))),
             ("Needs", info.MinManager is { } min ? $"GDIMM {min} or newer" : "Any version of GDIMM"),
             ("Size", Ui.Size(size))).Margin(0, 14, 0, 0));
+        if (HomepageRow(info.Homepage) is { Length: > 0 } home) about.Children.Add(Ui.Kv(home).Margin(0, 7, 0, 0));
         if (loaded.Instance is Gdimm.Plugins.IFileMaker maker && maker.Makes.Count > 0)
         {
             about.Children.Add(Ui.Sec("Makes for mods"));

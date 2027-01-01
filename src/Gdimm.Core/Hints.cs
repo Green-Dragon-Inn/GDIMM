@@ -17,6 +17,7 @@ namespace Gdimm.Core;
 ///   HKLM/SOFTWARE/Maker/Game/InstallPath   on Windows, a value in the registry that holds the folder (HKLM or HKCU)
 /// On Linux, the places with a drive letter and {programfiles} are looked for inside the Wine prefixes the manager
 /// can think of: the one chosen for the game, ~/.wine, and those under ~/Games and of Bottles.
+/// With a pretend Steam library (Pretend) no place is looked in: what would be found there is a real game.
 /// </summary>
 public static partial class GameHints
 {
@@ -25,6 +26,9 @@ public static partial class GameHints
 
     [GeneratedRegex(@"^(HKLM|HKCU)/(.+)/([^/]+)$", RegexOptions.IgnoreCase)]
     private static partial Regex InRegistry();
+
+    /// <summary>For the tests, whose Steam is always a pretend one: looks in the places all the same.</summary>
+    internal static bool EvenPretend { get; set; }
 
     static string Slashes(string hint) => hint.Trim().Replace('\\', '/');
 

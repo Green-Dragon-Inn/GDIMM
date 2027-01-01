@@ -45,4 +45,5 @@ game 694500  "Army Men RTS"              "Army Men RTS"              771  amrts.
 game 1063420 "Void Crew"                 "Void Crew"                 27291793 "Void Crew.exe" UnityPlayer.dll
 game 12810   "Overlord II"               "Overlord II"               9001 Overlord2.exe
 
-echo "export GDIMM_STEAM_ROOTS='$SB/steam' GDIMM_HOME='$SB/home'"
+mkdir -p "$SB/mine"
+echo "export GDIMM_STEAM_ROOTS='$SB/steam' GDIMM_HOME='$SB/home' GDIMM_PRETEND_FOLDERS='$SB/mine'"

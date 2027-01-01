@@ -248,6 +248,8 @@ public sealed class Manager
     public string ModsDir => Path.Combine(Home, "mods");
     public string PluginsDir => Path.Combine(Home, "plugins");
     public string DownloadsDir => Path.Combine(Home, "downloads");
+    /// <summary>Saved originals that nothing put back into a game, by game: they are the player's, and nothing in here is ever deleted.</summary>
+    public string SetAsideDir => Path.Combine(Home, "set-aside");
     public HashCache Hashes { get; } = new();
     readonly string _configFile;
     JsonObject _config;
@@ -264,6 +266,7 @@ public sealed class Manager
         _configFile = Path.Combine(Home, "config.json");
         _config = new JsonObject();
         using (LockConfig()) TakeIn();
+        _news = false;
     }
 
     /// <summary>GDIMM_HOME, else a "gdimm-data" folder next to the program (a portable copy), else the user's own data folder.</summary>
@@ -450,7 +453,7 @@ public sealed class Manager
 
     public void Refresh()
     {
-        CatchUp();
+        LookAgain();
         Forget();
     }
 
@@ -510,6 +513,7 @@ public sealed class Manager
         string message;
         if (existing is null) message = $"Added the plugin {plugin.Label} for {plugin.Game.Name}.";
         else if (existing.ContentId == plugin.ContentId && existing.Version.Equals(plugin.Version)) return new AddResult($"{plugin.Label} is already there.", plugin.Game.Key, null, existing) { New = false };
+        else if (OlderVersions.TestsOfOne(plugin.Version, existing.Version)) message = $"Replaced the test build of the plugin {existing.Label} with {plugin.Version}.";
         else if (plugin.Version > existing.Version) message = $"Updated the plugin {plugin.Name}: {existing.Version} → {plugin.Version}.";
         else if (plugin.Version.Equals(existing.Version)) message = $"Replaced the plugin {plugin.Label} with another build of the same version number ({existing.ContentId} → {plugin.ContentId}).";
         else message = $"Went back from the plugin {plugin.Name} {existing.Version} to {plugin.Version}.";
@@ -657,14 +661,53 @@ public sealed class Manager
 
     OtherSigner? OtherSignerOf(PluginInfo plugin) =>
         Plugins().Any(p => p.Id == plugin.Id && p.ContentId == plugin.ContentId && p.Version.Equals(plugin.Version)) ? null      // it is there already: nothing would be put in
-        : OtherSignerOf("plugin", plugin.Id, "", plugin.Label, plugin.Version, plugin.Signatures, plugin.About);
+        : OtherSignerOf("plugin", plugin.Id, "", plugin.Label, plugin.Version, plugin.Signatures, plugin.About) ?? OtherMakerOf(plugin);
 
     OtherSigner? OtherSignerOf(Package package)
     {
         var m = package.Manifest;
         return VersionsOf(m.Game.Key, m.Id).Any(p => p.Manifest.Version.Equals(m.Version) && p.ContentId == package.ContentId) ? null
-            : OtherSignerOf("mod", m.Id, m.Game.Key, package.Label, m.Version, package.Signatures, package.About);
+            : OtherSignerOf("mod", m.Id, m.Game.Key, package.Label, m.Version, package.Signatures, package.About) ?? OtherMakerOf(package);
     }
+
+    static bool SameText(string a, string b) => a.Trim().Equals(b.Trim(), StringComparison.OrdinalIgnoreCase);
+    static bool Shared(IReadOnlyList<string> a, IReadOnlyList<string> b) => a.Any(x => b.Any(y => SameText(x, y)));
+    static string By(IReadOnlyList<string> authors) => authors.Count == 0 ? "" : $", by “{Manifest.Clean(string.Join(", ", authors))}”";
+
+    /// <summary>
+    /// Nobody hands out ids, so two makers can have taken the same one, and the file of the one would take the other's place. Where
+    /// a key says that it is the same maker nothing is asked. A plugin is a program and its id counts for every game: another
+    /// name or other people are enough for a question.
+    /// </summary>
+    OtherSigner? OtherMakerOf(PluginInfo plugin)
+    {
+        if (KnownKeys("plugin", plugin.Id, "").Fits(plugin.Signatures.Keys) || Plugins().FirstOrDefault(p => p.Id == plugin.Id) is not { } existing) return null;
+        var (name, people) = (!SameText(plugin.Name, existing.Name), plugin.Authors.Count > 0 && existing.Authors.Count > 0 && !Shared(plugin.Authors, existing.Authors));
+        return !name && !people ? null : OtherMaker("plugin", plugin.Id, plugin.Label, plugin.Authors, plugin.Signatures.Contents(plugin.About), name, existing.Label, existing.Authors,
+            "If you add it, it takes the place of the one you have.");
+    }
+
+    /// <summary>
+    /// For a mod it takes both, from files that say who made them, and one version in the list that fits is enough: makers
+    /// rename their mods, and the version before is kept.
+    /// </summary>
+    OtherSigner? OtherMakerOf(Package package)
+    {
+        var m = package.Manifest;
+        var versions = VersionsOf(m.Game.Key, m.Id);
+        if (KnownKeys("mod", m.Id, m.Game.Key).Fits(package.Signatures.Keys) || m.Authors.Count == 0 || versions.All(v => v.Manifest.Authors.Count == 0) ||
+            versions.Any(v => SameText(v.Manifest.Name, m.Name) || Shared(v.Manifest.Authors, m.Authors))) return null;
+        var existing = ModsFor(m.Game.Key).First(p => p.Manifest.Id == m.Id);
+        return OtherMaker("mod", m.Id, package.Label, m.Authors, package.Signatures.Contents(package.About), true, existing.Label, existing.Manifest.Authors,
+            "If you add it, it counts as another version of the one you have and is the one in use.");
+    }
+
+    static OtherSigner OtherMaker(string kind, string id, string label, IReadOnlyList<string> authors, string contents, bool name, string existing, IReadOnlyList<string> existingAuthors, string then) =>
+        new(kind, id, label, contents,
+            $"“{label}”{By(authors)}\n\n" +
+            $"A {kind} with this id ('{id}'){(name ? "" : " from somebody else")} is {(kind == "plugin" ? "installed" : "in your list")}{(name ? " under another name" : "")}: “{existing}”{By(existingAuthors)}.\n\n" +
+            $"Nobody hands out these ids, so two makers can have taken the same one. It also happens when a maker renames a {kind} or hands it on to somebody else. {then} Add it only if you know that it is the same {kind}.")
+        { Title = name ? "Another name than before" : "Somebody else's than before" };
 
     OtherSigner? OtherSignerOf(string kind, string id, string gameKey, string label, ModVersion version, Signatures signed, string about)
     {
@@ -820,7 +863,7 @@ public sealed class Manager
     /// <summary>What there is to ask about a file. One whose signature doesn't fit can't be added, so nobody is asked about it.</summary>
     (string Contents, PluginInfo? Plugin, OtherSigner? Other) LookAt(string file)
     {
-        CatchUp();
+        LookAgain();
         if (PluginInfo.IsPluginFile(file))
         {
             var plugin = PluginInfo.Open(file);
@@ -840,7 +883,7 @@ public sealed class Manager
     /// Without an answer (null, or nobody to ask) nothing is added and that is an error, so whoever adds by itself never takes one</param>
     public IReadOnlyList<AddResult> Add(string path, Func<OtherSigner, bool?>? takes = null) => Reading(path, () =>
     {
-        CatchUp();
+        LookAgain();
         if (PluginInfo.IsPluginFile(path)) return AddPlugin(path, takes) is { } plugin ? [plugin] : [];
         if (!IsZip(path)) return AddMod(path, takes) is { } mod ? [mod] : (IReadOnlyList<AddResult>)[];
         var folder = TemporaryFolder();
@@ -858,6 +901,7 @@ public sealed class Manager
         var known = KnownKeys("mod", m.Id, key);
         var inUse = ModsFor(key).FirstOrDefault(p => p.Manifest.Id == m.Id);
         var sameNumber = VersionsOf(key, m.Id).FirstOrDefault(p => p.Manifest.Version.Equals(m.Version));
+        var newer = inUse is not null && OlderVersions.IsNewer(package, inUse);
         string message, kept = "";
         if (sameNumber is not null && sameNumber.ContentId == package.ContentId)
         {
@@ -875,9 +919,10 @@ public sealed class Manager
         if (inUse is null) message = $"Added {package.Label} for {m.Game.Name}.";
         else if (sameNumber is not null)
             message = $"Replaced {package.Label} with another build of the same version number ({sameNumber.ContentId} → {package.ContentId}). Whoever made it forgot to raise the version: check that your friends have this same file.";
-        else if (m.Version > inUse.Manifest.Version) message = $"Updated {m.Name}: {inUse.Manifest.Version} → {m.Version}.";
+        else if (OlderVersions.TestsOfOne(m.Version, inUse.Manifest.Version)) message = $"Replaced the test build {inUse.Label} with {m.Version}, which was made {(newer ? "later" : "earlier")}.";
+        else if (newer) message = $"Updated {m.Name}: {inUse.Manifest.Version} → {m.Version}.";
         else message = $"Went back from {m.Name} {inUse.Manifest.Version} to {m.Version}.";
-        if (inUse is not null && sameNumber is null) kept = m.Version > inUse.Manifest.Version ? $" {inUse.Manifest.Version} is kept, in case you want to go back." : $" {inUse.Manifest.Version} is kept.";
+        if (inUse is not null && sameNumber is null) kept = newer ? $" {inUse.Manifest.Version} is kept, in case you want to go back." : $" {inUse.Manifest.Version} is kept.";
 
         var dir = Path.Combine(ModsDir, SafeName(m.Game.Key.Replace(':', '-') + " " + m.Game.Name));
         Directory.CreateDirectory(dir);
@@ -980,11 +1025,27 @@ public sealed class Manager
         (_known, _knownText) = ((JsonObject)_config.DeepClone(), text);
     }
 
-    /// <summary>Whether another GDIMM changed the choices since this one last looked. They are taken in, and the lists are read again when they are next asked for.</summary>
+    /// <summary>
+    /// Whether another GDIMM changed the choices since this was last asked. They are taken in, and the lists are read again when
+    /// they are next asked for. What a save in between has taken in already counts too: whoever shows the choices hasn't shown it yet.
+    /// </summary>
     public bool CatchUp()
     {
         using var alone = LockConfig();
-        return TakeIn();
+        TakeIn();
+        var news = _news;
+        _news = false;
+        return news;
+    }
+
+    /// <summary>Another GDIMM's changes were taken in, and CatchUp hasn't said so yet.</summary>
+    bool _news;
+
+    /// <summary>The same for the manager's own use, which leaves it to CatchUp to say that there was something.</summary>
+    void LookAgain()
+    {
+        using var alone = LockConfig();
+        TakeIn();
     }
 
     bool TakeIn()
@@ -1006,6 +1067,7 @@ public sealed class Manager
         }
         ConfigMerge.Into(theirs, _known, _config);
         (_config, _known, _knownText) = (theirs, known, text);
+        _news = true;
         Forget();
         return true;
     }
@@ -1120,13 +1182,18 @@ public sealed class Manager
         return off.Count == 0 ? [] : [.. FindHeld(ctx, state, off, out _).Where(h => h.Needs is null)];
     }
 
+    /// <summary>The game's build when its files were last seen to be as the manager left them; null when nobody knows.</summary>
+    string? KnownBuild(GameContext ctx, GameState state)
+    {
+        // an update that was seen to leave the mods' files alone counts as on record, for as long as the records are the same
+        var seen = GameConfig(ctx.Game.Key)["seen_build"] as JsonObject;
+        return seen?["records"]?.GetValue<string>() == state.Stamp ? seen["build"]?.GetValue<string>() : state.BuildId;
+    }
+
     IReadOnlyList<HeldMod> FindHeld(GameContext ctx, GameState state, List<EnabledMod> mods, out bool leftAlone)
     {
         var choices = GameConfig(ctx.Game.Key);
-        // an update that was seen to leave the mods' files alone counts as on record, for as long as the records are the same
-        var seen = choices["seen_build"] as JsonObject;
-        var known = seen?["records"]?.GetValue<string>() == state.Stamp ? seen["build"]?.GetValue<string>() : state.BuildId;
-        return Holds.Find(ctx, state, known, mods, Hashes, choices["held"] as JsonObject, choices["anyway"] as JsonObject, out leftAlone);
+        return Holds.Find(ctx, state, KnownBuild(ctx, state), mods, Hashes, choices["held"] as JsonObject, choices["anyway"] as JsonObject, out leftAlone);
     }
 
     /// <summary>
@@ -1300,7 +1367,7 @@ public sealed class Manager
             // Proton's "compatdata" folder has the prefix in pfx
             if (!File.Exists(Path.Combine(dir, "user.reg")) && File.Exists(Path.Combine(dir, "pfx", "user.reg"))) dir = Path.Combine(dir, "pfx");
             if (!File.Exists(Path.Combine(dir, "user.reg")))
-                throw new GdimmException($"{dir} is not a Wine or Proton prefix: there is no user.reg in it. It is the folder that has drive_c in it.");
+                throw new GdimmException($"{dir} is not a Wine or Proton prefix that can be used: there is no user.reg in it. A prefix is a folder that Wine or Proton has started something in once: it has drive_c and user.reg in it. (For a pretend one, to try things out, an empty file named user.reg is enough.)");
         }
         if (dir is null) GameConfig(game.Key).Remove("prefix");
         else GameConfig(game.Key)["prefix"] = Path.GetFullPath(dir);
@@ -1364,6 +1431,11 @@ public sealed class Manager
         var (chosen, prefix) = (ChosenDir(game.Key), ChosenPrefix(game.Key));
         var found = GameContext.Locate(game, chosen, prefix, out whyNot);
         if (found is not null || chosen is not null || game.LookIn.Count == 0) return found;
+        if (Pretend.Steam is not null && !GameHints.EvenPretend)
+        {
+            whyNot += " (The places its mods name aren't looked in either: a pretend Steam library is in use, and a game that is found there is a real one.)";
+            return null;
+        }
         if (!_hinted.TryGetValue(game.Key, out var dir))
         {
             dir = game.LookIn.SelectMany(place => GameHints.Folders(place, prefix)).FirstOrDefault(folder => Directory.Exists(folder) && GameContext.MatchProbe(game, folder) is not null);
@@ -1464,6 +1536,7 @@ public sealed class Manager
     /// <summary>Takes back that an id is another name for a game: its mods are a game of their own again.</summary>
     public void Separate(string joinedKey)
     {
+        if (_config["same_games"] is JsonObject all && !all.ContainsKey(joinedKey) && all.ContainsKey("game:" + joinedKey)) joinedKey = "game:" + joinedKey;
         if (_config["same_games"] is not JsonObject same || !same.Remove(joinedKey))
             throw new GdimmException($"'{joinedKey}' isn't joined to another game here.");
         SaveConfig();
@@ -1534,20 +1607,26 @@ public sealed class Manager
 
     public GameInfo Game(string gameKey) => Games().FirstOrDefault(g => g.Game.Key == Canon(gameKey)) ?? throw new GdimmException($"There are no mods for '{gameKey}' in the list.");
 
-    /// <summary>What starts the game, for the system to open: Steam's own address for it. null for a game Steam doesn't run.</summary>
-    public static string? PlayAddress(GameInfo game) => game.Game.SteamAppId is { } id && game.Context is { BuildId: not null } ? "steam://rungameid/" + id : null;
+    /// <summary>Whether it is a game that Steam has on this PC. It can be a pretend Steam.</summary>
+    public static bool RunBySteam(GameInfo game) => game is { Game.SteamAppId: not null, Context.BuildId: not null };
+
+    /// <summary>
+    /// What starts the game, for the system to open: Steam's own address for it. null for a game Steam doesn't run, and with a
+    /// pretend Steam library: the real Steam would start the real game.
+    /// </summary>
+    public static string? PlayAddress(GameInfo game) => Pretend.Steam is null && RunBySteam(game) ? "steam://rungameid/" + game.Game.SteamAppId : null;
 
     /// <summary>
     /// What lets Steam check a game's files and repair them ("Verify integrity of game files"), for the system to open.
     /// null for a game Steam doesn't run, and with a pretend Steam library: the real Steam would take it for the real game.
     /// </summary>
     public static string? VerifyAddress(GameInfo game) =>
-        string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GDIMM_STEAM_ROOTS")) && PlayAddress(game) is not null ? "steam://validate/" + game.Game.SteamAppId : null;
+        Pretend.Steam is null && RunBySteam(game) ? "steam://validate/" + game.Game.SteamAppId : null;
 
     // ---- back to the game as Steam installed it
 
     /// <summary>Whether there is a list of the game's original files to go back to: only Steam has one.</summary>
-    public static bool CanRevert(GameInfo game) => PlayAddress(game) is not null;
+    public static bool CanRevert(GameInfo game) => RunBySteam(game);
 
     /// <summary>What reverting would do. Changes nothing. It also works when GDIMM's own records of the game can't be used any more.</summary>
     public RevertScan LookForRevert(GameInfo game) => LookForRevert(game, out _);
@@ -1629,11 +1708,13 @@ public sealed class Manager
         return PlanReport.Full(game, Mods(game), Applied(game), plan, failure);
     }
 
-    /// <summary>A game by its key, its Steam number, or a part of its name.</summary>
+    /// <summary>A game by its key, its id, its Steam number, or a part of its name.</summary>
     public GameInfo FindGame(string text)
     {
         var games = Games();
-        var hits = games.Where(g => g.Game.Key == text || g.Game.SteamAppId?.ToString() == text).ToList();
+        // a game that isn't on Steam goes by its id, with or without the "game:" the manager puts before it, also by one that was joined to another
+        var (key, bare) = (Canon(text), Canon("game:" + text));
+        var hits = games.Where(g => g.Game.Key == key || g.Game.Key == bare || g.Game.SteamAppId?.ToString() == text).ToList();
         if (hits.Count == 0) hits = [.. games.Where(g => g.Game.Name.Contains(text, StringComparison.OrdinalIgnoreCase))];
         // "gome": the first part of its mods' ids, or the name's initials
         if (hits.Count == 0)
@@ -1692,7 +1773,7 @@ public sealed class Manager
         // a held mod counts as not in the game. With allOff that is worked out too: the switches stay on, and Apply takes the records away that show it
         var held = FindHeld(ctx, state, out var leftAlone);
         List<EnabledMod> enabled = allOff ? [] : [.. EnabledMods(game.Game.Key).Where(m => held.All(h => h.Id != m.Id))];
-        var plan = Planner.Build(ctx, state, enabled, Hashes, ModsFor(game.Game.Key).ToDictionary(p => p.Manifest.Id, p => p.Manifest.Name), Canon,
+        var plan = Planner.Build(ctx, state, enabled, Hashes, SetAsideOf(game.Game.Key), KnownBuild(ctx, state), ModsFor(game.Game.Key).ToDictionary(p => p.Manifest.Id, p => p.Manifest.Name), Canon,
             (pluginId, name) => TestMakers?.Invoke(pluginId, name) ?? (PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId) is { } plugin ? PluginCode.Maker(plugin, name) : null),
             (pluginId, name) => TestBuilders?.Invoke(pluginId, name) ?? (PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId) is { } builder ? PluginCode.Builder(builder, name) : null),
             pluginId => PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId), Ranking(game.Game.Key));
@@ -1734,6 +1815,22 @@ public sealed class Manager
     {
         try { return State(plan.Context).Stamp != plan.StateStamp; }
         catch (GdimmException) { return true; }
+    }
+
+    string SetAsideOf(string gameKey) => Path.Combine(SetAsideDir, SafeName(gameKey.Replace(':', '-')));
+
+    /// <summary>What all that is set aside takes on the disk.</summary>
+    public long SetAsideSize => SetAside.SizeOf(SetAsideDir);
+
+    /// <summary>In a pretend setup: what is pretend and what isn't, in one line (Pretend.Line). Else null.</summary>
+    public string? PretendLine() => Pretend.Steam is null ? null : Pretend.Line([.. Games().Where(g => ChosenDir(g.Game.Key) is not null).Select(g => (g.Game.Name, ChosenDir(g.Game.Key)!))]);
+
+    /// <summary>The originals of a game that were kept for the player because nothing put them back, and the folders they are in.</summary>
+    public (IReadOnlyList<string> Files, IReadOnlyList<string> Folders) KeptFor(string gameKey)
+    {
+        // a game that was joined with another has what was kept under its old id, too
+        var found = JoinedTo(gameKey).Prepend(Canon(gameKey)).Select(SetAsideOf).Distinct().Select(folder => (Folder: folder, Files: SetAside.In(folder))).Where(f => f.Files.Count > 0).ToList();
+        return ([.. found.SelectMany(f => f.Files)], [.. found.Select(f => f.Folder)]);
     }
 
     public string Report(GameInfo game)

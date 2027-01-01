@@ -30,7 +30,7 @@ public static class Applier
     /// file is whole beside the old one before the old one goes. So a full drive doesn't keep anybody from taking mods out.
     /// What a plugin builds counts by what it replaces only: it lies on the drive already when it is put in place.
     /// </summary>
-    static void CheckRoom(GameContext ctx, Plan plan)
+    static void CheckRoom(GameContext ctx, Plan plan, GameState state)
     {
         var drives = new Dictionary<string, (string Folder, long Free, long Used, long Most)>();
         var driveOfRoot = new Dictionary<string, string?>();
@@ -38,7 +38,7 @@ public static class Applier
         {
             if (!driveOfRoot.TryGetValue(root, out var drive))
             {
-                var folder = ctx.RootDir(root, out _);
+                var folder = root == Aside ? plan.SetAsideDir : ctx.RootDir(root, out _);
                 var found = folder is null ? null : DriveOf(folder);
                 driveOfRoot[root] = drive = found?.Drive;
                 if (found is { } f) drives.TryAdd(f.Drive, (folder!, f.Free, 0, 0));
@@ -48,15 +48,56 @@ public static class Applier
             used += Math.Sign(bytes) * ((Math.Abs(bytes) + 4095) / 4096 * 4096);      // files take whole blocks
             drives[drive] = (at, free, used, Math.Max(most, used));
         }
+        var toKeep = 0L;
+        // an original on the game's own drive is saved and put back by its name alone: that takes no room, and frees none
+        var links = OneDrive.KnowsLinks(ctx.GameDir);
+        var home = DriveOf(ctx.GameDir)?.Drive;
+        bool OnHome(string root) => root == "game" || home is not null && ctx.RootDir(root, out _) is { } folder && DriveOf(folder)?.Drive == home;
+        bool ByName(string root) => links && OnHome(root);      // moving back needs no second name, so any drive can do that
+        var shared = SharedOriginals(plan, state);
+        // what is kept for the player is moved where it can be, and copied to another drive
+        var asideIsHome = home is not null && DriveOf(plan.SetAsideDir)?.Drive == home;
+        foreach (var (file, needed) in plan.Dropped.Zip(StillNeeded(plan, state)))
+            if (needed || !asideIsHome)
+            {
+                Write(Aside, file.Original!.Size);
+                toKeep += file.Original.Size;
+            }
         var saved = new HashSet<string>();
         foreach (var action in plan.Actions)
         {
-            if (action.BackupFirst is { } original && saved.Add(original.Sha256) && !File.Exists(GameState.BackupFile(ctx, original.Sha256))) Write("game", original.Size);
-            if (action.Source is not Made) Write(action.Target.Root, Planner.SizeOf(action.Source));
-            if (new FileInfo(action.AbsPath) is { Exists: true } old) Write(action.Target.Root, -old.Length);
+            var byName = false;
+            if (action.BackupFirst is { } original && saved.Add(original.Sha256) && !File.Exists(GameState.BackupFile(ctx, original.Sha256)))
+            {
+                byName = ByName(action.Target.Root);
+                if (!byName) Write("game", original.Size);
+            }
+            if (action.Source is not Made && !(action.Source is InBackup back && !shared.Contains(back.Sha) && OnHome(action.Target.Root))) Write(action.Target.Root, Planner.SizeOf(action.Source));
+            if (!byName && new FileInfo(action.AbsPath) is { Exists: true } old) Write(action.Target.Root, -old.Length);
         }
         var full = drives.Values.Where(d => d.Most > d.Free).Select(d => $"Apply needs {ByteSize.Of(d.Most)} on the drive of {d.Folder}, and {ByteSize.Of(d.Free)} is free.").ToList();
-        if (full.Count > 0) throw new GdimmException($"There isn't enough room. {string.Join(" ", full)} Nothing in the game was changed.");
+        if (full.Count == 0) return;
+        var aside = driveOfRoot.GetValueOrDefault(Aside) is { } its && drives[its] is var d2 && d2.Most > d2.Free ? " " + RoomToKeep(plan, toKeep) : "";
+        throw new GdimmException($"There isn't enough room. {string.Join(" ", full)}{aside} Nothing in the game was changed.");
+    }
+
+    const string Aside = "set aside";      // no root has a space in its name
+
+    /// <summary>What helps when originals can't be kept for the player: without this nobody would know how to get the mods out again.</summary>
+    static string RoomToKeep(Plan plan, long bytes) =>
+        $"{ByteSize.Of(bytes)} of it is for what was there before the mods, which is kept for you in {plan.SetAsideDir}. Make room on that drive, or look through that folder: " +
+        "what is in it is yours to delete, and GDIMM never does. Then this goes on.";
+
+    /// <summary>For each of plan.Dropped in turn: whether something else needs the same saved original, now or after this Apply.</summary>
+    static IEnumerable<bool> StillNeeded(Plan plan, GameState state)
+    {
+        var after = plan.Actions.Select(a => a.NewEntry?.Original?.Sha256).Concat(plan.EntryUpdates.Values.Select(e => e?.Original?.Sha256)).OfType<string>().Concat(plan.NewOriginals.Keys).ToHashSet();
+        for (var i = 0; i < plan.Dropped.Count; i++)
+        {
+            var sha = plan.Dropped[i].Original!.Sha256;
+            var done = plan.Dropped.Take(i + 1).Select(f => f.Key).ToHashSet();
+            yield return after.Contains(sha) || plan.Dropped.Skip(i + 1).Any(f => f.Original!.Sha256 == sha) || state.Files.Values.Any(f => f.Original?.Sha256 == sha && !done.Contains(f.Key));
+        }
     }
 
     internal static bool IsDiskFull(Exception e) =>
@@ -79,7 +120,7 @@ public static class Applier
         var originals = Path.Combine(ctx.StateDir, "originals");
         try
         {
-            CheckRoom(ctx, plan);
+            CheckRoom(ctx, plan, state);
             state.Prefix = ctx.PrefixDir;
             Directory.CreateDirectory(originals);
             if (OperatingSystem.IsWindows()) File.SetAttributes(ctx.StateDir, File.GetAttributes(ctx.StateDir) | FileAttributes.Hidden);
@@ -132,8 +173,11 @@ public static class Applier
                     }
                 }
 
-                if (builtFiles.Count > 0) CheckRoom(ctx, plan);      // again, now that what was built has taken its room
+                if (builtFiles.Count > 0) CheckRoom(ctx, plan, state);      // again, now that what was built has taken its room
 
+                KeepDropped(plan, state, hashes, progress);
+
+                var shared = SharedOriginals(plan, state);
                 var done = 0;
                 foreach (var planned in plan.Actions)
                 {
@@ -150,22 +194,34 @@ public static class Applier
                     mode = action.NewEntry is null ? known?.Mode ?? mode : mode ?? action.NewEntry.Original?.Mode;
                     if (action.BackupFirst is { } original)
                     {
+                        // one that is there already is looked at: a cut Apply can have left it as a second name of a file that was written to since
                         var backup = GameState.BackupFile(ctx, original.Sha256);
-                        if (!File.Exists(backup))
+                        if (hashes.Of(backup)?.Sha != original.Sha256)
                         {
-                            using (var source = File.OpenRead(action.AbsPath))
-                                if (CopyHashed(source, backup + ".gdimm-new") != original.Sha256)
-                                {
-                                    File.Delete(backup + ".gdimm-new");
-                                    throw new GdimmException($"{action.Target} changed while GDIMM was working. Is the game or Steam updating it? Nothing was lost; try again.");
-                                }
-                            File.Move(backup + ".gdimm-new", backup, overwrite: true);
+                            GameState.Discard(backup);
+                            // the game's file gets a second name here and keeps its own until the mod's takes its place: nothing is copied,
+                            // there is a file in the game at every moment, and it is the very same file that comes back
+                            var changed = false;
+                            if (OneDrive.Link(action.AbsPath, backup))
+                            {
+                                hashes.Carry(action.AbsPath, backup);
+                                changed = hashes.Of(backup)?.Sha != original.Sha256;
+                                if (changed) AtomicFile.Delete(backup);
+                            }
+                            else
+                            {
+                                using (var source = File.OpenRead(action.AbsPath)) changed = CopyHashed(source, backup + ".gdimm-new") != original.Sha256;
+                                if (changed) File.Delete(backup + ".gdimm-new");
+                                else File.Move(backup + ".gdimm-new", backup, overwrite: true);
+                            }
+                            if (changed) throw new GdimmException($"{action.Target} changed while GDIMM was working. Is the game or Steam updating it? Nothing was lost; try again.");
                         }
                     }
                     var line = new JsonObject { ["key"] = action.Key, ["entry"] = action.NewEntry?.ToJson() };
                     if (action.NewEntry is null) line["back_to"] = Planner.ShaOf(action.Source);      // not always the original on record: see NewOriginals
                     Log(line);
 
+                    var putBack = false;
                     if (action.Source is Absent)
                     {
                         AtomicFile.MakeWritable(action.AbsPath);
@@ -178,43 +234,49 @@ public static class Applier
                             Log(new JsonObject { ["created_dir"] = created });
                             if (!state.CreatedDirs.Contains(created)) state.CreatedDirs.Add(created);
                         }
-                        var tmp = action.AbsPath + ".gdimm-new";
-                        var wanted = Planner.ShaOf(action.Source);
-                        string written;
-                        switch (action.Source)
+                        // an original that nothing else needs is moved back, in one step: after a cut it is either still saved or in its place
+                        putBack = action.Source is InBackup last && !shared.Contains(last.Sha) && PutBack(GameState.BackupFile(ctx, last.Sha), action.AbsPath, last.Sha, mode, hashes);
+                        if (!putBack)
                         {
-                            case Made made:
-                                // it lies beside the game already, on the same drive: it is moved, not copied
-                                (tmp, written) = (builtFiles[(made.Group, made.Output)].Path, action.NewEntry!.DeployedSha);
-                                wanted = written;
-                                break;
-                            case InMemory memory:
-                                using (var source = new MemoryStream(memory.Data, writable: false)) written = CopyHashed(source, tmp);
-                                break;
-                            case InPackage package:
-                                using (var source = package.Package.OpenFile(package.File.Path)) written = CopyHashed(source, tmp);
-                                break;
-                            case InBackup backup:
-                                using (var source = File.OpenRead(GameState.BackupFile(ctx, backup.Sha))) written = CopyHashed(source, tmp);
-                                break;
-                            default:
-                                throw new InvalidOperationException();
-                        }
-                        if (written != wanted)
-                        {
-                            File.Delete(tmp);
-                            throw new GdimmException(action.Source switch
+                            var tmp = action.AbsPath + ".gdimm-new";
+                            var wanted = Planner.ShaOf(action.Source);
+                            string written;
+                            switch (action.Source)
                             {
-                                InPackage damaged => $"{damaged.Package.Label} is damaged ('{damaged.File.Path}' is not what its index says). Add the mod's file again.",
-                                InMemory => $"{action.Target} was not written: its new contents are not what was planned. A plugin changed data it was only given to read. Tell the plugin's author.",
-                                _ => $"The saved original of {action.Target} is damaged. Use Steam's \"Verify integrity of game files\", then Apply again.",
-                            });
+                                case Made made:
+                                    // it lies beside the game already, on the same drive: it is moved, not copied
+                                    (tmp, written) = (builtFiles[(made.Group, made.Output)].Path, action.NewEntry!.DeployedSha);
+                                    wanted = written;
+                                    break;
+                                case InMemory memory:
+                                    using (var source = new MemoryStream(memory.Data, writable: false)) written = CopyHashed(source, tmp);
+                                    break;
+                                case InPackage package:
+                                    using (var source = package.Package.OpenFile(package.File.Path)) written = CopyHashed(source, tmp);
+                                    break;
+                                case InBackup backup:
+                                    using (var source = File.OpenRead(GameState.BackupFile(ctx, backup.Sha))) written = CopyHashed(source, tmp);
+                                    break;
+                                default:
+                                    throw new InvalidOperationException();
+                            }
+                            if (written != wanted)
+                            {
+                                File.Delete(tmp);
+                                throw new GdimmException(action.Source switch
+                                {
+                                    InPackage damaged => $"{damaged.Package.Label} is damaged ('{damaged.File.Path}' is not what its index says). Add the mod's file again.",
+                                    InMemory => $"{action.Target} was not written: its new contents are not what was planned. A plugin changed data it was only given to read. Tell the plugin's author.",
+                                    _ => $"The saved original of {action.Target} is damaged. Use Steam's \"Verify integrity of game files\", then Apply again.",
+                                });
+                            }
+                            AtomicFile.SetMode(tmp, mode);
+                            AtomicFile.MakeWritable(action.AbsPath);
+                            File.Move(tmp, action.AbsPath, overwrite: true);
                         }
-                        AtomicFile.SetMode(tmp, mode);
-                        AtomicFile.MakeWritable(action.AbsPath);
-                        File.Move(tmp, action.AbsPath, overwrite: true);
                     }
                     hashes.Forget(action.AbsPath);
+                    if (putBack) hashes.Remember(action.AbsPath, Planner.ShaOf(action.Source));
                     if (action.Source is Made) hashes.Remember(action.AbsPath, action.NewEntry!.DeployedSha);      // a data file is big: not read a third time to know its hash
                     if (action.NewEntry is null) state.Files.Remove(action.Key);
                     else state.Files[action.Key] = action.NewEntry;
@@ -263,12 +325,53 @@ public static class Applier
             try { Finish(ctx, state, keepEverything: true); } catch (Exception inner) when (inner is IOException or UnauthorizedAccessException) { }
             var hint = e is UnauthorizedAccessException
                 ? OperatingSystem.IsWindows()
-                    ? " Windows didn't allow the change. If the game is in a protected folder (like C:\\Program Files), start GDIMM with \"Run as administrator\"."
+                    ? " Windows didn't allow the change. Close the game and whatever else may have the file open, and try again. If the game is in a protected folder (like C:\\Program Files), start GDIMM with \"Run as administrator\"."
                     : " You don't have permission to change that folder."
                 : IsDiskFull(e) ? " The drive is full: make room on it."
                 : " Is the game still running, or is another program using the file?";
             throw new GdimmException($"Apply stopped: {e.Message}{hint} No file is half-written; press Apply to carry on, or All off to go back.");
         }
+    }
+
+    /// <summary>The saved originals that more than one file needs, or that a file will need after this Apply: putting one back has to leave it where it is.</summary>
+    static HashSet<string> SharedOriginals(Plan plan, GameState state) =>
+    [
+        .. state.Files.Values.Where(f => f.Original is not null).GroupBy(f => f.Original!.Sha256).Where(g => g.Count() > 1).Select(g => g.Key),
+        .. plan.Actions.Select(a => a.NewEntry?.Original?.Sha256).Concat(plan.EntryUpdates.Values.Select(e => e?.Original?.Sha256)).OfType<string>(),
+        .. plan.NewOriginals.Keys,
+    ];
+
+    /// <summary>Moves a saved original back to its place. False when that can't be done in one step (another drive), or when it isn't what it should be: then it is copied, and that says what is wrong.</summary>
+    static bool PutBack(string saved, string place, string sha, UnixFileMode? mode, HashCache hashes)
+    {
+        if (hashes.Of(saved)?.Sha != sha) return false;
+        AtomicFile.SetMode(saved, mode);
+        AtomicFile.MakeWritable(place);
+        return OneDrive.Move(saved, place);
+    }
+
+    /// <summary>
+    /// Before anything in the game changes: the originals that nothing will put back are kept for the player. One that nothing else
+    /// needs is moved. When the Apply is cut short after that, the record still names it, and it is where the player finds it: the
+    /// next plan takes the file in the game for the game's own all the same.
+    /// </summary>
+    static void KeepDropped(Plan plan, GameState state, HashCache hashes, Action<string>? progress)
+    {
+        var moment = DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss", System.Globalization.CultureInfo.InvariantCulture);
+        var kept = new List<string>();
+        foreach (var (file, needed) in plan.Dropped.Zip(StillNeeded(plan, state)))
+        {
+            progress?.Invoke($"Keeping what was {file.Shown} before the mods");
+            try
+            {
+                kept.Add(SetAside.Keep(plan.Context, file, plan.SetAsideDir, moment, needed, hashes));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                throw new GdimmException($"What was {file.Shown} before the mods couldn't be moved to {plan.SetAsideDir}: {e.Message}{(IsDiskFull(e) ? " " + RoomToKeep(plan, file.Original!.Size) : "")} Nothing in the game was changed.");
+            }
+        }
+        plan.Kept = kept;
     }
 
     static void Finish(GameContext ctx, GameState state, bool keepEverything = false)
@@ -283,13 +386,13 @@ public static class Applier
             var needed = state.Files.Values.Where(f => f.Original is not null).Select(f => f.Original!.Sha256).ToHashSet();
             if (Directory.Exists(originals))
                 foreach (var file in Directory.EnumerateFiles(originals))
-                    if (!needed.Contains(Path.GetFileName(file))) File.Delete(file);
+                    if (!needed.Contains(Path.GetFileName(file))) AtomicFile.Delete(file);
         }
         if (state.IsEmpty && !keepEverything)
         {
             // back to the normal game: leave nothing behind
             if (File.Exists(journal)) File.Delete(journal);
-            if (Directory.Exists(ctx.StateDir)) Directory.Delete(ctx.StateDir, recursive: true);
+            if (Directory.Exists(ctx.StateDir)) AtomicFile.DeleteFolder(ctx.StateDir);
             return;
         }
         state.Save(ctx);

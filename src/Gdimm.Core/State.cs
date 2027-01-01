@@ -125,6 +125,8 @@ public sealed class GameState
     public bool Busy { get; private set; }
     /// <summary>The game was given another prefix, and the one its mods were in is gone: what was recorded of it is dropped.</summary>
     public string? LostPrefix { get; private set; }
+    /// <summary>The files that went off the record with that prefix and have a saved original: it is nowhere else now.</summary>
+    internal List<FileEntry> Lost { get; } = [];
 
     public bool IsEmpty => Files.Count == 0 && Applied.Count == 0 && Overrides.Count == 0 && CreatedDirs.Count == 0;
 
@@ -227,7 +229,11 @@ public sealed class GameState
             return;
         }
         if (used) LostPrefix = Prefix;
-        foreach (var file in Files.Values.Where(f => InPrefix(f.Root)).ToList()) Files.Remove(file.Key);
+        foreach (var file in Files.Values.Where(f => InPrefix(f.Root)).ToList())
+        {
+            if (file.Original is { } original && File.Exists(BackupFile(ctx, original.Sha256))) Lost.Add(file);
+            Files.Remove(file.Key);
+        }
         Overrides.Clear();
         CreatedDirs.RemoveAll(d => InPrefix(d[..d.IndexOf(':')]));
         Prefix = ctx.PrefixDir;
@@ -318,7 +324,7 @@ public sealed class GameState
         RemoveEmptyDirs(ctx, made);
         if (IsEmpty && !unclear)
         {
-            Directory.Delete(stateDir, recursive: true);      // it was cut short before it changed anything
+            AtomicFile.DeleteFolder(stateDir);      // it was cut short before it changed anything
             return;
         }
         Save(ctx);
@@ -339,8 +345,8 @@ public sealed class GameState
     {
         try
         {
-            if (File.Exists(path)) File.Delete(path);
-            else if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+            if (File.Exists(path)) AtomicFile.Delete(path);
+            else if (Directory.Exists(path)) AtomicFile.DeleteFolder(path);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
@@ -410,6 +416,13 @@ public sealed class HashCache
     }
 
     public void Forget(string path) => _known.Remove(path);
+
+    /// <summary>A file has another name now, or a second one: what is known of it holds there too, as long as its size and time are the same.</summary>
+    public void Carry(string from, string to)
+    {
+        if (_known.TryGetValue(from, out var known)) _known[to] = known;
+        else _known.Remove(to);
+    }
 
     /// <summary>A file that was just written, with the hash that was worked out while writing: it needn't be read again to know it.</summary>
     public void Remember(string path, string sha)

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -249,6 +250,20 @@ public static class AtomicFile
         if ((attributes & FileAttributes.ReadOnly) != 0) File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
     }
 
+    /// <summary>Deletes a file, also one that is marked read-only.</summary>
+    public static void Delete(string path)
+    {
+        MakeWritable(path);
+        File.Delete(path);
+    }
+
+    /// <summary>Deletes a folder with all that is in it. The saved originals can be a game's own files by another name, and those of a CD are read-only.</summary>
+    public static void DeleteFolder(string dir)
+    {
+        if (OperatingSystem.IsWindows()) foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)) MakeWritable(file);
+        Directory.Delete(dir, recursive: true);
+    }
+
     /// <summary>Who may read, write and run a file, on Linux and macOS; null on Windows and when there is no such file.</summary>
     public static UnixFileMode? ModeOf(string path) => OperatingSystem.IsWindows() || !File.Exists(path) ? null : File.GetUnixFileMode(path);
 
@@ -269,6 +284,64 @@ public static class AtomicFile
 
     /// <summary>The same permissions, and whoever may read the file may also run it.</summary>
     public static UnixFileMode Runnable(UnixFileMode mode) => mode | (UnixFileMode)(((int)mode & 0b100_100_100) >> 2);
+}
+
+/// <summary>
+/// What takes no time and no room, because it is done to a file's name and not to its contents. It works within one drive only,
+/// and each says false where it can't be done. (.NET's own File.Move copies then, and a copy can be cut short halfway.)
+/// </summary>
+static class OneDrive
+{
+    [DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    static extern int UnixLink([MarshalAs(UnmanagedType.LPUTF8Str)] string existing, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+    [DllImport("libc", EntryPoint = "rename", SetLastError = true)]
+    static extern int UnixRename([MarshalAs(UnmanagedType.LPUTF8Str)] string from, [MarshalAs(UnmanagedType.LPUTF8Str)] string to);
+    [DllImport("kernel32", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool WindowsLink(string name, string existing, IntPtr security);
+    [DllImport("kernel32", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool WindowsMove(string from, string to, int flags);
+    const int ReplaceExisting = 1;
+
+    /// <summary>A path of any length, for Windows' own functions.</summary>
+    internal static string Long(string path)
+    {
+        path = Path.GetFullPath(path);      // with this system's slashes, and without what Windows leaves out of names itself
+        return path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal) ? path
+            : path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..] : @"\\?\" + path;
+    }
+
+    /// <summary>Gives a file a second name. Not for a link: what it leads to is the file then, and where it lies matters.</summary>
+    public static bool Link(string file, string name)
+    {
+        if (new FileInfo(file) is not { Exists: true, LinkTarget: null }) return false;
+        try { return OperatingSystem.IsWindows() ? WindowsLink(Long(name), Long(file), IntPtr.Zero) : UnixLink(file, name) == 0; }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return false; }
+    }
+
+    /// <summary>Moves a file, over one that is there: in one step, or not at all.</summary>
+    public static bool Move(string from, string to)
+    {
+        if (new FileInfo(from) is not { Exists: true, LinkTarget: null }) return false;
+        try { return OperatingSystem.IsWindows() ? WindowsMove(Long(from), Long(to), ReplaceExisting) : UnixRename(from, to) == 0; }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return false; }
+    }
+
+    /// <summary>Whether a folder's drive is of a kind that knows second names. Only to work out beforehand how much room is needed.</summary>
+    public static bool KnowsLinks(string folder)
+    {
+        try
+        {
+            while (!Directory.Exists(folder)) folder = Path.GetDirectoryName(folder) ?? throw new DirectoryNotFoundException();
+            var kind = new DriveInfo(folder).DriveFormat.ToLowerInvariant();
+            return kind is "btrfs" or "xfs" or "zfs" or "f2fs" or "tmpfs" or "apfs" or "bcachefs" || kind.StartsWith("ext2", StringComparison.Ordinal) || kind is "ext3" or "ext4" || kind.StartsWith("ntfs", StringComparison.Ordinal) || kind.StartsWith("overlay", StringComparison.Ordinal);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
 }
 
 /// <summary>A number of bytes for people: 1.2 MB.</summary>

@@ -26,11 +26,13 @@ public sealed class Sandbox : IDisposable
         Write("game.exe", "the game");
         Environment.SetEnvironmentVariable("GDIMM_STEAM_ROOTS", Path.Combine(Root, "no-steam"));
         Environment.SetEnvironmentVariable("GDIMM_PREFIX", Prefix);
+        GameHints.EvenPretend = true;      // the Steam of the tests is always a pretend one
         Manager = new Manager(Path.Combine(Root, "home"));
     }
 
     public void Dispose()
     {
+        GameHints.EvenPretend = false;
         Environment.SetEnvironmentVariable("GDIMM_PREFIX", null);
         Environment.SetEnvironmentVariable("GDIMM_STEAM_ROOTS", null);
         Directory.Delete(Root, recursive: true);

@@ -87,7 +87,7 @@ public sealed class Package
         if (Directory.Exists(path))
         {
             var manifestPath = Path.Combine(path, "mod.json");
-            if (!File.Exists(manifestPath)) throw new GdimmException($"{shown}: there is no mod.json in this folder");
+            if (!File.Exists(manifestPath)) throw new GdimmException($"{shown}: there is no mod.json (for a mod) and no plugin.json (for a plugin) in this folder");
             var manifest = Manifest.Parse(File.ReadAllText(manifestPath), shown + "/mod.json", making: true);
             var files = new Dictionary<string, PayloadFile>(StringComparer.Ordinal);
             foreach (var file in PayloadOf(path))

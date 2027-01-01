@@ -369,7 +369,7 @@ public class RewrittenTests
         public void Dispose() => Box.Dispose();
 
         public void SetBuild(string build) => File.WriteAllText(Path.Combine(Steam, "steamapps", "appmanifest_555.acf"),
-            $$""" "AppState" { "appid" "555" "name" "Some Game" "installdir" "Some Game" "buildid" "{{build}}" } """);
+            $$""" "AppState" { "appid" "555" "name" "Some Game" "installdir" "Some Game" "LastUpdated" "{{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}}" "buildid" "{{build}}" } """);
 
         public void Write(string file, string text) => File.WriteAllText(Path.Combine(Dir, file), text);
         public string Read(string file) => File.ReadAllText(Path.Combine(Dir, file));

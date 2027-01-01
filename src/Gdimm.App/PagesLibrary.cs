@@ -27,10 +27,11 @@ public partial class MainWindow
             ],
             Ui.LabeledSwitch("Advanced details", _adv, SetAdvanced)));
 
-        if (_pretendSteam is not null)
+        if (Pretend.Ignored is { } ignored) page.Children.Add(Ui.Info("warn", "warn", Ui.Text(ignored)));
+        if (_manager.PretendLine() is { } pretend)
             page.Children.Add(Ui.Info(null, "info", Ui.Column(0,
-                Ui.Text("A pretend Steam library is in use, so your real games aren't looked for.", "b"),
-                Ui.Text($"The manager was started with GDIMM_STEAM_ROOTS set (to {_pretendSteam}), as scripts/sandbox.sh does for trying things out. Start it without that to use Steam's own libraries.", "cap"))));
+                Ui.Text("This is a pretend setup, for trying things out.", "b"),
+                Ui.Text(pretend + " Start it without these variables for your own setup.", "cap"))));
         foreach (var problem in _manager.LibraryProblems) page.Children.Add(Ui.Info("crit", "warn", Ui.Text(problem)));
         foreach (var banner in SameGameBanners()) page.Children.Add(banner);
 
@@ -121,7 +122,7 @@ public partial class MainWindow
         {
             Background = new SolidColorBrush(Color.FromArgb(128, 0, 0, 0)), CornerRadius = new CornerRadius(9), Padding = new Thickness(7, 1),
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
-            Child = new TextBlock { Text = game.Game.SteamAppId is null ? "Not on Steam" : "Steam", FontSize = 11, Foreground = Brushes.White },
+            Child = new TextBlock { Text = FromWhere(game), FontSize = 11, Foreground = Brushes.White },
         });
         var cover = new Button { Content = picture, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, CornerRadius = new CornerRadius(7, 7, 0, 0) };
         cover.Classes.Add("bare");
@@ -164,6 +165,7 @@ public partial class MainWindow
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         if (game.Context is null) actions.Children.Add(Ui.Btn("Select folder", "folder", "accent", async () => await ChooseGameFolder(game), game.WhyNot));
         else if (Manager.PlayAddress(game) is not null) actions.Children.Add(Ui.Btn("Play", "play", "accent", () => Play(game), "Starts the game through Steam, as it is now", fill: true));
+        else if (_pretendSteam is not null && Manager.RunBySteam(game)) actions.Children.Add(NoPlay(""));
         actions.Children.Add(Ui.Btn("Manage mods", click: () => PickGame(key)));
         var foot = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
         var more = MoreButton(game);

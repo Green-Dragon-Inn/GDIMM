@@ -18,7 +18,7 @@ A package can't run anything. The manager carries out the steps, records what it
 ```jsonc
 {
   "format": "gdimm-1",
-  "id": "gome.randomai",        // 2-64 of a-z 0-9 . _ - ; the same id is the same mod. Start it with the game.
+  "id": "gome.randomai",        // 2-64 of a-z 0-9 . _ - ; the same id is the same mod. game.mod: see PACKAGING.md
   "name": "RandomAI",
   "version": "1.5.0",           // required. See "Versions" below
   "authors": ["SpookyJello"],
@@ -53,14 +53,20 @@ A package can't run anything. The manager carries out the steps, records what it
 }
 ```
 
+Required are `format`, `id`, `name`, `version`, and in `game` a `steam_appid` or an `id`, `name` and
+`probe`. Two more keys are allowed: `homepage`, a web address (http or https) that the window shows in the mod's details as a link,
+and `build`, which `pack` writes (the git commit). How to choose the id:
+[PACKAGING.md](PACKAGING.md#choosing-the-mods-id).
+
 Comments and trailing commas are allowed. Every problem in a `mod.json` is reported at once, with
 where it is (`install[2].to: …`).
 
 A key that isn't in this document is a mistake when you make the mod: `gdimm-cli pack`, and `try` and
-`inspect` on a folder, refuse it and suggest the nearest one (`'wen' is not something a copy step can
-have. Did you mean 'when'?`). So notes of your own go into comments, not into keys. A finished
-package isn't checked for this: one made for a newer manager can still be read, and `min_manager` is
-what keeps an older manager from using a mod that needs something new.
+`inspect` on a folder, refuse it and suggest the nearest one
+(`'wen' is not something a copy step can have. Did you mean 'when'?`). So notes of your own go into
+comments, not into keys. A finished package isn't checked for this: one made for a newer manager can
+still be read, and `min_manager` is what keeps an older manager from using a mod that needs something
+new. (`pack` refuses a `min_manager` that is newer than your kit.)
 
 The probe also tells the manager what kind of game it is on Linux: an `.exe` means the Windows game
 under Wine or Proton, anything else the game's own Linux version.
@@ -105,10 +111,10 @@ two mods, so add `"min_manager": "0.8.0"`.
 ### Naming the game the way we agreed
 
 Every mod for a game must name it the same way, or the manager shows two games. For a Steam game
-that is its number, which can't differ. For any other game it is the id in `games.json` in the GDIMM
-repository; `gdimm-cli known` prints the list, and `gdimm-cli pack` refuses a mod that names a listed game
-differently. For a game that isn't listed yet, pack says what line to add: add it before the first
-release. [The design notes](DESIGN.md#one-game-two-ids) have the rest.
+that is its number, which can't differ. For any other game it is the id in `games.json`;
+`gdimm-cli known` prints the list, and `gdimm-cli pack` refuses a mod that names a listed game
+differently. For a game that isn't listed yet, `pack` prints the line for it: send it in before the first
+release ([Naming the game](PACKAGING.md#naming-the-game)).
 
 ### A game that isn't on Steam
 
@@ -156,7 +162,8 @@ wherever the player installed to. Folders are for the installers and repacks tha
 
 On Linux, `{documents}`, `{appdata}` and `dll-override` need the game's Wine or Proton prefix. For a
 game installed inside its prefix (`…/pfx/drive_c/BFME2`) the manager finds it by itself. Otherwise
-the player chooses it the same way (`gdimm-cli prefix GAME DIR`): the folder with `drive_c` in it.
+the player chooses it the same way (`gdimm-cli prefix GAME DIR`): the folder that has `drive_c` and the
+file `user.reg` in it. Wine makes both. A folder without `user.reg` is refused.
 
 ### The game's icon and banner
 
@@ -192,8 +199,8 @@ A path in the game starts with the folder it is in:
 | `{appdata}` | AppData\Roaming | the prefix's | – |
 | `{localappdata}` | AppData\Local | the prefix's | – |
 | `{locallow}` | AppData\LocalLow | the prefix's | – |
-| `{config}` | – | – | `~/.config` |
-| `{data}` | – | – | `~/.local/share` |
+| `{config}` | – | – | `~/.config`, or what `XDG_CONFIG_HOME` names |
+| `{data}` | – | – | `~/.local/share`, or what `XDG_DATA_HOME` names |
 
 A step for a folder that doesn't exist on a system needs a `when` that leaves it out there.
 
@@ -223,9 +230,12 @@ always goes in last.
 
 | | |
 |---|---|
-| `replace` (default) | The mod's file wins. A game file that was there is kept as the original. |
-| `config` | A file the player may edit. It is installed if missing. Once the player has changed it, an update of the mod doesn't overwrite it and removing the mod leaves it there. A file that was there before the mod is never touched. |
-| `new` | The game must not have a file there already. |
+| `replace` (default) | The mod's file wins. A file that was there is kept as the original and comes back with "All off". |
+| `config` | A file the player may edit. It is installed if missing. Once the player has changed it, an update of the mod doesn't overwrite it and removing the mod leaves it there. A file that was there before the mod is never touched: the mod's isn't put in then, and a note names it. |
+| `new` | There must not be a file there already, not even the same one: then the mod can't be applied. |
+
+What each does when the game, the player or a cloud writes to the same folder, and which to choose then:
+[Files in folders that aren't only yours](PACKAGING.md#files-in-folders-that-arent-only-yours).
 
 `"executable": true` is for a program or script that has to be run on Linux: everything the step copies
 gets the permission to run. On Windows it does nothing. A file that replaces one of the game's keeps
@@ -242,8 +252,8 @@ with `"mode": "config"`. An older manager ignores `expect` here, so add `"min_ma
 
 Without `expect`, the mod is *held* after a Steam update that changed a file it replaces (or removes):
 all of it is kept out of the game, and the player is told and can apply it anyway, or add a newer
-version of the mod. That goes by Steam's build number, so for a game that isn't Steam's, or that patches
-itself, only `expect` keeps an old file from going over a new one.
+version of the mod. That goes by Steam's build number and the time of its update, so for a game that
+isn't Steam's, or that patches itself, only `expect` keeps an old file from going over a new one.
 
 The same file from two mods (same path, same contents) is shared: it stays while either mod is on.
 Different contents for one path is a conflict, and Apply refuses, until `overrides` or the player's
@@ -277,6 +287,7 @@ file and another one that copies that file can't be on together. It can have an 
 - `find`: the same, but found by pattern, so it can survive a game update. `??` in the pattern is any
   byte; `??` in the replacement keeps the byte. The pattern must be found exactly `occurrences` times
   (default 1) and needs at least 4 fixed bytes.
+- `name` (optional, in both) is for whoever reads the `mod.json`.
 - `expect` (optional): hashes of the versions of the original the patch was made for
   (`gdimm-cli sha256 FILE`). Another version is refused with "made for a different version". It is
   always the game's own file that is compared, also when another mod patches it too; it isn't
@@ -321,8 +332,8 @@ file of 2 GB or more. `copy` and `remove` can.
 
 ### lines
 
-Since 0.8.0. Makes sure that lines are in a text file: a list of plugins or mods, a launcher's
-arguments, or an ini file that has one key several times.
+Since 0.8.0 (add `"min_manager": "0.8.0"`). Makes sure that lines are in a text file: a list of plugins
+or mods, a launcher's arguments, or an ini file that has one key several times.
 
 ```json
 { "op": "lines", "file": "{game}/plugins.txt", "add": ["MyMod.esm", "MyMod.esp"] }
@@ -433,7 +444,7 @@ isn't, unless `overrides` or the player's ranking says whose is used. Which of t
 own version of each and puts it back with all mods off, like for any other step. No other step can
 work on a file that a plugin builds.
 
-The mod needs the plugin to be added (`gdimm-cli try mymod "Support 1.0.0.gdiplugin" --from GAME`
+The mod needs the plugin to be added (`gdimm-cli try mymod Support-1.0.0.gdiplugin --from GAME`
 tries both together). How a plugin builds: [PLUGINS.md](PLUGINS.md).
 
 ### dll-override
@@ -511,7 +522,7 @@ It lists the newest release of each (test builds are left out), with its hash:
 ```json
 { "format": "gdimm-feed-1",
   "packages": [ { "kind": "mod", "id": "gome.randomai", "name": "RandomAI", "version": "1.5.1", "game": "…",
-                  "url": "RandomAI 1.5.1.gdimod", "sha256": "…", "size": 82514, "keys": [ "…" ] } ] }
+                  "url": "RandomAI-1.5.1.gdimod", "sha256": "…", "size": 82514, "keys": [ "…" ] } ] }
 ```
 
 `keys` are the fingerprints of the keys the file is signed with (see "Signatures"), an empty list when it isn't signed.
@@ -528,15 +539,18 @@ installed. Installing puts the new version in the list; Apply puts it in the gam
 `game` is the game's name, shown to a player who pastes the feed's address under Downloads. A feed
 without it works too: the game is then shown after the download, before anything is added.
 
-GitHub puts dots for the spaces in the names of uploaded files. The manager looks for them there under
-that name, so a feed can stay as it was written. It changes other unusual characters too: keep to
-letters, digits, dots, dashes and underscores.
+`pack` writes names that every server leaves as they are. If you name files yourself: GitHub puts dots
+for the spaces in the names of uploaded files. The manager looks for them there under that name, so a
+feed can stay as it was written. It changes other unusual characters too: keep to letters, digits, dots,
+dashes and underscores.
 
 ## Signatures
 
-A `.gdimod` or `.gdiplugin` can be signed by its maker (PACKAGING.md, "Signing your releases"). The signatures are in the **zip
-file's comment**, the text at the very end of a zip (at most 65535 bytes). It is no part of the contents, so the build id is
-the same with and without it, and managers that don't know signatures ignore it. The comment is this JSON text, in UTF-8:
+A `.gdimod` or `.gdiplugin` can be signed by its maker ([Signing your
+releases](PACKAGING.md#signing-your-releases)). The signatures are in the **zip file's comment**, the
+text at the very end of a zip (at most 65535 bytes). It is no part of the contents, so the build id is
+the same with and without it, and managers that don't know signatures ignore it. The comment is this
+JSON text, in UTF-8:
 
 ```json
 { "format": "gdimm-signatures-1",
@@ -631,8 +645,9 @@ the command ends with 1.
 - `gdimm-cli pack FOLDER` makes a **test build**. Its version gets a label with the build id,
   `1.5.0-dev.78ca75f1`, and the window says "a test build, not a release".
 - `gdimm-cli pack FOLDER --release` makes the file for friends, and writes the version and its build id
-  into `.gdimm-releases.json` in the mod's folder (commit that file). Releasing the same version
-  number again with other contents is refused; so is a version lower than one already released.
+  into `.gdimm-releases.json` in the mod's folder (for a plugin that is packed from a folder of built
+  files: `.gdimm-releases.<its id>.json` beside that folder). Commit that file. Releasing the same
+  version number again with other contents is refused; so is a version lower than one already released.
   `--bump patch|minor|major` raises the version in `mod.json` first.
 - So the version in `mod.json` is always the *next* release. After releasing 1.5.0, raise it to 1.5.1
   before you go on, and test builds are `1.5.1-dev.…`, newer than what friends have.
@@ -655,8 +670,10 @@ the same number replaces the first, and the manager says that someone forgot to 
 | `<game>/.gdimm/state.json` | every file it changed: what was there before, what it put there, which mods own it |
 | `<game>/.gdimm/originals/` | the game's own files that were replaced, named by their SHA-256 |
 | `<game>/.gdimm/journal.jsonl` | only during an Apply: what each file is about to become |
-| the user's data folder (`%APPDATA%\GDIMM`, `~/.local/share/gdimm`) | `mods/`: the added `.gdimod` files. `plugins/`: the added plugins, unpacked. `downloads/`: newer versions not yet installed. `config.json`: which mods are on, their settings, a game folder chosen by hand, the manager's own settings |
+| the user's data folder (`%APPDATA%\GDIMM`, `~/.local/share/gdimm`) | `mods/`: the added `.gdimod` files. `plugins/`: the added plugins, unpacked. `plugin-data/`: a folder for each plugin's own files. `downloads/`: newer versions not yet installed. `set-aside/`: files that were in a game before the mods and that nothing could put back, by game, day and time; the manager never deletes them. `errors.log`: what went wrong, in full. `config.json`: which mods are on, their settings, a game folder chosen by hand, the manager's own settings |
 
-The record is in the game folder so it stays with the game when the manager is moved or replaced.
-When every mod is off, `.gdimm` is deleted. A folder named `gdimm-data` next to the program is used
-instead of the user's data folder (a portable copy); so is the folder `GDIMM_HOME` names.
+The record is in the game folder so it stays with the game when the manager is moved or replaced. When
+every mod is off, `.gdimm` is deleted. A folder named `gdimm-data` next to the program is used instead
+of the user's data folder (a portable copy); so is the folder `GDIMM_HOME` names. That moves only what
+the manager keeps for itself: the games are still the real ones. To try something without them: [Trying
+it without touching your games](MODKIT.md#trying-it-without-touching-your-games).

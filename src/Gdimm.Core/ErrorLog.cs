@@ -52,6 +52,18 @@ public static class ErrorLog
         Write($"the plugin {plugin.Id} {plugin.Version} ({plugin.Name}), {doing}", text);
     }
 
+    /// <summary>A handler longer than this has held the window up for long enough to be noticed.</summary>
+    public static readonly TimeSpan TooLong = TimeSpan.FromSeconds(1);
+
+    /// <summary>A plugin's handler that held the window up: once for each control, until the program is started again.</summary>
+    public static void Slow(PluginInfo plugin, string control, TimeSpan took)
+    {
+        if (took <= TooLong) return;
+        lock (Said)
+            if (!Said.Add($"{plugin.Id} slow {control}")) return;
+        Write($"the plugin {plugin.Id} {plugin.Version} ({plugin.Name})", FormattableString.Invariant($"{control} held the window up for {took.TotalSeconds:0.0} s. Slow work belongs in a Task, with host.Post to come back to the window."));
+    }
+
     /// <summary>A line that a plugin wants written down.</summary>
     public static void FromPlugin(PluginInfo plugin, string text) => Write($"the plugin {plugin.Id} {plugin.Version} ({plugin.Name}) says", text);
 }

@@ -72,7 +72,7 @@ public partial class MainWindow : Window
         ClickAway();
         FitScreen();
         // a pretend Steam library is in use (scripts/sandbox.sh): say so, or real games seem to have gone missing
-        _pretendSteam = Environment.GetEnvironmentVariable("GDIMM_STEAM_ROOTS") is { Length: > 0 } roots ? roots : null;
+        _pretendSteam = Pretend.Steam;
         StatusRight.Text = (_pretendSteam is null ? "" : "Pretend Steam library · ") + "GDIMM " + ManagerInfo.Shown;
         try
         {
@@ -90,7 +90,13 @@ public partial class MainWindow : Window
         {
             CheckProgramFile();
             // the command line was used meanwhile: what this window shows is no longer what is chosen
-            if (_applying || !_manager.CatchUp()) return;
+            if (_applying) return;
+            if (!_manager.CatchUp())
+            {
+                // what a plugin's page says can have changed while the player was in another program
+                if (_page == "plugin") _plugins.Get(_pluginId)?.Host?.Refresh(asked: false);
+                return;
+            }
             LoadGame();
             Render();
         };
@@ -195,6 +201,7 @@ public partial class MainWindow : Window
     /// <summary>Reads the current game again: what is in the list, what is in the game, and what Apply would do.</summary>
     void LoadGame()
     {
+        var before = _game;
         _game = null;
         _mods = [];
         _plan = null;
@@ -206,6 +213,12 @@ public partial class MainWindow : Window
         }
         _game = games.FirstOrDefault(g => g.Game.Key == _gameKey) ?? games[0];
         _gameKey = _game.Game.Key;
+        // what a plugin said went wrong ("no Wine prefix chosen") was about the game where it was then
+        if (before?.Game.Key == _gameKey && (before.Context?.GameDir, before.Context?.PrefixDir) != (_game.Context?.GameDir, _game.Context?.PrefixDir))
+        {
+            // a plugin's messages are in the bar at the bottom now, with everybody else's
+            if (_page == "plugin" && _notice is { Bad: true }) _notice = null;
+        }
         try
         {
             _mods = _manager.Mods(_game);
@@ -464,6 +477,7 @@ public partial class MainWindow : Window
                 var sign = waits is null ? null : Ui.Icon("warn", 14, "warnc").With(i => ToolTip.SetTip(i, waits + " Reload it on its page."));
                 var item = Item(page.Title, waits is not null && _navNarrow ? Ui.Icon("warn", 16, "warnc") : Ui.Icon("plug"), _page == "plugin" && _pluginId == id && _pluginPage == index, () =>
                 {
+                    if (_pluginId != id || _pluginPage != index) _notice = null;      // another page, though it is a plugin's too
                     _pluginId = id;
                     _pluginPage = index;
                     Go("plugin");
@@ -674,7 +688,7 @@ public partial class MainWindow : Window
         var cancel = Ui.Btn("Don't add it", classes: "accent");
         var body = Ui.Column(12, Ui.Text(other.Question));
         if (other.Kind == "plugin") body.Children.Add(Ui.Note("warn", Ui.Text(FromAddress.Warning)));
-        var window = Dialog("Not signed as before", body, add, cancel);
+        var window = Dialog(other.Title, body, add, cancel);
         var yes = false;
         add.Click += (_, _) =>
         {
@@ -773,13 +787,16 @@ public partial class MainWindow : Window
         if (done && thenPlay) Play(_manager.Game(key));
     }
 
+    /// <summary>In place of Play for a game of a pretend Steam's: it says why it starts nothing.</summary>
+    Button NoPlay(string classes) => Ui.Btn("Play", "play", classes, () => Say(Pretend.NoPlay), Pretend.NoPlay, fill: true).With(b => b.Opacity = 0.5);
+
     void Play(GameInfo game)
     {
         if (Manager.PlayAddress(game) is not { } address) return;
         if (OpenAddress(address)) Say($"Asked Steam to start {game.Game.Name}.");
     }
 
-    void OpenFolder(string path)
+    internal void OpenFolder(string path)
     {
         try
         {
@@ -801,7 +818,7 @@ public partial class MainWindow : Window
 
     async Task ChoosePrefix(GameInfo game)
     {
-        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = $"The Wine or Proton prefix {game.Game.Name} runs in (the folder with drive_c in it)" });
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = $"The Wine or Proton prefix {game.Game.Name} runs in (the folder with drive_c and user.reg in it)" });
         if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } dir) return;
         Change(() => _manager.SetChosenPrefix(game.Game, dir), game);
     }

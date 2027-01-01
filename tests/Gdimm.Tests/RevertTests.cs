@@ -35,8 +35,8 @@ public class RevertTests
 
         public void Dispose() => Box.Dispose();
 
-        public void Appmanifest(string flags = "4", string build = "77") => File.WriteAllText(Path.Combine(Steam, "steamapps", "appmanifest_4242.acf"), $$"""
-            "AppState" { "appid" "4242" "name" "Test Game" "StateFlags" "{{flags}}" "installdir" "Test Game" "buildid" "{{build}}"
+        public void Appmanifest(string flags = "4", string build = "77", bool saysWhen = true) => File.WriteAllText(Path.Combine(Steam, "steamapps", "appmanifest_4242.acf"), $$"""
+            "AppState" { "appid" "4242" "name" "Test Game" "StateFlags" "{{flags}}" "installdir" "Test Game" {{(saysWhen ? $"\"LastUpdated\" \"{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}\"" : "")}} "buildid" "{{build}}"
               "InstalledDepots" { "4243" { "manifest" "1234567890123456789" "size" "1" } } }
             """);
 

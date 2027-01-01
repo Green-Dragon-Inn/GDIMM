@@ -73,7 +73,7 @@ public sealed class GameContext
         if (dir is null)
         {
             var libraries = Steam.Libraries().Count;
-            var pretend = string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GDIMM_STEAM_ROOTS")) ? "" : " Only the pretend Steam library was searched (GDIMM_STEAM_ROOTS is set).";
+            var pretend = Pretend.Steam is null ? "" : " Only the pretend Steam library was searched (GDIMM_STEAM_ROOTS is set).";
             whyNot = game.SteamAppId is null
                 ? $"{game.Name} isn't a Steam game, so the manager can't find it by itself: select the folder it is installed in."
                 : libraries == 0
@@ -149,6 +149,7 @@ public sealed class GameContext
         switch (Platform)
         {
             case "windows":
+                if (Pretend.Roots(windows: true).Contains(root) && Pretend.Folder(root) is { } instead) return instead;
                 var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 switch (root)
                 {
@@ -179,6 +180,7 @@ public sealed class GameContext
                 }
                 break;
             default:
+                if (Pretend.Roots(windows: false).Contains(root) && Pretend.Folder(root) is { } other) return other;
                 var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                 switch (root)
                 {
@@ -255,27 +257,39 @@ public sealed class GameContext
         var exeNames = Game.Probe.Where(p => p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)).Select(p => p.Split('/')[^1]).ToList();
         if (OperatingSystem.IsWindows())
         {
+            var there = Folders.Real(GameDir);      // a library can be a link to another drive, and Windows names the program where it really is
             foreach (var process in Process.GetProcesses())
             {
                 try
                 {
+                    if (process.Id == Environment.ProcessId) continue;
                     var file = process.MainModule?.FileName;
-                    if (file is not null && file.StartsWith(GameDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) found.Add(Path.GetFileName(file));
+                    // a copy of this manager that lies in the game's folder isn't the game
+                    if (file is null || IsManager(file)) continue;
+                    if (new[] { GameDir, there }.Any(d => file.StartsWith(d + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))) found.Add(Path.GetFileName(file));
                 }
                 catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { }
                 finally { process.Dispose(); }
             }
-            return found;
+            return [.. found.Distinct(StringComparer.OrdinalIgnoreCase)];
         }
         if (!Directory.Exists("/proc")) return found;
         var self = Environment.ProcessId.ToString();
         var windowsStyle = GameDir.Replace('/', '\\');
+        var real = Folders.Real(GameDir);      // as the system names it, whatever links lead there
         foreach (var dir in Directory.EnumerateDirectories("/proc"))
         {
             var pid = Path.GetFileName(dir);
             if (pid == self || !pid.All(char.IsAsciiDigit)) continue;
             try
             {
+                var program = ProgramOf(dir);
+                if (program is not null && program.StartsWith(real + "/", StringComparison.Ordinal))
+                {
+                    // the game's own Linux program, however it was started. A copy of this manager that lies in the game's folder isn't the game
+                    if (!IsManager(program)) found.Add(Path.GetFileName(program));
+                    continue;
+                }
                 var argv = File.ReadAllText(Path.Combine(dir, "cmdline")).Split('\0', StringSplitOptions.RemoveEmptyEntries);
                 if (argv.Length == 0) continue;
                 // the game's own Linux program, or a Windows program that Wine runs: its path as Linux or as Wine spells it
@@ -289,10 +303,48 @@ public sealed class GameContext
                     if (exeNames.Any(n => n.Equals(name, StringComparison.OrdinalIgnoreCase)) &&
                         string.Join(' ', argv).Contains(Path.GetFileName(GameDir), StringComparison.OrdinalIgnoreCase)) hit = argv[0];
                 }
+                if (hit is null && program is not null && IsWine(program)) hit = WindowsProgram(dir, argv[0], real);
                 if (hit is not null) found.Add(hit.Replace('\\', '/').Split('/')[^1]);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
         return [.. found.Distinct()];
+    }
+
+    /// <summary>The file a process runs, as Linux knows it; null for one that isn't this user's. A file that was replaced since is named all the same.</summary>
+    static string? ProgramOf(string process)
+    {
+        try
+        {
+            const string gone = " (deleted)";
+            return new FileInfo(Path.Combine(process, "exe")).LinkTarget is not { } file ? null : file.EndsWith(gone, StringComparison.Ordinal) ? file[..^gone.Length] : file;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The window or the command line of this manager, by its file's name.</summary>
+    internal static bool IsManager(string program)
+    {
+        var name = program[(program.LastIndexOfAny(['/', '\\']) + 1)..];
+        return OperatingSystem.IsWindows() ? name.Equals("GDIMM.exe", StringComparison.OrdinalIgnoreCase) || name.Equals("gdimm-cli.exe", StringComparison.OrdinalIgnoreCase) : name is "GDIMM" or "gdimm-cli";
+    }
+
+    static bool IsWine(string program) => Path.GetFileName(program) is var name && (name.StartsWith("wine", StringComparison.Ordinal) || name.Contains("preloader", StringComparison.Ordinal));
+
+    /// <summary>
+    /// The Windows program that a process of Wine's runs, when it lies in the folder. The command line may have a drive letter of
+    /// the prefix's own, or no folder at all. But Wine maps the beginning of every program file, and Linux tells which file that is.
+    /// It has to have the name the command line begins with: a launcher also maps programs, to show their icons.
+    /// </summary>
+    static string? WindowsProgram(string process, string command, string folder)
+    {
+        var name = command.Replace('\\', '/').Split('/')[^1];
+        foreach (var line in File.ReadLines(Path.Combine(process, "maps")))
+            if (line.IndexOf('/') is > 0 and var at && line[at..] is var file && file.StartsWith(folder + "/", StringComparison.Ordinal) && Path.GetFileName(file).Equals(name, StringComparison.OrdinalIgnoreCase) &&
+                file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !file.Contains("/drive_c/windows/", StringComparison.OrdinalIgnoreCase)) return name;      // a prefix in the game's folder has Wine's own programs
+        return null;
     }
 }

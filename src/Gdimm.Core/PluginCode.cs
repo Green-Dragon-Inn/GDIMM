@@ -34,6 +34,8 @@ public static class PluginCode
     /// <summary>The same for GameMod, which had the others from the start.</summary>
     static readonly string[] Since085 = ["Held", "HeldBecause"];
     static readonly string[] Since089 = ["HasModsIn"];
+    /// <summary>What came with 0.9.0: to IPluginHost, and to GameMod.</summary>
+    static readonly string[] Since090 = ["OpenFolder", "ShowMods"], ModSince090 = ["Files"];
 
     static readonly Dictionary<string, (IPlugin? Instance, string? Error)> Loaded = new(StringComparer.Ordinal);
 
@@ -106,13 +108,12 @@ public static class PluginCode
             var starts = library.MemberReferences.Select(library.GetMemberReference).Any(m => library.StringComparer.Equals(m.Name, "Start") && Is(m.Parent, "IPluginHost"));
             var builds = library.TypeReferences.Any(t => Is(t, "IFileBuilder"));
             // what came with 0.8.0: the members of IPluginHost below, and nothing else there has these names
-            var later = library.MemberReferences.Select(library.GetMemberReference).Where(m => Is(m.Parent, "IPluginHost"))
-                .Select(m => library.GetString(m.Name).Replace("get_", "")).FirstOrDefault(Since080.Contains);
-            var held = library.MemberReferences.Select(library.GetMemberReference).Where(m => Is(m.Parent, "GameMod"))
-                .Select(m => library.GetString(m.Name).Replace("get_", "").Replace("set_", "")).FirstOrDefault(Since085.Contains);
-            var newest = library.MemberReferences.Select(library.GetMemberReference).Where(m => Is(m.Parent, "IPluginHost"))
-                .Select(m => library.GetString(m.Name)).FirstOrDefault(Since089.Contains);
-            if ((newest is not null ? ("host." + newest, "0.8.9") : held is not null ? ("GameMod." + held, "0.8.5") : later is not null ? ("host." + later, "0.8.0") : starts ? ("host.Start", "0.6.8") : builds ? ("IFileBuilder", "0.6.7") : default((string, string)?)) is var (uses, since) && (info.MinManager is null || info.MinManager < ModVersion.Parse(since)))
+            var asked = library.MemberReferences.Select(library.GetMemberReference).Where(m => Is(m.Parent, "IPluginHost")).Select(m => library.GetString(m.Name).Replace("get_", "")).ToList();
+            var ofMods = library.MemberReferences.Select(library.GetMemberReference).Where(m => Is(m.Parent, "GameMod")).Select(m => library.GetString(m.Name).Replace("get_", "").Replace("set_", "")).ToList();
+            var later = asked.FirstOrDefault(Since080.Contains);
+            var held = ofMods.FirstOrDefault(Since085.Contains);
+            var newest = asked.FirstOrDefault(Since090.Contains) is { } call ? "host." + call : ofMods.FirstOrDefault(ModSince090.Contains) is { } part ? "GameMod." + part : null;
+            if ((newest is not null ? (newest, "0.9.0") : asked.FirstOrDefault(Since089.Contains) is { } other ? ("host." + other, "0.8.9") : held is not null ? ("GameMod." + held, "0.8.5") : later is not null ? ("host." + later, "0.8.0") : starts ? ("host.Start", "0.6.8") : builds ? ("IFileBuilder", "0.6.7") : default((string, string)?)) is var (uses, since) && (info.MinManager is null || info.MinManager < ModVersion.Parse(since)))
                 throw Wrong($"it uses {uses}, which GDIMM has since {since}. Say so in plugin.json: \"min_manager\": \"{since}\"");
         }
         catch (BadImageFormatException)

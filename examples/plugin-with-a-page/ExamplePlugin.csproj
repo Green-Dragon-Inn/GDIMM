@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- no .pdb and no .deps.json: the manager needs neither, and the same source then gives the same file -->
+    <DebugType>none</DebugType>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <!-- the same source gives the same file, whatever git commit it is built at: a released version stays what it was -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- the plugin API, from the kit this example came in. The manager brings its own: Private="false" keeps this one out of your package -->
+    <Reference Include="Gdimm.Plugin.Api" HintPath="../../plugin-api/Gdimm.Plugin.Api.dll" Private="false" />
+  </ItemGroup>
+</Project>

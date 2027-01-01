@@ -85,6 +85,12 @@ public static class OlderVersions
         return made != 0 ? made : order;
     });
 
+    /// <summary>Whether a package is newer than another version of the same mod, as NewestFirst has it.</summary>
+    public static bool IsNewer(Package package, Package than) => ByAge.Compare(package, than) > 0;
+
+    /// <summary>Two test builds of one number: their versions don't say which is the newer one.</summary>
+    public static bool TestsOfOne(ModVersion a, ModVersion b) => IsTest(a) && IsTest(b) && !a.Equals(b) && ModVersion.Parse(Numbers(a)).CompareTo(ModVersion.Parse(Numbers(b))) == 0;
+
     static bool IsTest(ModVersion version) => version.Label?.StartsWith("dev", StringComparison.Ordinal) == true;
     static string Numbers(ModVersion version) => string.Join('.', version.Numbers);
 

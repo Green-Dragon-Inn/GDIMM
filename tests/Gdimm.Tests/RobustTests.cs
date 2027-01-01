@@ -146,17 +146,17 @@ public class RobustTests
         sb.AddMod("a.mod", "1.0.0", CopyAll, new() { ["files/big.pak"] = Enumerable.Repeat((byte)7, 4 << 20).ToArray(), ["files/new.pak"] = new byte[1 << 20] });
         var before = sb.Snapshot();
         var plan = sb.PlanFor("a.mod");
-        // the saved original (3 MB) and the new file (4 MB) before the old one goes; after that there is room for the small one
-        var message = OnDrives(_ => ("one", (7 << 20) - 1), () => Assert.Throws<GdimmException>(() => sb.Manager.Apply(plan)).Message);
-        Assert.Contains("needs 7 MB", message);
-        Assert.Contains("7 MB is free", message);
+        // the original (3 MB) is saved without being copied, and stays: the new file (4 MB) and the small one need room
+        var message = OnDrives(_ => ("one", (5 << 20) - 1), () => Assert.Throws<GdimmException>(() => sb.Manager.Apply(plan)).Message);
+        Assert.Contains("needs 5 MB", message);
+        Assert.Contains("5 MB is free", message);
         Assert.Contains("Nothing in the game was changed", message);
         Assert.Equal(before, sb.Snapshot());
         Assert.False(Directory.Exists(sb.PathOf(".gdimm")));
 
-        OnDrives(_ => ("one", 7 << 20), () => sb.Apply("a.mod"));
-        // taking mods out makes room: with 3 MB free the original can be put beside the mod's file
-        OnDrives(_ => ("one", 3 << 20), () => sb.Apply());
+        OnDrives(_ => ("one", 5 << 20), () => sb.Apply("a.mod"));
+        // taking mods out needs none: the original is moved back
+        OnDrives(_ => ("one", 0), () => sb.Apply());
         Assert.Equal(before, sb.Snapshot());
     }
 

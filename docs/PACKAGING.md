@@ -1,11 +1,10 @@
 # Packaging a mod for GDIMM
 
-For whoever turns a finished mod into something friends can install: usually an agent working in one
-of the game projects next to this one (`~/Modding/<Game>/`). It says what the manager does for a mod,
-how to make the package, and how to check it before it is handed out.
+For whoever turns a finished mod into something friends can install, a person or an agent. It says what the
+manager does for a mod, how to make the package, and how to check it before it is handed out.
 
-The reference for every field is [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md). Eight real packages are in
-[`../examples/`](../examples). Why things are the way they are: [DESIGN.md](DESIGN.md).
+The reference for every field is [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md). The `mod.json` of eight mods
+that are in use are in [`../examples/`](../examples).
 
 ## What the manager is, in one paragraph
 
@@ -36,7 +35,7 @@ Don't build any of this into a mod or its installer. Declare it in `mod.json` an
 | Checks requirements and conflicts between mods; switches on what a mod needs | `requires`, `conflicts` |
 | Gives players a fingerprint to compare, so they know they have the same mods before they play together | `multiplayer` |
 | Shows the game with its own icon and banner | `game.icon`, `game.banner` |
-| Keeps every version a player was given; going back to an older one is a choice in the window | a proper `version` |
+| Keeps the versions a player was given (the older ones up to a limit); going back to an older one is a choice in the window | a proper `version` |
 | Shows the mod's readme and reference texts in its window | `docs` |
 | Offers newer versions from where you publish them | `updates` |
 
@@ -49,7 +48,7 @@ One package serves Windows and Linux. Don't make two.
 | Puts files into the game, replaces or patches the game's files, writes settings | a **mod** (`.gdimod`). This guide |
 | Needs to read or edit saves, exchange codes between players, start the game in a special way, show its own page of controls | a **plugin** (`.gdiplugin`): [PLUGINS.md](PLUGINS.md). Often a mod for the files plus a plugin for the rest |
 | Changes entries *inside* one of the game's archives | a mod, when the archive is a zip under another name (SupCom `.scd`): the `archive` step. For other formats (Unity bundles, Unreal `.pak`): not possible yet. Say so; it needs a step added to the manager, not a script next to the package |
-| Has to rewrite a checksum or signature the game checks | a mod with a `derive` step, plus a small plugin that knows how the game makes it (`plugins/supcom2-support` is one) |
+| Has to rewrite a checksum or signature the game checks | a mod with a `derive` step, plus a small plugin that knows how the game makes it ([`examples/supcom2-support`](../examples/supcom2-support) is one) |
 | A development tool, a crash logger, a test harness | nothing. It isn't something friends install |
 
 A package can't run code, on purpose. If the mod seems to need an install-time script, look again
@@ -68,22 +67,22 @@ mymod/
 ```
 gdimm-cli init mymod                        # writes an example mod.json and files/
 gdimm-cli try mymod                         # installs it into a pretend game, shows what happened, removes it, checks nothing is left
-gdimm-cli pack mymod -o dist/               # a test build:  "My Mod 1.2.0-dev.1a2b3c4d.gdimod"
-gdimm-cli pack mymod -o dist/ --release     # the file for friends:  "My Mod 1.2.0.gdimod"
-gdimm-cli inspect "dist/My Mod 1.2.0.gdimod"
+gdimm-cli pack mymod -o dist/               # a test build:  My-Mod-1.2.0-dev.1a2b3c4d.gdimod
+gdimm-cli pack mymod -o dist/ --release     # the file for friends:  My-Mod-1.2.0.gdimod
+gdimm-cli inspect dist/My-Mod-1.2.0.gdimod
 ```
 
-`gdimm-cli version` says which build it is ("0.3.0 (1a2b3c4)": the version and the commit it was
-made from). `gdimm-cli` is `~/Modding/GDIMM/dist/GDIMM-<version>-linux/gdimm-cli` after `scripts/publish.sh` there, or
-without building: `dotnet run --project ~/Modding/GDIMM/src/Gdimm.Cli --`. `gdimm-cli help` lists
-everything.
+`gdimm-cli` here is the program in the mod kit: `./gdimm-cli` on Linux, `.\gdimm-cli.exe` on Windows,
+from the kit's folder. `gdimm-cli version` says which build it is ("0.8.9 (1a2b3c4)": the version and
+the commit it was made from). `gdimm-cli help` lists everything, and a command with `--help` explains
+that one.
 
 A minimal `mod.json`:
 
 ```jsonc
 {
   "format": "gdimm-1",
-  "id": "overlord2.cheatmenu",           // game.mod, lowercase. It can never change once friends have the mod
+  "id": "overlord2.cheatmenu",           // game.mod, see "Choosing the mod's id". It can never change once friends have the mod
   "name": "Developer Cheat Menu",
   "version": "1.0.0",
   "authors": ["NorthernCalamari"],
@@ -96,8 +95,34 @@ A minimal `mod.json`:
 }
 ```
 
-This one is real: [`examples/overlord2-cheatmenu`](../examples/overlord2-cheatmenu) is the whole of it,
-with settings and documents.
+This one is real: [`examples/overlord2-cheatmenu`](../examples/overlord2-cheatmenu) has its whole
+`mod.json`, with settings and documents.
+
+## Choosing the mod's id
+
+The id is how every manager knows the mod: a file with the same id, for the same game, is another
+version of it. Players never have to see it, and it can never change: a mod with a new id is a new mod,
+and the old one stays beside it.
+
+Write it **`game.mod`**: a short name for the game, a dot, and a name for the mod, in `a-z 0-9 . _ -`.
+For example `gome.randomai`, `overlord2.cheatmenu`, `voidcrew.cosmetic-unlocker`,
+`bfme2.linux-sync-fix`.
+
+- **The game's part.** If a mod for the game exists, here or anywhere, take what it uses. For a game
+  that isn't on Steam, take its id from `games.json` (`bfme2`). For any other nobody hands it out, and
+  `games.json` doesn't list it: take what players call the game for short (`gome` for Guardians of
+  Middle-earth), or its name without the spaces (`voidcrew`).
+- **If nobody has named the game yet**, you are the first, and the next maker will follow you. Nothing
+  breaks when two makers choose differently: which game a mod is for is said by `game` alone, and both
+  mods stand under the one game. It only looks untidy. (`gdimm-cli` also takes that part as the game's
+  name: `gdimm-cli list gome`.)
+- **The mod's part** has to be one that no other mod for the game has. If somebody else could call
+  theirs the same (`fov`, `textures`), put your name into it: `voidcrew.calamari-fov`.
+
+`gdimm-cli init` can't know any of this: it writes `thegame.mymod`. Put both parts right before you hand
+anything out. Since nobody hands out ids, two makers can still meet. A player who adds a file with the
+id of a mod they have, but under another name and from other authors, is asked whether it is the same
+mod.
 
 ## Naming the game
 
@@ -107,14 +132,16 @@ same way, or players see two games.
 - **A Steam game**: `"steam_appid"` is the number in its store address. **Look it up, don't
   remember it**: `gdimm-cli steam` lists the games installed here with their numbers; otherwise the store
   page. Two of the numbers first written from memory in this project were wrong.
-- **A game that isn't on Steam**: `"id"`, taken from `~/Modding/GDIMM/games.json` (`gdimm-cli known`
-  prints it). If the game is listed, use that id. If it isn't, choose one, and **add the line that
-  `gdimm-cli pack` prints to `games.json` before the mod is released**, then rebuild `gdimm-cli`. `pack`
-  refuses a mod that names a listed game some other way.
+- **A game that isn't on Steam**: `"id"`, taken from `games.json` in the kit (`gdimm-cli known` prints
+  it). If the game is listed, use that id. If it isn't, choose one, and **send us the line that
+  `gdimm-cli pack` prints before the mod is released** (an issue at
+  <https://github.com/Green-Dragon-Inn/GDIMM/issues>), so that it is in the next kit and nobody else
+  names the game differently. `pack` refuses a mod that names a listed game some other way. (If it is
+  right, and really another game that has a file or a name in common: `pack --new-game`.)
 - **Where it usually is** (`"look_in"`, for a game that isn't on Steam): the places its installer puts
   it, so the player doesn't have to find the folder: a registry value the installer writes, the folder
   in Program Files, the folder a well-known repack uses. The manager looks in exactly those and nowhere
-  else. Forms and an example: [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md), "A game that isn't on Steam".
+  else. Forms and an example: [A game that isn't on Steam](PACKAGE_FORMAT.md#a-game-that-isnt-on-steam).
 - **`probe`**: a file that is always in the game's folder and in no other game's, normally its exe,
   as a path from the game folder (`x86/GOME.exe`). It is how a wrong folder is noticed. Ending in
   `.exe` is also how the manager knows, on Linux, that the game runs under Proton. A game with a
@@ -124,8 +151,9 @@ same way, or players see two games.
 
 **The game's pictures.** Add `"icon": "art/icon.png", "banner": "art/banner.jpg"` to `"game"`. Ours are
 in [`../art/`](../art), a folder per game, 128×128 and 924×348: use those, so that every mod for a game
-brings the same ones. For a game that isn't there, add it to `art/make.sh`; [`art/README.md`](../art/README.md)
-says where ours come from and how to find the addresses. Sizes and limits: [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md).
+brings the same ones. For a game that isn't there, [`art/README.md`](../art/README.md#a-new-game) says
+how to find some. Without any, the game's tile has a colour and its initials. Sizes and limits:
+[PACKAGE_FORMAT.md](PACKAGE_FORMAT.md#the-games-icon-and-banner).
 
 ## The steps, by what you are trying to do
 
@@ -167,7 +195,9 @@ others `require`, or let each bring the identical file: the same file from two m
 Different contents for one path is a conflict and the two can't be on together,
 unless the player ranks them or one names the other in `overrides`.
 
-**A config file the player may edit**, when the mod has no settings in the manager:
+**A config file the player may edit**, when the mod has no settings in the manager. The same mode is for
+anything else in a folder where the player has files, too: [Files in folders that aren't only
+yours](#files-in-folders-that-arent-only-yours).
 
 ```json
 { "op": "copy", "from": "files/MouseFix.ini", "to": "{game}/x86/mods/MouseFix.ini", "mode": "config" }
@@ -204,8 +234,8 @@ a file that only the mod writes need no `copy`: an `ini` step makes the file.
 { "op": "lines", "file": "{game}/Engine.ini", "section": "Core.System", "add": ["Paths=../../../MyMod/Content"] }
 ```
 
-`ini` sets one value for a key; `lines` is for a key that stands there several times. It needs GDIMM
-0.8.0; an older one refuses the mod.
+`ini` sets one value for a key; `lines` is for a key that stands there several times. It needs
+`"min_manager": "0.8.0"`, like `expect` on a `copy` and `overrides`. (`pack` says so when it is missing.)
 
 **Change a few bytes of the game's exe.** By position, or by pattern so it survives a game update:
 
@@ -237,7 +267,7 @@ each and list them (since 0.8.0): `"patch": ["patches/1.0.gdelta", "patches/1.1.
 
 Ship only the entries you change, never the archive. Two mods can change different entries of one
 archive. If the game checks the archive against a stamp file, add a `derive` step and the plugin
-that makes the stamp; for Supreme Commander 2 see [`plugins/supcom2-support`](../plugins/supcom2-support).
+that makes the stamp; for Supreme Commander 2 see [`examples/supcom2-support`](../examples/supcom2-support).
 
 **Hand settings to a game that only reads its archives:**
 
@@ -264,13 +294,103 @@ version).
 | | Means | Fingerprint (Multiplayer) |
 |---|---|---|
 | `"everyone"` | every player in a game needs the same build with the same settings, or it goes out of sync or refuses to connect | counted |
-| `"host"` | only the host needs it | not counted |
+| `"host"` | only the host needs it: friends without it can join, and nothing is wrong | not counted |
 | `"local"` (default) | changes only one's own game or screen | not counted, unless it changes a file that an `"everyone"` mod also puts or changes |
 
 Fingerprint (All Mods) counts all three kinds.
 
 Get this right. `everyone` on a cosmetic mod makes friends' fingerprints differ for no reason;
 `local` on a mod that changes the simulation lets them start a game that will break.
+
+**`host` leaves the multiplayer code as it is.** A host with the mod and a friend without it see the
+same Fingerprint (Multiplayer), and when they compare, the manager says "You can play together". That is
+right when all that the mod changes is decided on the host's PC: what the bots do, the rules of a lobby,
+a server's settings. It is wrong when the friend's game has to have something too: a map, a unit, a file
+that the game compares. Then it is `everyone`, also when the host is the one who chooses the map. If you
+don't know, join a friend's game with the mod on one side only, and then the other way round. A `host`
+mod isn't counted even when it changes a file of an `"everyone"` mod; a `local` one is.
+
+Neither code says anything about Steam Workshop items or the player's own files: see below.
+
+## Files in folders that aren't only yours
+
+Some folders are also written to by others: the player's own maps or saves, files that the game makes or
+rewrites, a folder that Steam's cloud keeps the same on several PCs, one that the game fills from the
+Workshop. A mod can put files there. What happens when somebody else's file has the name of one of
+yours, or something else changes yours, is decided by the step's `mode`:
+
+| | `"replace"` (without a `mode`) | `"config"` | `"new"` |
+|---|---|---|---|
+| A file of that name is there already | It is put aside, and the mod's takes its place. It comes back when the mod goes | It stays. The mod's file isn't put in, and switching the mod off leaves it alone | The mod can't be applied, and the player reads which files are in the way |
+| …and it is the same, byte for byte | Nothing to do. It stays when the mod goes | the same | The mod can't be applied |
+| The mod's file is as it was when the mod goes | It is taken out | It is taken out | It is taken out |
+| The game or the player **changed** the mod's file | The next Apply puts the mod's back in. The changed one is kept, and is there again when the mod goes | It is the player's from then on: no Apply, no update and no switching off touches it | as `replace` |
+| …and there had been a file before the mod | That first one doesn't come back into the folder. It is moved out of it and kept: see below | can't be: the mod's was never put in | can't be |
+| The mod's file was **deleted** | The next Apply puts it in again. A file from before the mod still comes back when the mod goes | The next Apply puts it in again | The next Apply puts it in again |
+
+A file that was there before the mod is never thrown away. One that can't go back, because something has
+written over the mod's file since, is put into the `set-aside` folder in the manager's own folder, by
+game, day and time; Apply and `gdimm-cli status` say where, and Settings has a button that opens it. But
+the player has to fetch it from there by hand, so don't choose a mode that counts on it. (The one thing
+that isn't kept is the game's own old version of a file that a Steam update has replaced.)
+
+**For maps, blueprints, saves and the like that stand beside the player's own, and for a folder that
+Steam's cloud syncs, use `"config"`**:
+
+```json
+{ "op": "copy", "from": "files/maps", "to": "{documents}/My Games/The Game/Maps", "mode": "config" }
+```
+
+It is the only one of the three that never moves a file of the player's. `replace` is for files that are
+the game's or your mod's alone. `new` is for when your mod is no use unless the file is exactly yours,
+and it is better that the player is told than that somebody's file moves.
+
+What to know with `config`:
+
+- **Choose names that nobody else has**: `calamari_harbour.map`, not `map1.map`. Since a file that is
+  there stays, a player who has another `map1.map` gets a mod that is on and whose map is missing. The
+  manager names the file in its notes ("Show details" in the window, `gdimm-cli status`), which not
+  everybody reads.
+- **A file the player changed isn't updated.** When a new version of the map has to arrive, give it a
+  new name (`calamari_harbour_2.map`).
+- **Files that belong together are looked at one by one.** When a map is two files (`harbour.map` and
+  its `harbour.txt`) and the player changed one, an update brings the new one of the other, and
+  switching the mod off takes only the other away. The same goes for a pair of which one name was taken.
+  That is true of every mode. Keep to one file if the game lets you, or name them so that neither can be
+  anybody's.
+
+**Steam's cloud** copies such a folder to the player's other PCs, and the manager knows nothing about
+that. Its record of what it put where is in the game's folder on this PC. So on the other PC your files
+are there without the mod, and they are the player's own as far as that PC's manager can tell. Switching
+all mods off takes them out of this PC's folder. What the cloud makes of that is its own business: it
+may delete them on the other PC too, or bring them back here, and a file that comes back stays, since it
+isn't on record any more. Say in your readme which files the mod brings, so that a player can delete
+them by hand.
+
+### The Steam Workshop
+
+The manager doesn't see Workshop items. It doesn't list them, switch them, compare them or look for
+conflicts with them, and a mod can't put anything into the Workshop's folder
+(`steamapps/workshop/content/…`): every path begins with one of the folders above and can't leave it.
+Workshop items and mods can be in one game together, as far as the game itself goes along with that.
+Before you package something for such a game, find out which of two things it does:
+
+- **It reads the items where Steam puts them.** Then your files and theirs are in different folders, and
+  can only meet by what the game calls them.
+- **It copies them into a folder of its own**, often the same one that the player's own maps are in.
+  Then treat that folder as a shared one, as above: `config`, and names that no item has.
+
+To find out, subscribe to an item, start the game, and look whether its files turn up in the game's
+folder or in Documents.
+
+If the game knows its content by an id or a name inside the file (a map's id, a mod's GUID), that must
+not be one that a Workshop item has either, and not that of your own upload of the same thing: with both
+there, which one the game takes is up to the game. So tell players to have one or the other.
+
+**Equal fingerprints say nothing about either.** They are made from the manager's mods: which builds are
+in, with which settings. Two friends with the same code can have different Workshop items and different
+files of their own, and a file that stayed because of `config` isn't in the code. If the game needs the
+same items on both sides, say so in the readme.
 
 ## Versions
 
@@ -287,14 +407,17 @@ Get this right. `everyone` on a cosmetic mod makes friends' fingerprints differ 
 - Packing the same mod again with other pictures or texts needs a new number, too. Somebody else's mod, or one whose
   own program shows its version, gets a fourth number: `1.5.0.1`.
 
-On the player's side, **every version they were given is kept**. Dropping a file on the window makes
-that the version in use, whether it is newer or older than what was there, and Apply puts it in the
-game. Under "Version" in the mod's details any kept version can be chosen. So:
+On the player's side, **the versions they were given are kept** (older ones up to a limit that the
+player sets, 500 MB for each mod at first; the one in use, the newest and the one before it always).
+Dropping a file on the window makes that the version in use, whether it is newer or older than what was
+there, and Apply puts it in the game. Under "Version" in the mod's details any kept version can be
+chosen. So:
 
 - An update is: send the new file.
 - A regression is: tell them to choose the previous version (or send the old file again).
-- Several builds to test are: several test builds, dropped in one after the other. They stand side
-  by side and can be switched between.
+- Several builds to test are: several test builds, dropped in one after the other. They stand side by
+  side and can be switched between. For two of one number the manager says which was made later, by the
+  files' dates.
 
 The fingerprint follows the build that is in the game, so two friends on different versions see
 different fingerprints.
@@ -336,12 +459,22 @@ only the files the mods work on.
 `try` runs as the system it is run on. On Linux a Windows game is tried as "the Windows game on
 Linux", and steps for `"platform": ["windows"]` are reported as not tried.
 
-Do not test by installing into a real game folder unless the person you work for asked for that. For
-a look at the package in the window without touching anything real:
+Settings are tried at their defaults. A mod whose steps all wait for a switch that is off changes
+nothing then, and `try` says so and doesn't end in OK. Try the other values, too:
 
 ```
-cd ~/Modding/GDIMM && eval "$(scripts/sandbox.sh)"     # a pretend Steam library; the window says so
+gdimm-cli try mymod --set big_maps=on                  # a switch takes on and off; --set can be there several times
+gdimm-cli try a.gdimod b.gdimod --set some.mod.big_maps=on     # with several mods: the mod's id, a dot, the setting
 ```
+
+It doesn't end in OK either when the game has the mod's files already, exactly as they are: then nothing
+was put in, and nothing could be taken out. The folders outside the game (`{documents}`, `{config}`, …)
+are pretend ones in a `try`, and are compared like the game's.
+
+Do not test by installing into a real game folder unless the person you work for asked for that.
+`gdimm-cli try mymod --keep` leaves the pretend game there and says how to open the manager's window on
+it: [Trying it without touching your games](MODKIT.md#trying-it-without-touching-your-games) has the
+rest.
 
 `pack` refuses a mod with a mistake in it, and so do `try` and `inspect` on a folder. Besides the form of the
 `mod.json` it looks for:
@@ -357,10 +490,17 @@ cd ~/Modding/GDIMM && eval "$(scripts/sandbox.sh)"     # a pretend Steam library
 - two `copy` steps that put different files in one place, when both are done. A step that is done in fewer
   cases than the one before it is fine: that is how a setting swaps a file.
 
-Two things it only notes, because they may be meant: a setting that no step and no `when` uses, and files that
-no step, document, icon or banner uses. Licences (`LICENSE`, `COPYING`, `NOTICE`, …) aren't noted, and what
-begins with a dot isn't packed at all. A finished `.gdimod` isn't checked for any of the mistakes that leave it
-usable.
+Two things it only notes, because they may be meant: a setting that no step and no `when` uses, and
+files that no step, document, icon or banner uses. What begins with a dot isn't packed at all. A
+finished `.gdimod` isn't checked for any of the mistakes that leave it usable.
+
+**Licences.** When you hand on somebody else's loader or library, its licence usually has to go with it.
+Put its text into the package, under a name that begins with `LICENSE`, `LICENCE`, `COPYING`, `NOTICE`
+or `THIRD-PARTY-NOTICES`: `licences/LICENSE-BepInEx.txt`, `licences/LICENSE-dgVoodoo.txt`. Nothing has
+to use such a file and `pack` says nothing about it. A name that begins another way
+(`BepInEx-LICENSE.txt`, `OFL.txt`) gets the note, which ends in "or leave it out". Don't leave it out:
+rename it, or name it in `docs`, where the player can read it in the manager. A licence is only put into
+the game's folder when a step copies it; do that when it asks to stay beside the files.
 
 What `try` can't tell you is whether the game runs with the mod. That is still tested the way the
 project tests its mod.
@@ -369,7 +509,10 @@ project tests its mod.
 
 - [ ] `gdimm-cli try` ends in OK, with `--from` if the mod touches the game's own files.
 - [ ] The game is named by the right Steam number, or by the id in `games.json`.
-- [ ] `id` is `game.mod` and will never need to change.
+- [ ] `id` is `game.mod` with your game and your mod in it, and will never need to change.
+- [ ] Files that go where the player, the game or the cloud writes too are copied with
+  `"mode": "config"`, under names nobody else has.
+- [ ] The licences of what you hand on are in it.
 - [ ] `multiplayer` says who really needs it.
 - [ ] `description` and `changes` are written for a player. So is the readme in `docs`.
 - [ ] Settings have labels a player understands, and hotkeys are of type `key`.
@@ -389,7 +532,7 @@ taken as yours. It is strongly recommended, for a plugin above all, and it is ne
 ```
 gdimm-cli keygen                       # once: makes your key, and says where it is
 gdimm-cli pack mymod --release --sign  # signs what it packs
-gdimm-cli sign "My Mod 1.2.0.gdimod"   # or: signs a finished file
+gdimm-cli sign My-Mod-1.2.0.gdimod   # or: signs a finished file
 ```
 
 - **The key** is a file, `~/.config/gdimm/maker-key.pem` (Windows: `%APPDATA%\GDIMM\maker-key.pem`), or the one you
@@ -400,15 +543,14 @@ gdimm-cli sign "My Mod 1.2.0.gdimod"   # or: signs a finished file
   against an accident, not a guarantee. What it finds: a key as PEM text (`-----BEGIN … PRIVATE KEY-----` on a line of its own with
   the key under it) in the first 16 MB of any file, in ASCII, UTF-8 or UTF-16; a file that is a key in DER form; and PKCS#12
   files (`.pfx`, `.p12`, or by what is in them). It doesn't look into archives, and doesn't find a key that is written
-  any other way, like inside a string in JSON or in PuTTY's `.ppk`.
+  any other way, like inside a string in JSON or in PuTTY's `.ppk`. A package that really has to bring such a file (a test
+  server's own key, say) is packed with `--with-private-keys`, which switches the check off for that run.
 - **Once you sign, sign every version**, test builds too: a player who has a signed version is asked about an unsigned one.
 - **Signing comes last.** Whatever changes in the package afterwards, even a word of a document, breaks the
   signature, and no manager adds a file with a broken one. The build id and the fingerprints stay as they are, and
   managers from before signing add a signed file like any other.
 - `gdimm-cli inspect FILE` says whether a file is signed, with which key, and whether the signature is valid.
 - Write `feed.json` after signing: signing changes the file, and with it the hash that the feed has.
-  A package that really has to bring such a file (a test server's own key, say) is packed with `--with-private-keys`,
-  which switches the check off for that run.
 
 **Replacing the key**, while you still have the old one: make another (`gdimm-cli keygen FILE`), and sign each release with
 both for a while: `gdimm-cli sign FILE --key OLD --key NEW`. It takes the old key too, because otherwise anybody
@@ -425,13 +567,13 @@ without that yes. So tell your players, somewhere they know you from, when you c
 ## In a project's build script
 
 ```bash
-# at the end of scripts/build.sh: stage the mod's files next to its mod.json, then pack
-GDIMM=~/Modding/GDIMM/dist/GDIMM-0.5.0-linux/gdimm-cli
+# at the end of the mod's build script: put its files next to its mod.json, then pack
+KIT=~/GDIMM-modkit                                        # where you unpacked the kit
 rm -rf package/files package/docs && mkdir -p package/files/BepInEx/plugins package/docs package/art
-cp ~/Modding/GDIMM/art/crime-scene-cleaner/{icon.png,banner.jpg} package/art/
+cp "$KIT"/art/crime-scene-cleaner/{icon.png,banner.jpg} package/art/
 cp build/CSCoop.dll package/files/BepInEx/plugins/
 cp docs/PLAYING.md package/docs/README.md
-"$GDIMM" try package && "$GDIMM" pack package -o dist/ "$@"       # pass --release (and --bump) through
+"$KIT/gdimm-cli" try package && "$KIT/gdimm-cli" pack package -o dist/ "$@"       # pass --release (and --bump) through
 ```
 
 Keep `mod.json` (and `.gdimm-releases.json`) in git; the staged `files/`, `docs/` and `art/` are build output.
@@ -457,6 +599,9 @@ Keep `mod.json` (and `.gdimm-releases.json`) in git; the staged `files/`, `docs/
   one name for both. `pack` refuses the mod and names the two.
 - **Changing what a released version contains.** Raise the version instead. The manager tells a
   player who has both that someone forgot.
+- **`"replace"` in a folder where the player has files.** A map of theirs with the same name is gone from
+  the folder while the mod is on, and can end up in the manager's `set-aside` folder. See
+  [Files in folders that aren't only yours](#files-in-folders-that-arent-only-yours).
 - **Shipping an installer "as well".** Friends who have the manager don't need it, and it is the
   kind of file that gets flagged and deleted.
 
@@ -465,7 +610,7 @@ Keep `mod.json` (and `.gdimm-releases.json`) in git; the staged `files/`, `docs/
 | | |
 |---|---|
 | [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md) | every field and step, exactly |
-| [`../examples/`](../examples) | a loader and mods that need it, a BepInEx mod, a mod for both systems with settings, a non-Steam game, documents |
+| [`../examples/`](../examples) | the `mod.json` of a loader and mods that need it, a BepInEx mod, a mod for both systems with settings, a non-Steam game, one with documents; and two plugins with their source |
 | [PLUGINS.md](PLUGINS.md) | when a mod isn't enough |
-| [DESIGN.md](DESIGN.md) | why, and what isn't built |
+| [DESIGN.md](DESIGN.md) | the developers' own notes: why, and what isn't built. Not needed to make a mod |
 | `gdimm-cli help` | the commands |

@@ -301,6 +301,10 @@ public sealed class MakerKey
     }
 }
 
-/// <summary>A file that doesn't have the signature the earlier versions of the same mod or plugin had: only a person can say whether that is all right.</summary>
+/// <summary>A file that doesn't have the signature the earlier versions of the same mod or plugin had, or that goes by another name or maker under their id: only a person can say whether that is all right.</summary>
 /// <param name="Contents">which file exactly the question is about</param>
-public sealed record OtherSigner(string Kind, string Id, string Label, string Contents, string Question);
+public sealed record OtherSigner(string Kind, string Id, string Label, string Contents, string Question)
+{
+    /// <summary>What the question is about, in a few words.</summary>
+    public string Title { get; init; } = "Not signed as before";
+}

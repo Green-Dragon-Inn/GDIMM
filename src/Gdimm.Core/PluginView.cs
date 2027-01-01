@@ -15,12 +15,31 @@ public sealed class PluginView(Manager manager, GameContext ctx)
         get
         {
             var listed = manager.Mods(_game);
+            var files = FilesByMod();
             return
             [
-                .. listed.Select(m => new GameMod(m.Id, m.Manifest.Name, m.Manifest.Version.ToString(), m.Enabled, m.Applied?.Version) { HeldBecause = m.Held?.Message }),
-                .. manager.Applied(_game).Where(a => listed.All(m => m.Id != a.Id)).Select(a => new GameMod(a.Id, a.Name, a.Version, false, a.Version)),
+                .. listed.Select(m => new GameMod(m.Id, m.Manifest.Name, m.Manifest.Version.ToString(), m.Enabled, m.Applied?.Version) { HeldBecause = m.Held?.Message, Files = m.Applied is null ? [] : [.. files[m.Id]] }),
+                .. manager.Applied(_game).Where(a => listed.All(m => m.Id != a.Id)).Select(a => new GameMod(a.Id, a.Name, a.Version, false, a.Version) { Files = [.. files[a.Id]] }),
             ];
         }
+    }
+
+    /// <summary>What the game's records say each mod has put or changed. A file that a mod took away isn't one it has there.</summary>
+    ILookup<string, string> FilesByMod()
+    {
+        IEnumerable<FileEntry> entries = [];
+        try { entries = manager.State(ctx).Files.Values; }
+        catch (GdimmException) { }      // the records can't be read: then no mod counts as being in the game either
+        return entries.Where(f => f.DeployedSha.Length > 0).OrderBy(f => f.Shown, StringComparer.Ordinal).SelectMany(f => f.Owners.Distinct().Select(id => (id, f.Shown))).ToLookup(f => f.id, f => f.Shown);
+    }
+
+    /// <summary>A folder that a plugin wants shown. Anything that isn't one is refused: what would be opened then is a program that runs.</summary>
+    public string FolderToOpen(string path)
+    {
+        var folder = Path.IsPathFullyQualified(path) ? path : PathOf(path);
+        if (!Directory.Exists(folder)) throw new InvalidOperationException(File.Exists(folder) ? $"{folder} is not a folder." : $"There is no folder {folder}.");
+        // with the \ at its end Windows can't take "Game" for the "Game.exe" beside it
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar;
     }
 
     public bool HasUnappliedChanges

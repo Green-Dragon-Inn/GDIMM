@@ -347,6 +347,10 @@ public partial class MainWindow
             Ui.Btn("Open", "folder", click: () => OpenFolder(_manager.ModsDir)), _manager.ModsDir));
         page.Children.Add(Ui.SetRow("Downloads", "Newer versions are saved here until you install them.",
             Ui.Btn("Open", "folder", click: () => OpenFolder(_manager.DownloadsDir)), _manager.DownloadsDir));
+        if (Directory.Exists(_manager.SetAsideDir))
+            page.Children.Add(Ui.SetRow("Set aside", "What was in a game before the mods and couldn't go back, because the game or something else has written over the mod's file since." +
+                $" It takes {(_manager.SetAsideSize is > 0 and var size ? Ui.Size(size) : "no room")} now. It is yours: delete what you don't need, GDIMM never does.",
+                Ui.Btn("Open", "folder", click: () => OpenFolder(_manager.SetAsideDir)), _manager.SetAsideDir));
 
         page.Children.Add(Ui.Text("About", "h2"));
         var system = OperatingSystem.IsWindows() ? "Windows" : "Linux";

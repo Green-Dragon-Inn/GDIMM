@@ -14,7 +14,7 @@ static class KnownKeys
     static readonly Dictionary<string, string> Of = new(StringComparer.Ordinal)
     {
         ["a mod.json"] = "format id name version authors description changes homepage after_install game multiplayer requires requires_plugins conflicts overrides min_manager settings install docs updates build",
-        ["a plugin.json"] = "format id name version authors description game assembly type min_manager updates build",
+        ["a plugin.json"] = "format id name version authors description homepage game assembly type min_manager updates build",
         ["the build note"] = "commit dirty",      // written by "pack"
         ["the game"] = "steam_appid id name probe tested_builds icon banner look_in",
         ["an entry of requires"] = "id version",
@@ -95,6 +95,13 @@ static class KnownKeys
             if (name == "archive")
                 foreach (var list in new[] { "replace", "add" }) Each(step[list], "an entry for an archive", $"install[{i}].{list}");
         }
+    }
+
+    /// <summary>A package that asks for a newer manager than the one it is made with: no player's manager would take it, and nothing here can tell whether it is right.</summary>
+    public static void CheckMinManager(ModVersion? min, Action<string, string> error)
+    {
+        if (min is not null && min > ModVersion.Parse(ManagerInfo.Version))
+            error("min_manager", $"asks for GDIMM {min}, and this is {ManagerInfo.Version}: managers older than {min} refuse the file. Write {ManagerInfo.Version} or an older one, or make it with a newer kit");
     }
 
     /// <summary>" Did you mean 'when'?", or null when nothing known is close to it.</summary>

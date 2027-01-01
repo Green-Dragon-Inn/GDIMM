@@ -39,6 +39,9 @@ public sealed record SettingDef(
     /// <summary>The value as the manager stores it: a key becomes its key code, whatever way it was written.</summary>
     public string Normalize(string value) => Type == SettingType.Key && KeyNames.TryParse(value, out var code) ? code.ToString() : value;
 
+    /// <summary>What somebody types on the command line: "on", "yes" and "1" are true for a switch.</summary>
+    public string Typed(string value) => Type != SettingType.Boolean ? value : value.ToLowerInvariant() switch { "on" or "yes" or "1" or "true" => "true", "off" or "no" or "0" or "false" => "false", _ => value };
+
     /// <summary>The value as a player reads it: "F8" for the key 119.</summary>
     public string Shown(string value) => Type switch
     {
@@ -268,6 +271,7 @@ public sealed class Manifest
         {
             KnownKeys.Check(root, plugin: false, reader.Error);
             KnownKeys.CheckSettings(root, reader.Errors);
+            KnownKeys.CheckMinManager(manifest?.MinManager, reader.Error);
         }
         // an older manager passes these over in silence (and the mod then does something else there), or reads them as a mistake of the file
         if (making && manifest is not null)
@@ -295,7 +299,7 @@ public sealed class Manifest
     /// A name as it can be shown and printed: no control characters, none that turn the direction of the text round, and
     /// not endless. It comes from whoever made the file, and since 0.8.5 that can be whoever is behind a pasted address.
     /// </summary>
-    internal static string Clean(string text)
+    public static string Clean(string text)
     {
         var clean = new System.Text.StringBuilder();
         foreach (var rune in text.Trim().EnumerateRunes())

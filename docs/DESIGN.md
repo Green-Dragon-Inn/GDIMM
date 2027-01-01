@@ -1,7 +1,11 @@
 # Design notes
 
 Why GDIMM is shaped the way it is, what was decided along the way, and what is still open. Written
-with the prototype (0.1.0), 2026-12-22.
+with the prototype (0.1.0), 2026-12-22, and added to since.
+
+These are the developers' own notes. Nobody needs them to make a mod or a plugin: [PACKAGING.md](PACKAGING.md)
+and [PLUGINS.md](PLUGINS.md) are for that. The source files, scripts, tests and plugins they name are in
+the manager's repository, not in the mod kit.
 
 ## What our installers do today
 
@@ -74,34 +78,41 @@ to what was there before them. A key with another value, or one that is gone, wa
 player, the game or an update, and is theirs from here on. The original becomes the file worked out
 like that, so the player's changes stay after "All off"; while the mods are on, Apply sets the mods'
 values again. A value the game only wrote in its own way (110 as 110.000000) still counts as the
-mods'. Anything else is something new (a game update): *that* is the original now, and "All off"
-restores it, not the old one. Is it gone, and the game never had it? Then something deleted it, and
-the manager says that antivirus programs do that.
+mods'. Is it gone, and the game never had it? Then something deleted it, and the manager says that
+antivirus programs do that. Is it gone, and there is a saved original? Then the original stays the
+original: Apply puts the mod's file back, and "All off" restores what was there. Anything else is
+something new: *that* is the original now. The one before it can be the player's own file (a map they
+made), so it isn't thrown away (0.9.0): it is kept in `set-aside/<game>/<date and time>/` in the
+manager's folder, and the note, Apply and `status` say so. The exception is a file that a Steam update
+replaced, by the same evidence that holds a mod (another build number, and written no later than Steam's
+"last updated") and only if Steam's list of the game's files can be read and has it; without the list it is kept: then the
+one before it is the game's old version, which nobody needs, and it isn't kept. Originals from a Wine
+prefix that is gone are kept as well. Nothing in there is ever deleted by the manager. An original is moved there, or copied when something else still needs it or the folder is on another drive. It is never a second name of a file the manager relies on, so the player can do with it what they like. Its room is counted beforehand on its own drive, and the message says that the folder is theirs to empty. Settings files that
+are sorted key by key are not kept there: what was in them lives on in the file.
 
-**A mod is held after a game update changed a file it replaces** (0.8.1). The game owns its files, so
-a file the update brought is the game's. What was wrong was the next step: the mod's old copy went
+**A mod is held after a game update changed a file it replaces** (0.8.1). The game owns its files, so a
+file the update brought is the game's. What was wrong was the next step: the mod's old copy went
 straight back over it. A byte patch, a delta, an ini or a lines step carries what it expects; a whole
-file doesn't. So when Steam's build number is another one than on record, and a file that a mod
-replaced or removed is neither what the manager put there nor the saved original, every mod that was
-in the game and replaces or removes it is held, and so is what requires it. It counts as not in the
-game, all of it, because half a mod in an updated game is worse than none; its switch stays on. This
-is worked out before anything is planned, from the mods' steps and not from who owned the file, so a
-mod that had lost by ranking doesn't step in with its own old file. A changed build number is
-evidence that an update happened; an unchanged one says nothing, because a game can patch itself
-under it (a rule built on that was taken out of 0.7.0 before it shipped). And the update is only
-blamed for a file that was written while Steam was at it: one written well after Steam's own
-"last updated" is the game's or the player's doing, and is taken for the game's own as before. After
-the Apply that takes the mod out nothing in the game tells of it, so the hold is kept in config.json
-(`held`, for that build of the mod), also for a mod that was switched off when it went out. It ends
-when the player says "apply anyway" (good for that build of the game), removes the mod, or uses
-another build of it; switching it off and on again doesn't end it, because that is what one tries
-first. A mod that wasn't in the game is the player's choice for the game as it is, and isn't held.
-`expect` is stricter and comes first: such a mod is refused. An update that touched none of these
-files leaves nothing to apply, so state.json keeps the old build; the manager notes in config.json
-that the build was seen with the files untouched (`seen_build`, tied to the hash of the records).
-Games that aren't Steam's are never held: there is no build number, and a plugin may switch between
-the game's patches on purpose. Still as it was: a file a mod replaced whole and that the game writes
-over without any update is the game's own, with the mod's content in it.
+file doesn't. So when Steam's build number is another one than on record, and a file that a mod replaced
+or removed is neither what the manager put there nor the saved original, every mod that was in the game
+and replaces or removes it is held, and so is what requires it. It counts as not in the game, all of it,
+because half a mod in an updated game is worse than none; its switch stays on. This is worked out before
+anything is planned, from the mods' steps and not from who owned the file, so a mod that had lost by
+ranking doesn't step in with its own old file. A changed build number is evidence that an update
+happened; an unchanged one says nothing, because a game can patch itself under it (a rule built on that
+was taken out of 0.7.0 before it shipped). And the update is only blamed for a file that was written
+while Steam was at it: one written well after Steam's own "last updated" is the game's or the player's
+doing, and is taken for the game's own as before. Without a "last updated" time in Steam's record
+nothing says that the update wrote the file, and nothing is held. After the Apply that takes the mod out
+nothing in the game tells of it, so the hold is kept in config.json (`held`, for that build of the mod),
+also for a mod that was switched off when it went out. It ends when the player says "apply anyway" (good
+for that build of the game), removes the mod, or uses another build of it; switching it off and on again
+doesn't end it, because that is what one tries first. A mod that wasn't in the game is the player's
+choice for the game as it is, and isn't held. `expect` is stricter and comes first: such a mod is
+refused. An update that touched none of these files leaves nothing to apply, so state.json keeps the old
+build; the manager notes in config.json that the build was seen with the files untouched (`seen_build`,
+tied to the hash of the records). Games that aren't Steam's are never held: there is no build number,
+and a plugin may switch between the game's patches on purpose.
 
 **The record lives in the game folder**, so it survives the manager being moved, updated, or run
 from a second copy on the Desktop. The mod files and the ticks live with the user.
@@ -131,8 +142,8 @@ to the backup before the first byte of the game changes.
 
 **Identical is shared, different is a conflict.** Four GOME mods bring the same loader DLL: it is
 installed once and stays while any of them is on. Two mods with different contents for one path
-can't both be on, and the manager names both. There is no load order and no "last one wins" yet;
-see open questions.
+can't both be on, and the manager names both, unless the player's ranking or a mod's `overrides`
+says whose is used (since 0.8.0; see [Mod order](#mod-order)).
 
 **The fingerprint is made from contents.** It hashes the build ids and non-default settings of the
 mods marked `"multiplayer": "everyone"`. Version numbers, names and local-only mods are not in it.
@@ -279,8 +290,9 @@ now a **plugin**: its own package (`.gdiplugin`), added like a mod, that puts pa
 
 The decisions in it:
 
-- **A plugin is code, and is trusted.** A .NET library, loaded into the manager, with no sandbox and
-  no signing. We already run each other's scripts; pretending otherwise would buy nothing. The line
+- **A plugin is code, and is trusted.** A .NET library, loaded into the manager, with no sandbox. Since
+  0.8.8 it can be signed, which says that it is from whoever made the version before, not that it is
+  safe. We already run each other's scripts; pretending otherwise would buy nothing. The line
   that is kept is between the two kinds of package: a mod still can't run anything, so a `.gdimod`
   from anywhere stays harmless, and the manager says once, when a plugin is added, that this one is
   a program.
@@ -292,7 +304,7 @@ The decisions in it:
   changes the controls that are there instead of making new ones. The first version made new ones,
   and fast typing lost the keyboard partway through a pasted code.
 - **The window is no longer trimmed.** A plugin may use any part of .NET, so the manager has to carry
-  all of it: 48 MB instead of 38. The command line loads nothing and stays trimmed.
+  all of it: 48 MB instead of 38. The command line isn't either, since it has plugins make files for mods.
 - **Nothing is unloaded, and nothing needs a restart** (since 0.6.4; before, a newer version of a running plugin
   was used from the next start, and the line that said so was easy to miss). A plugin's library is read into memory
   into a room of its own (an `AssemblyLoadContext`), so its file can be replaced while the manager runs, and a newer
@@ -351,7 +363,9 @@ the old one goes), so a full drive is a sentence beforehand, and never a reason 
 taken out. After a cut, recovery also removes what was half done: temporary files, the `building`
 folder, and folders with nothing in them yet; while an Apply holds the journal open, nobody else
 recovers from it. What is in memory is hashed while it is written, and a difference from the plan
-stops before the game's file is touched.
+stops before the game's file is touched. An original is saved by giving the game's file a second name in
+`.gdimm/originals`, and put back by moving it (0.9.0): no copy, no room, and the same file with its time
+and its other names. Across drives, for links, and for an original that two files share, it is copied.
 
 The state and the journal name the Wine prefix they are about, because `{documents}` is another
 folder in another prefix. With a different prefix, planning stops until the mods are out of the old
@@ -429,7 +443,9 @@ was checked. An update must also be the mod, version and game it was announced a
 more than one name, and the manager takes two names for one game when they lead to the same folder:
 so a file that has a signed mod's id under another game's name is asked about like one with another
 key (the second review got an unsigned file into a signed mod's place that way). When the version
-the keys came from is removed, the newest that is left stands for it. "Signed" says
+the keys came from is removed, the newest that is left stands for it. Nobody hands out ids (0.9.0): an
+unsigned plugin under an installed one's id, with another name or other authors, is a question like the
+one about keys; for a mod it takes both. A known key answers it. "Signed" says
 that a file comes from whoever signed the version before, never who that is or that it is safe. What
 stays possible for somebody who takes over a feed is hiding a release, offering a genuine signed one
 that isn't the newest, and everything against a player who has no signed version yet.
@@ -464,7 +480,7 @@ What was changed to fit what the manager really does:
 | Deploy | **Apply** | the word the rest of the manager uses |
 | Enabled / Disabled | **On / Off** | |
 | Mod fingerprint | **Fingerprint (All Mods)**, **Fingerprint (Multiplayer)** | two questions, two codes |
-| Load order: a number column, move up/down, "the lower one wins" | gone | two mods that change the same file differently are refused, not ordered. See the first open question |
+| Load order: a number column, move up/down, "the lower one wins" | gone | two mods that change the same file differently are refused, not ordered. Since 0.8.0 the player can rank them |
 | Category column | **Who needs it** (everyone, the host, just you) | a mod has no category; it does have this, and it is what the multiplayer fingerprint goes by |
 | Status: up to date / update / conflict | On, Off, **On after Apply**, Off after Apply, Settings changed, Missing requirement, Conflict, Update | what the engine knows |
 | Profile selector | gone | not built |
@@ -672,6 +688,8 @@ So the versions that are added are kept, and one of them is the version in use.
   originals as always.
 - **Test builds don't collide.** `gdimm-cli pack` gives each a label made from its contents, so they are
   different versions to the manager and all stay.
+- **Which of two test builds is newer** their labels can't say: they are hashes. Between two of one number
+  the message says "replaced", and which was made later by the files' dates (0.9.0).
 - **One number, one file.** A second build under a released number replaces the first and is called
   out, as before.
 - Settings belong to the mod, not the version, so they survive a switch; a value the other version
@@ -809,6 +827,30 @@ uses, is only noted. And "Revert to the original game" refuses while the mods ar
 prefix, and while another manager is applying: the records are good then, but Revert took "can't be
 planned" for "can't be read" and moved them out with the saved originals.
 
+### Three makers who had only the kit (0.9.0, 2027-01-01)
+
+Everything above was made by people who know the manager. So three agents were given the mod kit and
+nothing else, and asked to make and install mods and a plugin for real games. They got there, and each
+of them first had to find out something that the kit should have said.
+
+- **The kit pointed at things it didn't contain**: a plugin to copy from, a test, a script for a pretend
+  Steam library. It has two plugins with their source now, `gdimm-cli init DIR --plugin` writes a third,
+  and `scripts/modkit.sh` builds the examples from the kit alone and follows every link in the guides.
+- **There was no safe way to see one's work.** The guide said "drop it on the window", and that window had
+  the real games in it. `try --keep` now says how to open the window on the pretend game. `try` itself
+  passed mods that had changed nothing, never looked at a plugin's page, and on some systems used real
+  folders outside the game; it says the first, asks for the second, and has pretend ones for the third.
+- **A player's own file was lost** in a folder that isn't only the mod's. Custom maps lie beside the
+  player's; a mod's map had taken the place of one of the same name, the game rewrote the mod's, and
+  the saved one was dropped as out of date. That is what `set-aside` is for. Which copy mode suits such a
+  folder is in PACKAGING.md, with what the manager can't see: Workshop items, and what Steam's cloud does.
+- **A plugin's messages** were in a banner at the top of its page: it moved the page, and nobody at the
+  bottom of a long one saw it. They are in the bar under the page, where the rest of the manager speaks.
+  A plugin can open a folder, lead the player to the mods, and ask which files a mod has; when a page is
+  asked for what is on it is written down as a promise.
+- **A running game** was looked for by the name of its `probe`, which for some games is a data file. It is
+  known by its program now, under Wine too. A start script alone isn't seen.
+
 ## Back to the original game
 
 Friends come from other mod managers and from installs by hand. "All off" can't undo those: it only knows what GDIMM did.
@@ -857,26 +899,21 @@ that aren't from Steam.
 
 | | |
 |---|---|
-| Signed packages | Each mod maker has a key; the manager keeps a short list of keys it knows ("from SpookyJello ✓" against "unknown maker"). Worth it once files travel beyond the group. |
 | Profiles | Several sets of switches and settings per game ("Main playthrough", "Testing"), as in the mockup. The switches are already kept apart from what is in the game, so a profile is a named copy of them. |
 | A set of mods as one thing | Export the ticks and settings as a short text ("play with exactly this"), import it on the other side. The fingerprint report is already most of this. |
 | Administrator rights | Steam's own library folders are writable; a game elsewhere under Program Files needs the manager restarted as administrator, as the SupCom manager does. Today the error says so. |
 | Double-click a `.gdimod` | The window already takes files as arguments; registering the file type is left. |
 | Saves | Battle Rock copies save games. A `copy` into `{documents}` with `"mode": "new"` covers handing out saves; migrating a player's own saves is a step that doesn't exist. |
-| Free space | Needed before a 370 MB mod is pleasant. |
 
 ## Open questions for the two of you
 
-1. **Does one mod ever replace another's file on purpose?** The SupCom format has `overrides` for
-   it, and the mockup had a load order ("the lower one wins"). If yes, the manager needs one of
-   them. If no, "different contents is a conflict" stays, which is simpler for friends: nobody has
-   to understand an order.
+1. *(Answered in 0.8.0: yes. Different contents is still a conflict, until the player's ranking or a
+   mod's `overrides` settles it. See Mod order.)*
 2. **Who holds a signing certificate**, and is it worth the yearly cost?
 3. **Where do friends keep the manager?** Today the list of mods is in the user's data folder, so a
    new copy of the program finds everything. The SupCom manager keeps a `mods` folder next to
    itself, which friends can see and understand. `gdimm-data` next to the program gives that.
-4. **Ids.** I used `game.mod` (`gome.randomai`). An id can never change once friends have the mod,
-   so agree on the scheme early.
+4. *(Answered: `game.mod`, like `gome.randomai`. PACKAGING.md says how to choose both parts.)*
 5. **Mods already installed by hand.** The manager treats what it finds as the game's own. A
    hand-installed mod that is identical to the package is left alone and not tracked; one that
    differs becomes "the original" and is restored on All off. *(Answered: "Revert to the original

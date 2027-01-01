@@ -82,7 +82,8 @@ static class Folders
     /// <summary>Whether two paths lead to one folder, also through links (Steam's ~/.steam/steam is one).</summary>
     public static bool Same(string? a, string? b) => a is null || b is null ? a == b : Real(a) == Real(b);
 
-    static string Real(string path)
+    /// <summary>The path without any link in it.</summary>
+    public static string Real(string path)
     {
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         try
