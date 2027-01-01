@@ -307,4 +307,6 @@ public sealed record OtherSigner(string Kind, string Id, string Label, string Co
 {
     /// <summary>What the question is about, in a few words.</summary>
     public string Title { get; init; } = "Not signed as before";
+    /// <summary>The same as one sentence, for a question that is about the key first.</summary>
+    internal string Also { get; init; } = "";
 }

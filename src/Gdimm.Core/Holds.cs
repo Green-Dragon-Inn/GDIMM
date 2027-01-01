@@ -87,12 +87,28 @@ static class Holds
     /// </summary>
     public static bool ByUpdate(GameContext ctx, string path) => ctx.UpdatedAt is { } done && (!File.Exists(path) || File.GetLastWriteTimeUtc(path) <= done + AfterUpdate);
 
-    /// <summary>The files on record that the game has a file of its own for, and that are now neither what the manager put there nor that file: by key, with what is there now.</summary>
+    /// <summary>
+    /// The files on record that the game has a file of its own for, and that are now neither what the manager put there nor that file: by key, with
+    /// what is there now. Also those that a mod added and that the update brought a file of the same name for.
+    /// </summary>
     static Dictionary<string, (string Shown, string Sha)> Changed(GameContext ctx, GameState state, HashCache hashes, out bool leftAlone)
     {
         var changed = new Dictionary<string, (string, string)>(StringComparer.Ordinal);
+        // Steam's own list of the game's files, looked at only when it decides something; null when it can't be read
+        SteamFiles? steams = null;
+        var looked = false;
+        bool IsSteams(FileEntry file)
+        {
+            if (!looked && ctx.Game.SteamAppId is { } appId)
+            {
+                looked = true;
+                try { steams = SteamFiles.Of(appId, ctx.GameDir); }
+                catch (Exception e) when (e is GdimmException or IOException or UnauthorizedAccessException) { }
+            }
+            return file.Root == "game" && steams?.Files.ContainsKey(file.Rel) == true;
+        }
         // files the player may edit, and those that are sorted key by key and line by line, are written all the time
-        var files = state.Files.Values.Where(f => f is { Config: false, Original: not null, IniKeys: null }).ToList();
+        var files = state.Files.Values.Where(f => f is { Config: false, IniKeys: null }).ToList();
         leftAlone = files.Count > 0;
         foreach (var file in files)
         {
@@ -101,8 +117,17 @@ static class Holds
                 var path = ctx.Resolve(new TargetPath(file.Root, file.Rel));
                 var now = hashes.Of(path)?.Sha ?? "";
                 if (now == file.DeployedSha) continue;
+                if (file.Original is null)
+                {
+                    // a file the mod added. Such files change for many reasons (a mod's plugin that updates itself), so it takes more to blame the
+                    // update: that Steam has a file of this name now. Then it is the game's from here on
+                    if (now.Length == 0 || !ByUpdate(ctx, path)) continue;
+                    leftAlone = false;
+                    if (IsSteams(file)) changed[file.Key] = (file.Shown, now);
+                    continue;
+                }
                 leftAlone = false;
-                if (now == file.Original!.Sha256) continue;
+                if (now == file.Original.Sha256) continue;
                 if (!ByUpdate(ctx, path)) continue;
                 changed[file.Key] = (file.Shown, now);
             }

@@ -17,17 +17,19 @@ namespace Gdimm.Core;
 /// </summary>
 public static class PluginCode
 {
-    sealed class Context(string dir) : AssemblyLoadContext(isCollectible: false)
+    sealed class Context(PluginInfo info) : AssemblyLoadContext(isCollectible: false)
     {
         protected override Assembly? Load(AssemblyName name)
         {
             // what the manager has itself (the plugin API, .NET) comes from the manager; the rest from the plugin's folder
-            var path = Path.Combine(dir, name.Name + ".dll");
-            if (name.Name == "Gdimm.Plugin.Api" || !File.Exists(path)) return null;
-            return LoadFromStream(new MemoryStream(File.ReadAllBytes(path)));
+            if (name.Name == "Gdimm.Plugin.Api" || info.Files.Keys.FirstOrDefault(f => f.Equals(name.Name + ".dll", StringComparison.OrdinalIgnoreCase)) is not { } file) return null;
+            return Read(file);
         }
 
-        public Assembly LoadMain(string path) => LoadFromStream(new MemoryStream(File.ReadAllBytes(path)));
+        public Assembly LoadMain() => Read(info.AssemblyFile);
+
+        /// <summary>Only what the plugin had when it was looked at: ReadFile compares the bytes that are run with that.</summary>
+        Assembly Read(string file) => LoadFromStream(new MemoryStream(info.ReadFile(file)));
     }
 
     static readonly string[] Since080 = ["Mods", "HasUnappliedChanges", "Fingerprint", "MultiplayerFingerprint", "PathOf", "FolderOf", "SteamAppId", "Log"];
@@ -50,7 +52,7 @@ public static class PluginCode
                 {
                     if (info.MinManager is { } min && min > ModVersion.Parse(ManagerInfo.Version))
                         throw new GdimmException($"it needs GDIMM {min} or newer; this is {ManagerInfo.Version}");
-                    var assembly = new Context(info.Location).LoadMain(info.AssemblyPath);
+                    var assembly = new Context(info).LoadMain();
                     var type = assembly.GetType(info.TypeName) ?? throw new GdimmException($"there is no class {info.TypeName} in {info.AssemblyFile}");
                     known = (Activator.CreateInstance(type) as IPlugin ?? throw new GdimmException($"{info.TypeName} is not a plugin (it doesn't implement IPlugin)"), null);
                 }

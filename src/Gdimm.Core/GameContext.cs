@@ -99,9 +99,9 @@ public sealed class GameContext
                 // the one named by hand, else Steam's for this game, else the one the game is installed inside of
                 prefix = Environment.GetEnvironmentVariable("GDIMM_PREFIX");
                 if (string.IsNullOrEmpty(prefix)) prefix = chosenPrefix;
-                if (string.IsNullOrEmpty(prefix) && buildId is not null) prefix = Steam.ProtonPrefix(game.SteamAppId!.Value);
+                if (string.IsNullOrEmpty(prefix) && buildId is not null) prefix = Steam.ProtonPrefix(game.SteamAppId!.Value, dir);
                 if (string.IsNullOrEmpty(prefix)) prefix = PrefixAround(dir);
-                if (string.IsNullOrEmpty(prefix)) prefix = game.SteamAppId is { } id ? Steam.ProtonPrefix(id) : null;
+                if (string.IsNullOrEmpty(prefix)) prefix = game.SteamAppId is { } id ? Steam.ProtonPrefix(id, dir) : null;
             }
         }
         return new GameContext(game, dir, platform, prefix, buildId) { UpdatedAt = updatedAt };

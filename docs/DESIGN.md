@@ -90,7 +90,9 @@ one before it is the game's old version, which nobody needs, and it isn't kept. 
 prefix that is gone are kept as well. Nothing in there is ever deleted by the manager. An original is moved there, or copied when something else still needs it or the folder is on another drive. It is never a second name of a file the manager relies on, so the player can do with it what they like. Its room is counted beforehand on its own drive, and the message says that the folder is theirs to empty. Settings files that
 are sorted key by key are not kept there: what was in them lives on in the file.
 
-**A mod is held after a game update changed a file it replaces** (0.8.1). The game owns its files, so a
+**A mod is held after a game update changed a file it replaces** (0.8.1; since 0.9.1 also when the
+update brings a file of the same name as one the mod added, if Steam's list has it: that file is the
+original from then on). The game owns its files, so a
 file the update brought is the game's. What was wrong was the next step: the mod's old copy went
 straight back over it. A byte patch, a delta, an ini or a lines step carries what it expects; a whole
 file doesn't. So when Steam's build number is another one than on record, and a file that a mod replaced
@@ -158,7 +160,11 @@ that such a mod's file is made from; bringing the identical file or value doesn'
 none of these gives the same code as before. The facts are written into state.json at Apply
 (`plugins`, `left_out`, `changes_files_of`); a record from before keeps its old code until the next
 Apply, which then only refreshes the record. The report lists them under each mod, so comparing two
-lists can name the reason ("different version of the plugin X"). One thing it doesn't even out: a
+lists can name the reason ("different version of the plugin X"). An order of the mods' lines in a
+list that the player or the game changed counts as well (0.9.1, `list_order`): in such lists the order
+often is the load order. It is in the record only when the lines stand otherwise than the manager
+would put them, so a code changes for nobody else, and the Apply after such a change only brings the
+record up to date. One thing it doesn't even out: a
 local mod with a step for one system only counts on that system, because there the files do differ.
 
 **There are two fingerprints** (2026-12-29, the answer to an open question here). *Fingerprint
@@ -226,7 +232,8 @@ What it does not change:
 
 What I'd do about the rest, in this order:
 
-1. **Sign the manager.** A code-signing certificate makes SmartScreen much calmer and gives the
+1. **Sign the manager.** A code-signing certificate no longer gives an instant pass, but it carries
+   reputation from one release to the next, satisfies Smart App Control, and gives the
    program an identity that reputation can attach to. There are cheap routes for individuals and for
    open-source projects; which one is available depends on where the certificate holder lives, so
    this needs one of you to look into it. It is the single most effective thing.
@@ -293,9 +300,20 @@ The decisions in it:
 - **A plugin is code, and is trusted.** A .NET library, loaded into the manager, with no sandbox. Since
   0.8.8 it can be signed, which says that it is from whoever made the version before, not that it is
   safe. We already run each other's scripts; pretending otherwise would buy nothing. The line
-  that is kept is between the two kinds of package: a mod still can't run anything, so a `.gdimod`
-  from anywhere stays harmless, and the manager says once, when a plugin is added, that this one is
-  a program.
+  that is kept is between the two kinds of package, and it has three parts. Nothing in a mod runs when
+  it is added, inspected or applied. A mod that brings program code runs with the game, as the player
+  and with all their rights, which is ordinary modding and also how every documented case of malware
+  in mods worked: add mods only from people you trust. And a mod can't arrange to run without the game
+  or inside the manager (0.9.1, OffLimits.cs): until then a plain `copy` could reach the system's
+  autostart and the manager's own plugins folder. The places for that are refused on the real path, for
+  every kind of step, at plan and again at Apply; outside `{game}` a mod can't put programs or scripts
+  at all; and only plugins that the player added are loaded (`added_plugins` in config.json, id and a
+  hash of the files), whatever lies in the folder. The manager says once, when a plugin is added, that
+  this one is a program. Plugins from before are taken over at the first start of 0.9.1, except a folder
+  that a game's record has as a mod's files, which is how one that was planted gives itself away (the
+  review replayed it with the released 0.9.0: the planted one waits under Settings for a yes, the real
+  one beside it is loaded). The list of places can't be complete: a program whose own settings name a
+  command to run is reachable where it isn't on it.
 - **A plugin describes its page; the manager draws it.** The API is sections of texts, inputs,
   buttons and tables, not the window toolkit. Every plugin looks like the manager in both themes, a
   plugin doesn't break when the manager's window is rebuilt (this one has been, twice), and the API
@@ -445,7 +463,7 @@ so a file that has a signed mod's id under another game's name is asked about li
 key (the second review got an unsigned file into a signed mod's place that way). When the version
 the keys came from is removed, the newest that is left stands for it. Nobody hands out ids (0.9.0): an
 unsigned plugin under an installed one's id, with another name or other authors, is a question like the
-one about keys; for a mod it takes both. A known key answers it. "Signed" says
+one about keys; for a mod, other authors alone are a question (0.9.1) and another name alone isn't. Where the key is another one too, the question says both. A known key answers it. "Signed" says
 that a file comes from whoever signed the version before, never who that is or that it is safe. What
 stays possible for somebody who takes over a feed is hiding a release, offering a genuine signed one
 that isn't the newest, and everything against a player who has no signed version yet.
@@ -612,7 +630,7 @@ reasons:
 
 | Way | What it takes | Why not as the base |
 |---|---|---|
-| A virtual file system: hook the game's file calls so it "sees" mod files (Mod Organizer) | injecting code into the game on start, Windows only | it is what antivirus flags hardest; it doesn't cross into Proton; it breaks with each game's launcher and anti-tamper |
+| A virtual file system: hook the game's file calls so it "sees" mod files (Mod Organizer) | injecting code into the game on start (Mod Organizer does run inside Proton by now, and Linux managers use overlay file systems without injecting) | it is what antivirus flags hardest; it breaks with each game's launcher and anti-tamper; and the game folder no longer says what the game will load |
 | A second game folder made of links to the real files, with the mods over them, started in place of the game | hard links (no space, same drive), and a way to start that copy | Steam starts the game from its own folder. Starting a copy means going around Steam: some games refuse, and on Linux the Proton setup has to be reproduced. Per game, it works or it doesn't |
 | Loader-level: the loader reads mods from the manager's folder | a loader that can (BepInEx, some engines) | only for mods of that loader; the loader itself still goes into the game folder |
 
@@ -779,6 +797,22 @@ a win counts only between mods that count there: a friend without the losing loc
 files. What a ranking can't say is "A wins this file and B that one": that is a small mod of its own
 that declares `overrides`.
 
+**A choice is about the thing, not about two mods** (0.9.1). "Use C's" puts C above every mod that is on
+and brings another value for what was asked about. It used to go above the one mod named in the message
+only, and then a third one's could be used. Which answers are offered is tried out with the ranking as it
+would be, so none is offered that doesn't work. What is used is a value. A mod that brings the same one
+needs no place of its own, and when only another mod's place carried it, the record says so
+(`won_through`) and nobody is told that it won. That is only for words: the code has `wins_over`, as
+before. Choosing C over A and B also puts A before B, or B before A: one list can't do otherwise, and a
+note says so when that settles something else. And when C stood below a mod that wasn't asked about, it
+goes past that one too, which can turn round what was chosen between those two before: the button's
+tip and `gdimm-cli rank` say which mods those are, before and as it happens.
+
+Two versions of one .NET library in two mods' folders are two files and no conflict, but many loaders
+use only one of them. The plan has a note and blocks nothing. It is given for libraries with the same
+file name and the same internal name, in different folders that share at least their first folder.
+Native ones are left out: they are loaded by their place.
+
 ### Lists that several mods write to, and mods for several versions of a game (0.8.0)
 
 A list the game reads (plugins, paths) used to be a file two mods both had to `copy`, and so a
@@ -826,6 +860,19 @@ allowed: that is how a setting swaps a file). What may be meant, a setting or a 
 uses, is only noted. And "Revert to the original game" refuses while the mods are in another Wine
 prefix, and while another manager is applying: the records are good then, but Revert took "can't be
 planned" for "can't be read" and moved them out with the saved originals.
+
+### Sixty mods made to collide, and a real pack (0.9.1)
+
+A second round with only the kit: one agent ported a Valheim pack of a dozen BepInEx mods, another made
+about sixty small mods to meet each other in every way. Refusals held, and so did "the order of adding
+doesn't matter", except where a `config` copy met another step on the same file: the second Apply took
+the player's file for the mod's own and wrote over it. A file that was there first is the player's at
+every plan now, and other steps work on it as if the config copy weren't there. A file that the game
+saved with every value and line of the mods still in it is nothing to do, and its record stays as it
+was (`Spawn=Disabled` and `Spawn = Disabled` had been a change at every start). All off calls it the
+normal game only when nothing of the mods stays; what does is remembered in config.json (`left`),
+because `.gdimm` is gone then. A bare code says only whether it is the same: the manager doesn't guess
+why it isn't.
 
 ### Three makers who had only the kit (0.9.0, 2027-01-01)
 

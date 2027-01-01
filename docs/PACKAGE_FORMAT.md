@@ -9,9 +9,12 @@ A `.gdimod` is a zip with three kinds of things in it:
 | everything else | the mod's files, in any folders you like (`files/…`, `patches/…`) |
 
 While you work on a mod, it is a folder with `mod.json` and the files. `gdimm-cli pack FOLDER` makes the
-`.gdimod`. Files and folders whose name starts with a dot are left out.
+`.gdimod`. Files and folders whose name starts with a dot are left out, and `pack` names them.
 
-A package can't run anything. The manager carries out the steps, records what it did, and undoes it.
+Nothing in a package runs when it is added, inspected or applied. The manager carries out the steps,
+records what it did, and undoes it. A DLL or program that a mod puts into the game runs with the game,
+like any mod's. Programs and scripts go only into `{game}`, and some places are off limits for every
+step (Startup, autostart, shell profiles, the manager's own folders and others): `pack` and `try` say so.
 
 ## mod.json
 
@@ -24,7 +27,7 @@ A package can't run anything. The manager carries out the steps, records what it
   "authors": ["SpookyJello"],
   "description": "One paragraph for players.",
   "changes": ["one line per thing it changes"],
-  "after_install": "Shown once after the mod is first put in, e.g. which key opens it.",
+  "after_install": "Shown once for each version in a game, and always in the mod's details, e.g. which key opens it.",
 
   "game": {
     "steam_appid": 111900,      // the number in the game's Steam store address
@@ -83,7 +86,7 @@ manager from before 0.7.0 doesn't know the field and ignores it, so add `"min_ma
 ### Winning over another mod: `overrides`
 
 Two mods that bring the same thing differently can't be on together, unless somebody says whose is
-used. The player can, by ranking the two (the window asks; `gdimm-cli rank`). A mod that is made to go
+used. The player can, by ranking the two (the window asks; `gdimm-cli rank GAME ID over ID...`, with every mod it has to go over). A mod that is made to go
 over others, like a patch that makes two mods fit together, says so itself:
 
 ```json
@@ -234,6 +237,10 @@ always goes in last.
 | `config` | A file the player may edit. It is installed if missing. Once the player has changed it, an update of the mod doesn't overwrite it and removing the mod leaves it there. A file that was there before the mod is never touched: the mod's isn't put in then, and a note names it. |
 | `new` | There must not be a file there already, not even the same one: then the mod can't be applied. |
 
+A `config` file that was there before the mod stays the player's at every Apply, and other steps (`ini`,
+`lines`, `patch`, also other mods') work on it as if the config copy weren't there. What they set is undone
+when they go; what the player wrote stays.
+
 What each does when the game, the player or a cloud writes to the same folder, and which to choose then:
 [Files in folders that aren't only yours](PACKAGING.md#files-in-folders-that-arent-only-yours).
 
@@ -286,7 +293,10 @@ file and another one that copies that file can't be on together. It can have an 
   length. If the file has neither there, the mod is refused.
 - `find`: the same, but found by pattern, so it can survive a game update. `??` in the pattern is any
   byte; `??` in the replacement keeps the byte. The pattern must be found exactly `occurrences` times
-  (default 1) and needs at least 4 fixed bytes.
+  (default 1) and needs at least 4 fixed bytes. If the pattern isn't there, the step is refused: it
+  counts as done only when another mod in the same Apply made the same change. On a program that
+  Steam's own protection has encrypted no pattern is found, and the message says that: such a game is
+  patched in memory, through a loader.
 - `name` (optional, in both) is for whoever reads the `mod.json`.
 - `expect` (optional): hashes of the versions of the original the patch was made for
   (`gdimm-cli sha256 FILE`). Another version is refused with "made for a different version". It is
@@ -323,6 +333,14 @@ before the first `[section]`. Comments, spacing, line ends and encoding stay as 
 can be one a `copy` step of the same mod brought, one the game has, or none (it is made).
 `{setting.ID}` stands for the player's value.
 
+A key that is there is changed where it stands, with its spacing. A comment behind the value stays
+only where it surely is one: after `;` in a file that has whole lines beginning with `;`, or behind a
+value in quotes. Anything else behind the `=` is the value and is replaced (`#1 fan`, `-a //b`). `""`
+also means the section under an empty header `[]`. A value the program writes in its own way
+(`110.000000`, `True`, quotes) is still the same value: a file the program only saved again is nothing
+to do. Numbers count as equal only when they are exactly (`76561198000000001` isn't its neighbour), and
+`007` or `1e3` are text.
+
 Two mods that set the same key to different values can't be on together, unless `overrides` or the
 player's ranking says whose is used. When one of them needs the other (`requires`, directly or through
 others) and neither of those says otherwise, its value is used, and a note says so.
@@ -342,7 +360,7 @@ or mods, a launcher's arguments, or an ini file that has one key several times.
 
 - A line that is there already isn't added again. Blanks around it and capitals don't count.
 - Without `section`, a line can be anywhere in the file, and a new one goes to the end. With it, both
-  are about that section (`""` is what comes before the first `[section]`), which is made if it is
+  are about that section (`""` is what comes before the first `[section]`, and an empty header `[]` counts as that too), which is made if it is
   missing. In a file with sections, always name one.
 - `"create": false` refuses the mod when the game has no such file; otherwise the file is made.
 - `{setting.ID}` stands for the player's value. A line that is nothing but an empty setting is left out.

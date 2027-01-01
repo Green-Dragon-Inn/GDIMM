@@ -62,8 +62,8 @@ public class OrderTests
         Assert.Contains("a.tweak needs z.base", note);
         Assert.Contains("[S] Fov = 120", note);
 
-        // a mod that has nothing to do with z.base still conflicts with it, also when a.tweak agrees with that mod
-        Assert.Equal(["b.stranger", "z.base"], Refused(sb, "a.tweak", "b.stranger", "m.between", "z.base").ModIds.Order());
+        // a mod that has nothing to do with z.base still conflicts with it, also when a.tweak agrees with that mod. All that set the key are named
+        Assert.Equal(["a.tweak", "b.stranger", "z.base"], Refused(sb, "a.tweak", "b.stranger", "m.between", "z.base").ModIds.Order());
     }
 
     [Fact]

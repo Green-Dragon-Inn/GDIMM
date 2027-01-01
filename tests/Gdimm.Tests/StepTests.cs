@@ -123,7 +123,7 @@ public class StepTests
         if (applyBetween)
         {
             var plan = sb.PlanFor("a.mod", "b.mod");
-            Assert.Contains(plan.Notes, n => n.Contains("changes are kept"));
+            Assert.Empty(plan.Changes);      // every line is there: only the record learns the new order, which counts in the codes
             sb.Apply("a.mod", "b.mod");
             Assert.Equal("B.esp\nGame.esm\na.ESP\nPlayers.esp\n", sb.Read("plugins.txt"));      // the player's order, not ours
             sb.Restart();

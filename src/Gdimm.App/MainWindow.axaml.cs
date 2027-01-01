@@ -741,7 +741,7 @@ public partial class MainWindow : Window
             RefreshMods();
             return;
         }
-        var before = _manager.State(plan.Context).Applied.Select(a => a.Id).ToHashSet();
+        var before = _manager.State(plan.Context).Applied;
         var done = false;
         _applying = true;
         RefreshMods();
@@ -762,14 +762,15 @@ public partial class MainWindow : Window
             }
             _manager.RememberHolds(plan);      // here and not in Apply: the settings are changed on this thread only
             var applied = _manager.State(plan.Context).Applied;
-            var said = applied.Count == 0 ? $"{game.Game.Name} is the normal game again." : $"Applied {applied.Count} mod{(applied.Count == 1 ? "" : "s")} to {game.Game.Name}.";
+            var without = applied.Count > 0 ? "" : _manager.WithoutMods(game, held: plan.Held.Count > 0);
+            var said = applied.Count == 0 ? without : $"Applied {applied.Count} mod{(applied.Count == 1 ? "" : "s")} to {game.Game.Name}.";
             // what a mod has to say once it is in the game stays longer than a plain "done"
-            var hints = _manager.Mods(_manager.Game(key)).Where(m => m.Applied is not null && !before.Contains(m.Id) && m.Manifest.AfterInstall is not null)
-                .Select(m => $"{m.Manifest.Name}: {m.Manifest.AfterInstall}").ToList();
+            var hints = _manager.FirstWords(_manager.Game(key), before).ToList();
+            if (plan.NotUpdated.Count > 0) hints.Add($"Not put in, because the one in the game was changed since: {string.Join(", ", plan.NotUpdated.Select(f => f.Replace("{game}/", "", StringComparison.Ordinal)))}. The newer version of a file like that stays out.");
             _notice = new(hints.Count > 0 ? string.Join("\n", hints)
-                : applied.Count == 0 ? $"{game.Game.Name} is the normal game again." : $"{applied.Count} mod{(applied.Count == 1 ? " is" : "s are")} in the game. The game matches your choices.", false, "Applied");
+                : applied.Count == 0 ? without : $"{applied.Count} mod{(applied.Count == 1 ? " is" : "s are")} in the game. The game matches your choices.", false, "Applied");
             _noticeTimer.Stop();
-            _noticeTimer.Interval = TimeSpan.FromSeconds(hints.Count > 0 ? 15 : 4);
+            _noticeTimer.Interval = TimeSpan.FromSeconds(hints.Count > 0 || without.Length > BarHolds ? 15 : 4);
             _noticeTimer.Start();
             Say(said);
             done = true;

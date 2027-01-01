@@ -117,6 +117,15 @@ public static class Applier
         // loading the state clears away the journal of an Apply that was cut short. One that is still there is being written by another GDIMM
         if (File.Exists(GameState.JournalFile(ctx))) throw new GdimmException($"Another GDIMM (a window, or the command line) is applying mods to {ctx.Game.Name} right now. Wait until it is done, then try again.");
 
+        // looked at again, here and before each file: a folder can have become a link since the plan was made
+        void KeepOut(FileAction action)
+        {
+            // taking away what an older manager let a mod put there, and giving back what was there before it, is what has to happen
+            if (action.NewEntry is not null && plan.OffLimits.Why(action.AbsPath) is { } why) throw new GdimmException($"{action.Target} is off limits to mods: {why}. It was not written.");
+        }
+        foreach (var action in plan.Actions) KeepOut(action);
+
+        using var open = Package.KeepOpen(plan.Actions.SelectMany(a => a.Source switch { InPackage p => [p.Package], Made m => m.Group.Mods.Select(g => g.Package), _ => (IEnumerable<Package>)[] }));
         var originals = Path.Combine(ctx.StateDir, "originals");
         try
         {
@@ -186,6 +195,7 @@ public static class Applier
                         ? planned with { NewEntry = planned.NewEntry! with { DeployedSha = ready.Sha, DeployedSize = ready.Size } }
                         : planned;
                     progress?.Invoke($"{++done}/{plan.Actions.Count}  {action.Target}");
+                    KeepOut(action);
                     var mode = AtomicFile.ModeOf(action.AbsPath);
                     var known = state.Files.GetValueOrDefault(action.Key)?.Original;
                     if (action.NewEntry?.Original is { } kept)
@@ -229,6 +239,8 @@ public static class Applier
                     }
                     else
                     {
+                        // a folder of the mods' that is empty now, where this file goes
+                        if (Directory.Exists(action.AbsPath)) state.RemoveEmptyDirs(ctx, state.CreatedDirs.Where(d => (d.ToLowerInvariant() + "/").StartsWith(action.Key + "/", StringComparison.Ordinal)));
                         foreach (var created in CreateParents(ctx, action.Target.Root, action.AbsPath))      // each is named before it is made
                         {
                             Log(new JsonObject { ["created_dir"] = created });
@@ -316,6 +328,7 @@ public static class Applier
             state.Save(ctx);
             busy.Dispose();
             Finish(ctx, state);
+            if (state.IsEmpty) plan.StaysFolders = [.. state.CreatedDirs];
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

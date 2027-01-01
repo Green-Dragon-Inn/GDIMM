@@ -24,11 +24,8 @@ public class RewrittenTests
         sb.Write("opt.ini", "; options\r\n[Video]\r\nFov = 110\r\n[Audio]\r\nVolume=9\r\nMuted=0\r\n");      // the player turns it up in the game
 
         var plan = sb.PlanFor("a.mod");
-        Assert.Contains(plan.Notes, n => n.Contains("changes are kept"));
-        sb.Manager.Apply(plan);
+        Assert.True(plan.NothingToDo);      // the mod's value is still in it
         Assert.Equal("; options\r\n[Video]\r\nFov = 110\r\n[Audio]\r\nVolume=9\r\nMuted=0\r\n", sb.Read("opt.ini"));
-        plan = sb.PlanFor("a.mod");
-        Assert.True(plan.NothingToDo);
         Assert.Empty(plan.Notes);
 
         sb.Apply();
@@ -155,12 +152,12 @@ public class RewrittenTests
         sb.Write("opt.ini", "[Video]\nFov=90\nVolume=5\n");
         sb.AddMod("a.mod", "1.0.0", Fov);
         sb.Apply("a.mod");
-        sb.Write("opt.ini", "[Video]\nFov=110\nVolume=9\n");
-        sb.Apply("a.mod");      // the file is right as it is: only the record changes
+        sb.Write("opt.ini", "[Video]\nFov=100\nVolume=9\n");
+        sb.Apply("a.mod");
         var original = sb.State.Files["game:opt.ini"].Original!;
         var kept = Assert.Single(Directory.GetFiles(sb.PathOf(".gdimm/originals")));
         Assert.Equal(original.Sha256, Path.GetFileName(kept));
-        Assert.Equal("[Video]\nFov=90\nVolume=9\n", File.ReadAllText(kept));
+        Assert.Equal("[Video]\nFov=100\nVolume=9\n", File.ReadAllText(kept));
         Assert.Equal(original.Size, new FileInfo(kept).Length);
     }
 

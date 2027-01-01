@@ -145,13 +145,23 @@ public sealed class Package
         return reader.ReadToEnd();
     }
 
+    /// <summary>.git, .gitignore, ...: never packed.</summary>
+    static bool IsHidden(string rel) => rel.Split('/').Any(part => part.StartsWith('.'));
+
+    /// <summary>For whoever packs a folder: the files that stay out because of the dot their name, or their folder's, begins with. Git's own and the record of releases are meant to.</summary>
+    public static IReadOnlyList<string> Hidden(string folder) =>
+    [
+        .. Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(folder, f).Replace('\\', '/'))
+            .Where(rel => IsHidden(rel) && !rel.Split('/').Any(part => part.StartsWith(".git", StringComparison.Ordinal)) && !rel.StartsWith(".gdimm-releases", StringComparison.Ordinal)).Order(StringComparer.Ordinal),
+    ];
+
     static IEnumerable<string> PayloadOf(string folder)
     {
         foreach (var full in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
         {
             var rel = Path.GetRelativePath(folder, full).Replace('\\', '/');
             if (rel is "mod.json" or "index.json") continue;
-            if (rel.Split('/').Any(part => part.StartsWith('.'))) continue;       // .git, .gitignore, ...
+            if (IsHidden(rel)) continue;
             if (rel.EndsWith(ManagerInfo.PackageExtension, StringComparison.OrdinalIgnoreCase)) continue;
             yield return PathRules.Normalize(rel, rel);
         }
@@ -229,6 +239,7 @@ public sealed class Package
             }
         }
         foreach (var overwritten in Overwritten()) yield return overwritten;
+        foreach (var offLimits in NotForMods()) yield return offLimits;
         foreach (var id in Manifest.Requires.Select(r => r.Id).Concat(Manifest.Conflicts))
             if (!Manifest.IdPattern.IsMatch(id)) yield return $"requires or conflicts names '{id}', which can't be the id of a mod (2-64 of a-z 0-9 . _ -)";
         foreach (var id in Manifest.Overrides)
@@ -238,6 +249,28 @@ public sealed class Package
             if (Manifest.Conflicts.Contains(id)) yield return $"'{id}' is in overrides and in conflicts: two mods that can't be on together have nothing to override";
         }
         if (Manifest.Conflicts.Contains(Manifest.Id)) yield return "conflicts names the mod itself, so it could never be switched on";
+    }
+
+    /// <summary>Steps that no manager carries out (OffLimits), by what can be told without the player's PC.</summary>
+    IEnumerable<string> NotForMods()
+    {
+        foreach (var op in Manifest.Install)
+        {
+            var copied = op is CopyOp copy ? Expand(copy.From).Select(f => (To: f.Relative.Length == 0 ? copy.To : copy.To.Combine(f.Relative), f.File)).ToList() : [];
+            var target = op switch { RemoveOp o => o.File, PatchOp o => o.File, DeltaOp o => o.File, IniOp o => o.File, LinesOp o => o.File, ArchiveOp o => o.File, DeriveOp o => o.File, _ => (TargetPath?)null };
+            foreach (var to in copied.Select(c => c.To).Concat(target is { } one ? [one] : []))
+                if (OffLimits.Why(to) is { } why)
+                {
+                    yield return $"{to} is off limits to mods: {why}";
+                    break;
+                }
+            foreach (var (to, file) in copied.Where(c => c.To.Root != "game"))
+                if (OffLimits.Program(to.Rel, () => File.OpenRead(Path.Combine(Location, file.Path.Replace('/', Path.DirectorySeparatorChar)))) is { } program)
+                {
+                    yield return $"'{file.Path}' is {program}, and mods can put programs only into {{game}}, not to {to}";
+                    break;
+                }
+        }
     }
 
     /// <summary>
@@ -339,12 +372,66 @@ public sealed class Package
 
     PayloadFile? Find(string path) => Files.GetValueOrDefault(path) ?? Art.Values.FirstOrDefault(p => p.Path == path);
 
-    public Stream OpenFile(string path)
+    /// <summary>
+    /// The package's file, open for as long as one piece of work reads much from it: opening it reads the whole list of what is in
+    /// it, and doing that for every file takes forever with thousands of them. Only the thread that does the work uses it, because
+    /// a zip can't be read by two at once. It is opened when the first file is asked for, and never stays open between two pieces
+    /// of work: on Windows an open file can't be replaced or deleted.
+    /// </summary>
+    sealed class Held(Package package) : IDisposable
+    {
+        readonly int _thread = Environment.CurrentManagedThreadId;
+        ZipArchive? _zip;
+
+        public bool Mine => _thread == Environment.CurrentManagedThreadId;
+        public ZipArchive Zip => _zip ??= ZipFile.OpenRead(package.Location);
+
+        public void Dispose()
+        {
+            package._held = null;
+            _zip?.Dispose();
+        }
+    }
+
+    Held? _held;
+
+    sealed class All(List<Held> held) : IDisposable
+    {
+        public void Dispose() { foreach (var one in held) one.Dispose(); }
+    }
+
+    /// <summary>Until this is disposed, each of the packages is opened once at most for all that this thread reads from it.</summary>
+    public static IDisposable KeepOpen(IEnumerable<Package> packages)
+    {
+        var held = new List<Held>();
+        foreach (var package in packages.Distinct())
+            // one that is kept open already stays with whoever does that
+            if (!package.IsFolder && new Held(package) is var mine && Interlocked.CompareExchange(ref package._held, mine, null) is null) held.Add(mine);
+        return new All(held);
+    }
+
+    /// <summary>For a plugin, which may read several files at once and on threads of its own: a stream that has nothing to do with any other.</summary>
+    public Stream OpenApart(string path) =>
+        _held is { Mine: true } && Find(path) is { Size: <= 1 << 20 } ? new MemoryStream(ReadFile(path), writable: false) : OpenFile(path, apart: true);
+
+    public Stream OpenFile(string path) => OpenFile(path, apart: false);
+
+    Stream OpenFile(string path, bool apart)
     {
         if (Find(path) is null) throw new GdimmException($"{Label}: '{path}' is not in the package");
         if (IsFolder) return File.OpenRead(Path.Combine(Location, path.Replace('/', Path.DirectorySeparatorChar)));
+        if (!apart && _held is { Mine: true } held) return held.Zip.GetEntry(path)!.Open();
         var zip = ZipFile.OpenRead(Location);
         return new OwningStream(zip.GetEntry(path)!.Open(), zip);
+    }
+
+    /// <summary>When a file in it was last changed; null when that isn't known. Packing gives every file one and the same date, so that equal mods are equal files.</summary>
+    public DateTime? DateOf(string path)
+    {
+        if (IsFolder) return File.GetLastWriteTime(Path.Combine(Location, path.Replace('/', Path.DirectorySeparatorChar)));
+        using var zip = ZipFile.OpenRead(Location);
+        var date = zip.GetEntry(path)?.LastWriteTime.DateTime;
+        return date == ZipTime.DateTime ? null : date;
     }
 
     public string ReadText(string path)
@@ -358,15 +445,19 @@ public sealed class Package
     {
         using var stream = OpenFile(path);
         using var memory = new MemoryStream();
-        stream.CopyTo(memory);
+        // no more than the index says: a file that is bigger than that is damaged anyway, and one made to be so could be of any size
+        var size = Find(path)!.Size;
+        var buffer = new byte[81920];
+        for (int n; memory.Length <= size && (n = stream.Read(buffer, 0, buffer.Length)) > 0;) memory.Write(buffer, 0, n);
         var data = memory.ToArray();
-        if (Hashing.Sha256(data) != Find(path)!.Sha256) throw new GdimmException($"{Label} is damaged ('{path}' is not what its index says). Download it again");
+        if (data.LongLength != size || Hashing.Sha256(data) != Find(path)!.Sha256) throw new GdimmException($"{Label} is damaged ('{path}' is not what its index says). Download it again");
         return data;
     }
 
     /// <summary>Reads every file and compares it with the index. Done once, when a mod is added.</summary>
     public void VerifyAll()
     {
+        using var open = KeepOpen([this]);
         foreach (var file in Files.Values.Concat(Art.Values).DistinctBy(f => f.Path))
         {
             using var stream = OpenFile(file.Path);

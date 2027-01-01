@@ -176,6 +176,9 @@ public sealed class VersionRange
         _ => version.Equals(p.Version),
     });
 
+    /// <summary>Whether a version that isn't allowed is too old.</summary>
+    public bool WantsNewer(ModVersion version) => _parts.Any(p => p.Op is ">=" or ">" or "=" && version < p.Version);
+
     public override string ToString() => _text;
 }
 

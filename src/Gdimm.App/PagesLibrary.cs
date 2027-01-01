@@ -141,6 +141,7 @@ public partial class MainWindow
         else if (plan is { NothingToDo: false }) Pill(Ui.Pill("Changes not applied", "warn", "info"));
         if (plan is { Held.Count: > 0 and var held }) Pill(Ui.Pill($"{held} mod{(held == 1 ? "" : "s")} held", "warn", "warn", "A game update changed files that mods replace. “Manage mods” says more"));
         if (updates > 0) Pill(Ui.Pill($"{updates} update{(updates == 1 ? "" : "s")}", icon: "down"));
+        if (pills.Children.Count == 0 && applied.Count == 0 && LeftPill(game) is { } left) Pill(left);
         if (pills.Children.Count == 0) Pill(Ui.Pill("All good", "ok", "check"));
         body.Children.Add(pills);
 

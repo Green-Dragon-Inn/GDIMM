@@ -22,7 +22,7 @@ public class FingerprintTests
             { "format": "gdimm-plugin-1", "id": "{{id}}", "name": "Test Support", "version": "{{version}}", "game": {{Sandbox.GameJson}}, "assembly": "support.dll", "type": "Support" }
             """);
         File.WriteAllText(Path.Combine(dir, "support.dll"), "the library of " + version);
-        sb.Manager.Refresh();
+        sb.RecordPlugins();
         sb.Manager.TestMakers = (_, _) => (_, source) => Encoding.UTF8.GetBytes(version + " " + Hashing.Sha256(source));
     }
 

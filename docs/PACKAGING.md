@@ -367,6 +367,12 @@ may delete them on the other PC too, or bring them back here, and a file that co
 isn't on record any more. Say in your readme which files the mod brings, so that a player can delete
 them by hand.
 
+**A program that rewrites its settings file** (BepInEx does at every start) counts as having changed
+it: a newer version's `config` file is then not put in, and the plan names it. Set the values you need
+with an `ini` step.
+
+**A file can't have the name of another mod's folder**, or the other way round: that is refused.
+
 ### The Steam Workshop
 
 The manager doesn't see Workshop items. It doesn't list them, switch them, compare them or look for
@@ -504,6 +510,36 @@ the game's folder when a step copies it; do that when it asks to stay beside the
 
 What `try` can't tell you is whether the game runs with the mod. That is still tested the way the
 project tests its mod.
+
+## What the player sees when your mod meets another
+
+Most mods never meet. When yours and another bring the same file, setting, archive entry or file for a
+plugin with different contents, nothing is changed in the game, and the player is asked: *Whose is used?
+Lib A, Lib B and Lib C install the same files, with different contents: lib.dll*, with a button for each.
+They see each mod's version, the file's size and, for a DLL or EXE, its file version. So give your DLLs
+a file version that goes up.
+
+- **The same contents** are no conflict. Ship the library's released file unchanged.
+- **After the choice**, yours is used or left out for that thing only. The rest of your mod goes in
+  either way, so it should still work with the other mod's copy.
+- **If your mod also patches or edits the file it copies**, its copy can't be left out. The player is
+  only offered yours, and two such mods can't be on together. Ship the finished file instead.
+- **If yours is made to go over another mod**, name that mod in `overrides`: then nobody is asked, unless
+  the player has ranked both.
+- **If the two really can't work together**, use `conflicts`. One side is enough, and the player is then
+  offered no choice.
+- **Never asked about:** two patches of the same bytes, two deltas, a copy against a remove. One of the
+  mods has to be switched off.
+- **The same DLL in two mods' own folders** (`plugins/A/JsonLib.dll`, `plugins/B/JsonLib.dll`) goes in
+  twice, with a note that many loaders use only one. Better: depend on a mod that brings the library
+  (`requires`).
+- **Friends** whose priority differs get another fingerprint, and comparing the two lists says which mod
+  wins where.
+- **Keep `authors` the same from version to version.** A file with your mod's id that names none of the
+  earlier authors is asked about before it is added.
+
+`gdimm-cli on` switches on what a mod needs, as the window does; it goes off again with the last mod
+that needed it.
 
 ## Before a release
 

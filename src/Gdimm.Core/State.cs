@@ -41,10 +41,19 @@ public sealed record FileEntry
     public IReadOnlyList<IniKey>? IniKeys { get; init; }
     /// <summary>For such a file, when "lines" steps change it too: the lines that weren't there before the mods. Null when there are none.</summary>
     public IReadOnlyList<AddedLine>? AddedLines { get; init; }
-    /// <summary>The game or the player has moved the mods' lines: they stay where they are now, and new ones go after them.</summary>
+    /// <summary>For a file the player may edit that only patches change: the bytes they changed. Null for every other file.</summary>
+    public IReadOnlyList<PatchedBytes>? Bytes { get; init; }
+    /// <summary>For a file the player may edit: the mod's own file that was last put there, before other steps changed it. Null in records that older managers wrote.</summary>
+    public string? ConfigSha { get; init; }
+    /// <summary>What counts as the original was written over a mod's file by something else: it can have some of the mod in it.</summary>
+    public bool WrittenOver { get; init; }
+    /// <summary>The game or the player has moved the mods' lines or values, or written them in its own way: they stay as they are now, and new ones go after them.</summary>
     public bool Arranged { get; init; }
     /// <summary>On Linux: the file was to get the permission to run, and it had no effect (a drive that knows no such thing). It isn't tried again until the file is written anew.</summary>
     public bool CantRun { get; init; }
+
+    /// <summary>A mod's file that is the player's to edit. With an original it was the player's from the start, and no mod's (records from 0.9.0 and before say otherwise).</summary>
+    internal bool PlayersOwn => Config && Original is null;
 
     public string Key => Root + ":" + Rel.ToLowerInvariant();
     public string Shown => "{" + Root + "}/" + Rel;
@@ -52,7 +61,16 @@ public sealed record FileEntry
     public bool SameAs(FileEntry? other) =>
         other is not null && Root == other.Root && Rel == other.Rel && Original == other.Original && DeployedSha == other.DeployedSha &&
         Config == other.Config && Recipe == other.Recipe && (IniKeys ?? []).SequenceEqual(other.IniKeys ?? []) &&
-        (AddedLines ?? []).SequenceEqual(other.AddedLines ?? []) && Arranged == other.Arranged && Owners.SequenceEqual(other.Owners);      // not Customized: the file itself shows that, until the manager next writes it
+        (AddedLines ?? []).SequenceEqual(other.AddedLines ?? []) && Arranged == other.Arranged && (Bytes ?? []).SequenceEqual(other.Bytes ?? []) && WrittenOver == other.WrittenOver && Owners.SequenceEqual(other.Owners);      // not Customized: the file itself shows that, until the manager next writes it
+
+    /// <summary>Whether two records say the same about the mods' part in a file that the game has saved in between: the same values and lines from the same mods.</summary>
+    public bool SameModsPart(FileEntry other)
+    {
+        static IEnumerable<IniKey> Keys(FileEntry e) => (e.IniKeys ?? []).Select(k => k with { NewSection = false });
+        static IEnumerable<AddedLine> Lines(FileEntry e) => (e.AddedLines ?? []).Select(l => l with { NewSection = false });
+        return IniKeys is null == other.IniKeys is null && Config == other.Config && WrittenOver == other.WrittenOver && Owners.SequenceEqual(other.Owners) && (Bytes ?? []).SequenceEqual(other.Bytes ?? []) &&
+               Keys(this).ToHashSet().SetEquals(Keys(other)) && Lines(this).ToHashSet().SetEquals(Lines(other));
+    }
 
     public JsonObject ToJson() => new()
     {
@@ -64,6 +82,8 @@ public sealed record FileEntry
         ["ini"] = IniKeys is null ? null : new JsonArray([.. IniKeys.Select(k => (JsonNode)new JsonObject { ["section"] = k.Section, ["key"] = k.Key, ["before"] = k.Before, ["new_section"] = k.NewSection, ["set"] = k.Set })]),
         ["lines"] = AddedLines is null ? null : new JsonArray([.. AddedLines.Select(l => (JsonNode)new JsonObject { ["section"] = l.Section, ["line"] = l.Line, ["new_section"] = l.NewSection })]),
         ["arranged"] = Arranged, ["cant_run"] = CantRun,
+        ["bytes"] = Bytes is null ? null : new JsonArray([.. Bytes.Select(b => (JsonNode)new JsonObject { ["at"] = b.At, ["before"] = b.Before, ["set"] = b.Set })]),
+        ["config_sha"] = ConfigSha, ["written_over"] = WrittenOver,
     };
 
     public static FileEntry FromJson(JsonObject o) => new()
@@ -76,6 +96,8 @@ public sealed record FileEntry
         IniKeys = o["ini"] is not JsonArray ini ? null : [.. ini.Select(k => new IniKey(k!["section"]!.GetValue<string>(), k["key"]!.GetValue<string>(), k["before"]?.GetValue<string>(), k["new_section"]!.GetValue<bool>(), k["set"]?.GetValue<string>()))],
         AddedLines = o["lines"] is not JsonArray lines ? null : [.. lines.Select(l => new AddedLine(l!["section"]?.GetValue<string>(), l["line"]!.GetValue<string>(), l["new_section"]!.GetValue<bool>()))],
         Arranged = o["arranged"]?.GetValue<bool>() ?? false, CantRun = o["cant_run"]?.GetValue<bool>() ?? false,
+        Bytes = o["bytes"] is not JsonArray bytes ? null : [.. bytes.Select(b => new PatchedBytes(b!["at"]!.GetValue<long>(), b["before"]!.GetValue<string>(), b["set"]!.GetValue<string>()))],
+        ConfigSha = o["config_sha"]?.GetValue<string>(), WrittenOver = o["written_over"]?.GetValue<bool>() ?? false,
     };
 }
 
@@ -97,10 +119,26 @@ public sealed record AppliedMod(string Id, string Name, string Version, string C
     public IReadOnlyList<string> ChangesFilesOf { get; init; } = [];
     /// <summary>The ids of the mods that brought something this one brings differently, and lost: the player's ranking or this mod's "overrides" says that its own is used. (Since 0.8.0.)</summary>
     public IReadOnlyList<string> WinsOver { get; init; } = [];
+    /// <summary>
+    /// Those of WinsOver that this mod isn't put over itself: what it brings is used because another mod, which brings the
+    /// same, goes over them. By the loser's id, that other mod's. Only for words: the files are the same, and so is the code.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> WonThrough { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Where its lines stand in lists that were put into another order. None for a list that is as the manager wrote it. (Since 0.9.1.)</summary>
+    public IReadOnlyList<ListPlace> ListOrder { get; init; } = [];
 
     /// <summary>Whether it counts in the multiplayer fingerprint: everyone needs it, or it changes the files of a mod that everyone needs.</summary>
     public bool Counts => Multiplayer == Multiplayer.Everyone || ChangesFilesOf.Count > 0;
 }
+
+/// <summary>
+/// The place of a mod's line in a list that the player (or the game) has put into another order than the manager would.
+/// </summary>
+/// <param name="List">the file, and the section in it when the line belongs in one: "{game}/mods.txt", "{game}/a.ini[Mods]"</param>
+/// <param name="Should">its place among all mods' lines there as the manager puts them in, from 1; the same on every PC with these mods</param>
+/// <param name="Stands">its place among them as they stand</param>
+public sealed record ListPlace(string List, int Should, int Stands);
 
 public sealed record OverrideEntry(string Dll, string? Previous, string Value, IReadOnlyList<string> Owners);
 
@@ -128,7 +166,8 @@ public sealed class GameState
     /// <summary>The files that went off the record with that prefix and have a saved original: it is nowhere else now.</summary>
     internal List<FileEntry> Lost { get; } = [];
 
-    public bool IsEmpty => Files.Count == 0 && Applied.Count == 0 && Overrides.Count == 0 && CreatedDirs.Count == 0;
+    /// <summary>Nothing of the mods is on record. A folder they made that other files are in since is no reason to keep records.</summary>
+    public bool IsEmpty => Files.Count == 0 && Applied.Count == 0 && Overrides.Count == 0;
 
     static string StateFile(GameContext ctx) => Path.Combine(ctx.StateDir, "state.json");
     public static string JournalFile(GameContext ctx) => Path.Combine(ctx.StateDir, "journal.jsonl");
@@ -161,6 +200,8 @@ public sealed class GameState
                         LeftOut = [.. (o["left_out"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
                         ChangesFilesOf = [.. (o["changes_files_of"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
                         WinsOver = [.. (o["wins_over"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
+                        WonThrough = (o["won_through"] as JsonObject ?? []).ToDictionary(p => p.Key, p => p.Value!.GetValue<string>()),
+                        ListOrder = [.. (o["list_order"] as JsonArray ?? []).Select(n => new ListPlace(n!["list"]!.GetValue<string>(), n["should"]!.GetValue<int>(), n["stands"]!.GetValue<int>()))],
                     });
                 }
                 foreach (var item in root["dll_overrides"] as JsonArray ?? [])
@@ -387,6 +428,8 @@ public sealed class GameState
                 ["left_out"] = new JsonArray([.. a.LeftOut.Select(x => (JsonNode)x)]),
                 ["changes_files_of"] = new JsonArray([.. a.ChangesFilesOf.Select(x => (JsonNode)x)]),
                 ["wins_over"] = new JsonArray([.. a.WinsOver.Select(x => (JsonNode)x)]),
+                ["won_through"] = new JsonObject(a.WonThrough.OrderBy(w => w.Key, StringComparer.Ordinal).Select(w => new KeyValuePair<string, JsonNode?>(w.Key, w.Value))),
+                ["list_order"] = new JsonArray([.. a.ListOrder.Select(x => (JsonNode)new JsonObject { ["list"] = x.List, ["should"] = x.Should, ["stands"] = x.Stands })]),
             })]),
             ["files"] = new JsonArray([.. Files.Values.OrderBy(f => f.Key, StringComparer.Ordinal).Select(f => (JsonNode)f.ToJson())]),
             ["dll_overrides"] = new JsonArray([.. Overrides.Values.Select(o => (JsonNode)new JsonObject

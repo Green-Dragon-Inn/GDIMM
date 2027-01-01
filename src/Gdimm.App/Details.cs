@@ -114,18 +114,24 @@ public partial class MainWindow
         void Draw()
         {
             var ranking = _manager.Ranking(key);
-            var mods = _manager.ModsFor(key);
+            var mods = _manager.Mods(game);
+            var plan = _gameKey == key ? _plan : null;
+            var all = new StackPanel { Spacing = 12, Margin = new Thickness(0, 0, 12, 0) };      // beside it the scroll bar
+            host.Content = new ScrollViewer { Content = all, MaxHeight = 520 };
+            // what is asked now stands first: it is what the player came for
+            foreach (var asked in plan?.Blocking.Where(p => p.Choices.Count > 0) ?? []) all.Children.Add(Question(asked));
             if (ranking.Count == 0)
             {
-                host.Content = Ui.Column(8, Ui.Text("No mod is in the list yet.", "b"),
-                    Ui.Text("When two mods that are on bring the same file or setting differently, the bar under the mods asks whose to use. The two you choose between are put in here.", "t2"));
+                all.Children.Add(Ui.Column(8, Ui.Text("No mod is in the list yet.", "b"),
+                    Ui.Text("When mods that are on bring the same file or setting differently, the bar under the mods asks whose to use. The ones you choose between are put in here.", "t2")));
                 return;
             }
             var rows = new StackPanel();
             for (var i = 0; i < ranking.Count; i++)
             {
                 var id = ranking[i];
-                var name = Ui.Text(mods.FirstOrDefault(p => p.Manifest.Id == id)?.Manifest.Name ?? id, wrap: false);
+                var mod = mods.FirstOrDefault(m => m.Id == id);
+                var name = Ui.Text(mod?.Manifest.Name ?? id, wrap: false);
                 name.VerticalAlignment = VerticalAlignment.Center;
                 ToolTip.SetTip(name, id);
                 var place = Ui.Text($"{i + 1}", "t3", wrap: false);
@@ -135,9 +141,13 @@ public partial class MainWindow
                     Ui.Btn(null, "lower", "ghost sm", () => Change(() => _manager.MoveRanked(key, id, up: false)), "Down").With(b => b.IsEnabled = ranking[^1] != id),
                     Ui.Btn(null, "x", "ghost sm", () => Change(() => _manager.Unrank(key, id)), "Take it out of the list: you are asked again when it brings the same thing as another mod"));
                 buttons.VerticalAlignment = VerticalAlignment.Center;
-                var line = new Grid { ColumnDefinitions = new ColumnDefinitions("28,*,Auto"), Margin = new Thickness(12, 0, 0, 0) };
+                var on = Ui.Text(mod is null ? "not in your list" : mod.Held is not null ? "on, held" : mod.Enabled ? "on" : "off", "cap", wrap: false).Margin(8, 0, 12, 0);
+                on.VerticalAlignment = VerticalAlignment.Center;
+                var line = new Grid { ColumnDefinitions = new ColumnDefinitions("28,*,Auto,Auto"), Margin = new Thickness(12, 0, 0, 0) };
                 Grid.SetColumn(name, 1);
-                Grid.SetColumn(buttons, 2);
+                Grid.SetColumn(on, 2);
+                Grid.SetColumn(buttons, 3);
+                line.Children.Add(on);
                 line.Children.Add(place);
                 line.Children.Add(name);
                 line.Children.Add(buttons);
@@ -146,9 +156,43 @@ public partial class MainWindow
                 if (i == 0) row.BorderThickness = default;
                 rows.Children.Add(row);
             }
-            host.Content = Ui.Column(12,
-                Ui.Text("Where two of these bring the same thing differently, the higher one is used.", "t2"),
-                Ui.Card(new ScrollViewer { Content = rows, MaxHeight = 360 }, padding: default(Thickness)));
+            all.Children.Add(Ui.Text("Where mods in this list bring the same thing differently, the highest that is on is used.", "t2"));
+            all.Children.Add(Ui.Card(rows, padding: default(Thickness)));
+            if (plan is null) return;
+            all.Children.Add(Ui.Sec("What it decides now"));
+            if (plan.Ranked.Count == 0) all.Children.Add(Ui.Text(plan.Blocking.Any(p => p.Choices.Count > 0) ? "Nothing yet: the question above is open." : "Nothing: no two of these that are on bring the same thing differently.", "t2"));
+            else all.Children.Add(Ui.Bullets(plan.Ranked.Select(r => (Decided(r), false)), small: true));
+        }
+
+        static string Decided(SettledThing r)
+        {
+            var things = string.Join(", ", r.Things.Take(3)) + (r.Things.Count > 3 ? $" and {r.Things.Count - 3} more" : "");
+            return r.OwnStays ? $"{things}: your own file is there and stays as it is."
+                : $"{things}: {r.Used[0]}'s is used{(r.Used.Count > 1 ? $" ({PlanReport.Names([.. r.Used.Skip(1)])} {(r.Used.Count == 2 ? "brings" : "bring")} the same)" : "")}. Left out: {string.Join(", ", r.LeftOut)}.";
+        }
+
+        // one thing that isn't decided yet: every mod that can be used for it, with what is known of its own
+        Control Question(Problem asked)
+        {
+            var rows = new StackPanel();
+            foreach (var choice in asked.Choices)
+            {
+                var copies = asked.Copies.Where(c => c.ModId == choice.ModId).ToList();
+                var facts = copies.Count == 0 ? "" : copies.Count == 1 ? copies[0].Facts.Value + PlanReport.SameCopy(asked, choice.ModId) : $"{System.IO.Path.GetFileName(copies[0].File)}: {copies[0].Facts.Value} (and {copies.Count - 1} more file{(copies.Count == 2 ? "" : "s")})";
+                var words = Ui.Column(0, [Ui.Text(choice.Name, wrap: false), .. facts.Length == 0 ? Array.Empty<Control>() : [Ui.Text(facts, "cap")]]);
+                words.VerticalAlignment = VerticalAlignment.Center;
+                var use = Ui.Btn("Use this", classes: "sm", click: () => Change(() => _manager.RankOver(key, choice.ModId, choice.Over)), tip: UseTip(asked, choice, key)).Margin(12, 0, 12, 0);
+                use.VerticalAlignment = VerticalAlignment.Center;
+                var line = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(12, 6, 0, 6) };
+                Grid.SetColumn(use, 1);
+                line.Children.Add(words);
+                line.Children.Add(use);
+                var row = new Border { Child = line, MinHeight = 36 };
+                row.Classes.Add("row");
+                if (rows.Children.Count == 0) row.BorderThickness = default;
+                rows.Children.Add(row);
+            }
+            return Ui.Column(8, Ui.Text(asked.Choices.Count > 1 ? "Whose is used?" : "Can't be applied yet", "b"), Ui.Text(PlanReport.Question(asked) + ".", "t2"), Ui.Card(rows, padding: default(Thickness)));
         }
 
         Draw();

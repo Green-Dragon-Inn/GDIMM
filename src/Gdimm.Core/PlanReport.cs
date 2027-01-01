@@ -38,15 +38,29 @@ public static class PlanReport
         var problems = kinds[0].ToList();
         if (kinds[0].Key == ProblemKind.UnexpectedFiles)
             return $"Unexpected files in the game folder ({Count(problems)}). Another mod manager or an earlier install may have put them there.";
-        var first = problems[0];
-        var text = first.Files switch
-        {
-            null => first.Message,
-            [var only] => $"{first.Message}: {Shown(only)}",
-            var many => $"{first.Message} ({Files(many.Count)})",
-        };
+        var text = OneLine(problems[0]);
         return problems.Count == 1 ? text : $"{text.TrimEnd('.')} (and {problems.Count - 1} more)";
     }
+
+    static string OneLine(Problem problem) => problem.Files switch
+    {
+        null => problem.Message,
+        [var only] => $"{problem.Message}: {Shown(only)}",
+        var many => $"{problem.Message} ({Files(many.Count)})",
+    };
+
+    /// <summary>"A, B and C", and no more than four of them.</summary>
+    public static string Names(IReadOnlyList<string> names) =>
+        names.Count == 1 ? names[0] : names.Count <= 4 ? $"{string.Join(", ", names.SkipLast(1))} and {names[^1]}" : $"{string.Join(", ", names.Take(3))} and {names.Count - 3} others";
+
+    /// <summary>", the same as Lib A's" for a choice that comes to the same copy as another one; otherwise empty.</summary>
+    public static string SameCopy(Problem problem, string modId) =>
+        problem.Choices.FirstOrDefault(c => c.ModId == modId) is { } choice && problem.Choices.Where(c => c.ModId != modId && !choice.Over.Contains(c.ModId)).Select(c => c.Name).ToList() is { Count: > 0 } same
+            ? $", the same as {Names(same)}'s" : "";
+
+    /// <summary>A conflict that the player can settle, on one line: what it is about, and whose has to be used when there is only one answer.</summary>
+    public static string Question(Problem problem) =>
+        OneLine(problem) + (problem.Choices is [var only] ? $". They can be on together if {only.Name}'s is used" : "");
 
     /// <summary>Everything that stands in the way by sort, then warnings and notes. Empty when there is nothing to say.</summary>
     public static string Problems(Plan plan)
@@ -61,13 +75,24 @@ public static class PlanReport
         foreach (var kind in plan.Blocking.GroupBy(p => p.Kind).OrderBy(g => g.Key))
         {
             var (title, what, fix) = About(kind.Key, IsSteam(plan));
+            if (kind.Any(p => p.Choices.Count > 0))
+                fix = kind.All(p => p.Choices.Count > 0) ? "Choose whose is used, as it says below. Or switch one of them off." : "Where it says so below, choose whose is used. Otherwise switch one of them off.";
+            // some have their own way out, and the general advice is only for the others
+            if (kind.Any(p => p.Fix is not null)) fix = string.Join(" ", kind.Select(p => p.Fix ?? fix).Distinct());
             Section($"{title} ({Count(kind)})", what, fix.Length > 0 ? "What helps: " + fix : "");
             foreach (var problem in kind)
             {
                 text.AppendLine();
                 text.AppendLine("  " + problem.Message + (problem.Files is null ? "" : ":"));
-                foreach (var file in problem.Files ?? []) text.AppendLine("    " + Shown(file));
-                if (problem.CanWin.Count > 0) text.AppendLine("  These two can be on together when you choose whose is used (the mod priority).");
+                var copies = problem.Choices.Count == 0 ? [] : problem.Copies.GroupBy(c => c.File).Take(3).ToDictionary(g => g.Key, g => g.ToList());
+                foreach (var file in problem.Files ?? [])
+                {
+                    text.AppendLine("    " + Shown(file));
+                    if (copies.Remove(file, out var all)) foreach (var copy in all) text.AppendLine($"      {copy.Name}'s: {copy.Facts.Value}{SameCopy(problem, copy.ModId)}");
+                }
+                if (problem.Choices is [var only]) text.AppendLine($"  They can be on together if {only.Name}'s is used (the mod priority).");
+                else if (problem.Choices.Count > 0)
+                    text.AppendLine($"  {(problem.ModIds.Count == 2 ? "These two" : "They")} can be on together when you choose whose is used (the mod priority){(problem.Choices.Count < problem.ModIds.Count ? ": " + string.Join(" or ", problem.Choices.Select(c => c.Name + "'s")) : "")}.");
             }
         }
         var warnings = plan.Warnings.Select(w => w.Message).ToList();

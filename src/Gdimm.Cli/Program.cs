@@ -25,8 +25,9 @@ static class Program
           gdimm-cli update-check               whether there is a newer GDIMM, and where. It only looks. Ends with 0 when
                                                there is none, 1 when there is one, 2 when it couldn't tell
           gdimm-cli list [GAME]                the mods and whether each is on
-          gdimm-cli on GAME ID...              switch mods on and apply
-          gdimm-cli off GAME ID...             switch mods off and apply
+          gdimm-cli on GAME ID...              switch mods on, with the mods they need, and apply
+          gdimm-cli off GAME ID...             switch mods off and apply. One that others need stays unless they are named
+                                               too, or with --with-dependants, which switches those off as well
           gdimm-cli set GAME ID...             exactly these on, all others off
           gdimm-cli alloff GAME                back to the normal game
           gdimm-cli revert GAME                clean the game's folder, whoever changed it: other mod managers, installs by
@@ -37,11 +38,12 @@ static class Program
           gdimm-cli revert GAME --put-back     put back what the last revert moved out
           gdimm-cli apply GAME                 make the game match the list again (after a game update, or Steam's Verify)
           gdimm-cli status GAME                what is in the game now, and its fingerprint
-          gdimm-cli compare GAME [FILE]        compare with a friend's status (pasted, or from a file)
+          gdimm-cli compare GAME [FILE]        compare with a friend's status (pasted, or from a file). With only their
+                                               fingerprint it says whether it is the same, and not what differs
           gdimm-cli option GAME ID [NAME [VALUE]]   a mod's settings; VALUE "default" resets one
           gdimm-cli rank GAME                  the mod priority, highest first: whose files are used when mods bring the same
                                                ones differently, and what it decides now
-          gdimm-cli rank GAME ID over ID       the first of the two wins over the second
+          gdimm-cli rank GAME ID over ID...    the first one wins over the second, and over any more that are named
           gdimm-cli rank GAME ID up|down|off   move a mod in the priority, or take it out of it
           gdimm-cli anyway GAME ID             put a mod back in that is held since a game update changed files it replaces
           gdimm-cli versions GAME ID           the versions of a mod you have, their size, and which are kept and why
@@ -97,6 +99,7 @@ static class Program
     {
         ["add"] = "--trust-plugins --trust-key-change",
         ["updates"] = "--install --trust-plugins --trust-key-change",
+        ["off"] = "--with-dependants",
         ["revert"] = "--put-back --verify",
         ["desktop-entry"] = "--remove",
         ["init"] = "--plugin",
@@ -220,6 +223,9 @@ static class Program
                 case "plugins":
                     foreach (var plugin in manager.Plugins()) Console.WriteLine($"{plugin.Id,-28} {plugin.Version,-12} {plugin.Name}  (for {plugin.Game.Name})");
                     if (manager.Plugins().Count == 0) Console.WriteLine("No plugins.");
+                    foreach (var stray in manager.StrayPlugins())
+                        Console.WriteLine($"{stray.Plugin.Id,-28} {stray.Plugin.Version,-12} {stray.Plugin.Name}  ({stray.Message})\n" +
+                                          $"  If you know what it is, add it: gdimm-cli add \"{stray.Folder}\"   Else delete that folder.");
                     return 0;
                 case "updates": return CheckUpdates(manager, Flag(args, "--install"), Flag(args, "--trust-plugins"), Flag(args, "--trust-key-change"));
                 case "on" or "off" or "set" or "alloff" or "apply": return Switch(manager, command, args);
@@ -231,9 +237,13 @@ static class Program
                 case "anyway": return Anyway(manager, args);
                 case "remove":
                     Need(args, 2, "remove GAME ID [VERSION]");
-                    manager.Remove(manager.FindGame(args[0]).Game.Key, args[1], args.Count > 2 ? args[2] : null);
-                    Console.WriteLine("Removed.");
+                {
+                    var key = manager.FindGame(args[0]).Game.Key;
+                    var ranked = manager.Ranking(key).Contains(args[1]);
+                    manager.Remove(key, args[1], args.Count > 2 ? args[2] : null);
+                    Console.WriteLine("Removed." + (ranked && !manager.Ranking(key).Contains(args[1]) ? " " + Manager.RankForgotten : ""));
                     return 0;
+                }
                 case "versions":
                 {
                     Need(args, 2, "versions GAME ID");
@@ -246,17 +256,33 @@ static class Program
                     var limit = manager.VersionLimit;
                     var older = judged.Where(v => v.Older).ToList();
                     Console.WriteLine($"Older versions: {(older.Count == 0 ? "none" : ByteSize.Of(older.Sum(v => v.Size)))}. The limit for a mod: {(limit.Bytes is null ? "none, everything is kept" : limit.Bytes == 0 ? "no older versions" : limit.Label)} (gdimm-cli limit).");
-                    if (judged.Any(v => v.Goes)) Console.WriteLine("Those over the limit go when a version of this mod is added, or with: gdimm-cli cleanup " + args[0]);
-                    Console.WriteLine("* = the version in use. Another one: gdimm-cli use " + args[0] + " " + args[1] + " VERSION");
+                    if (judged.Any(v => v.Goes)) Console.WriteLine("Those over the limit go when a version of this mod is added, or with: gdimm-cli cleanup " + Quoted(args[0]));
+                    Console.WriteLine("* = the version in use. Another one: gdimm-cli use " + Quoted(args[0]) + " " + args[1] + " VERSION");
                     return 0;
                 }
                 case "use":
                 {
                     Need(args, 3, "use GAME ID VERSION");
                     var game = manager.FindGame(args[0]);
+                    var putBack = manager.VersionAsNow(game.Game.Key, args[1]);
                     manager.UseVersion(game.Game.Key, args[1], args[2]);
                     Console.WriteLine($"Using {args[1]} {args[2]}.");
-                    return game.Context is null ? 0 : ApplyNow(manager, manager.Game(game.Game.Key));
+                    if (game.Context is null) return 0;
+                    var inUse = false;
+                    try
+                    {
+                        var ended = ApplyNow(manager, manager.Game(game.Game.Key));
+                        inUse = ended == 0 && !_dryRun;
+                        return ended;
+                    }
+                    finally
+                    {
+                        if (!inUse)
+                        {
+                            putBack();      // a refused change leaves the choice as it was
+                            Console.WriteLine($"The version in use stays {manager.ModsFor(game.Game.Key).First(p => p.Manifest.Id == args[1]).Manifest.Version}.");
+                        }
+                    }
                 }
                 case "keep":
                 {
@@ -327,6 +353,9 @@ static class Program
 
     static bool Flag(List<string> args, string name) => args.Remove(name);
 
+    /// <summary>A name in a command that is printed for the player to paste.</summary>
+    static string Quoted(string text) => text.Any(c => !char.IsAsciiLetterOrDigit(c) && !"._:-".Contains(c)) ? $"\"{text}\"" : text;
+
     static void Need(List<string> args, int count, string usage)
     {
         if (args.Count < count) throw new GdimmException("usage: gdimm-cli " + usage);
@@ -371,6 +400,7 @@ static class Program
 
     static int Switch(Manager manager, string command, List<string> args)
     {
+        var dependantsToo = Flag(args, "--with-dependants");
         Need(args, command is "alloff" or "apply" ? 1 : 2, command + " GAME" + (command is "alloff" or "apply" ? "" : " ID..."));
         var game = manager.FindGame(args[0]);
         var key = game.Game.Key;
@@ -378,13 +408,27 @@ static class Program
         var ids = args.Skip(1).ToList();
         foreach (var id in ids)
             if (!known.Contains(id)) throw new GdimmException($"There is no mod '{id}' for {game.Game.Name}. It has: {string.Join(", ", known)}.");
-        var before = manager.EnabledIds(key);
+        string Names(IEnumerable<string> those) => string.Join(" and ", those.Select(id => manager.ModsFor(key).FirstOrDefault(p => p.Manifest.Id == id)?.Manifest.Name ?? id));
+        if (command == "off" && manager.NeededBy(key, ids) is { Count: > 0 } needing)
+        {
+            if (!dependantsToo)
+                throw new GdimmException($"{Names(needing)} {(needing.Count == 1 ? "is on and needs" : "are on and need")} what you switch off. Nothing was changed. Switch {(needing.Count == 1 ? "it" : "them")} off too:\n  gdimm-cli off {Quoted(args[0])} {string.Join(' ', ids)} --with-dependants");
+            Console.WriteLine($"{Names(needing)} {(needing.Count == 1 ? "needs" : "need")} what you switch off, so {(needing.Count == 1 ? "that is" : "those are")} switched off too.");
+            ids.AddRange(needing);
+        }
         var putBack = manager.SwitchesAsNow(key);
         switch (command)
         {
-            case "on": manager.SetEnabledIds(key, before.Concat(ids)); break;
-            case "off": manager.SetEnabledIds(key, before.Except(ids)); break;
-            case "set": manager.SetEnabledIds(key, ids); break;
+            case "on":
+                foreach (var id in ids)
+                    if (manager.EnableWithRequirements(key, id) is { Count: > 0 } also && also.Except(ids).ToList() is { Count: > 0 } others)
+                        Console.WriteLine($"{Names([id])} needs {Names(others)}, so {(others.Count == 1 ? "that is" : "those are")} switched on too.");
+                break;
+            case "off":
+                if (manager.Disable(key, [.. ids]) is { Count: > 0 } idle)
+                    Console.WriteLine($"{Names(idle)} {(idle.Count == 1 ? "was" : "were")} only on because another mod needed {(idle.Count == 1 ? "it" : "them")}, so {(idle.Count == 1 ? "that is" : "those are")} switched off too.");
+                break;
+            case "set": manager.Choose(key, ids); break;
             case "alloff": manager.SetEnabledIds(key, []); break;
         }
         int code;
@@ -426,14 +470,13 @@ static class Program
             Console.Write(HowToLift(game, plan));
             return 0;
         }
-        var before = manager.State(plan.Context).Applied.Select(a => a.Id).ToHashSet();
+        var before = manager.State(plan.Context).Applied;
         manager.Apply(plan);
         var applied = manager.State(plan.Context).Applied;
-        Console.WriteLine(applied.Count == 0 ? plan.Held.Count > 0 ? $"Done. No mods are in {game.Game.Name} now." : $"Done. {game.Game.Name} is the normal game again." : "Done.");
+        Console.WriteLine(applied.Count == 0 ? "Done. " + manager.WithoutMods(game, held: plan.Held.Count > 0) : "Done.");
         foreach (var line in Fingerprints(applied)) Console.WriteLine(line);
         foreach (var file in plan.Kept) Console.WriteLine("Kept what was there before the mods: " + file);
-        foreach (var mod in manager.Mods(manager.Game(game.Game.Key)).Where(m => m.Applied is not null && !before.Contains(m.Id) && m.Manifest.AfterInstall is not null))
-            Console.WriteLine($"{mod.Manifest.Name}: {mod.Manifest.AfterInstall}");
+        foreach (var words in manager.FirstWords(manager.Game(game.Game.Key), before)) Console.WriteLine(words);
         Console.Write(HowToLift(game, plan));
         return 0;
     }
@@ -650,6 +693,7 @@ static class Program
         if (!plan.NothingToDo && plan.CanApply) Console.WriteLine("Not applied yet: " + plan.Summary());
         var state = manager.State(ctx);
         if (state.Files.Count > 0) Console.WriteLine($"{state.Files.Count} file{(state.Files.Count == 1 ? "" : "s")} changed in the game; {state.Files.Values.Count(f => f.Original is not null)} original{(state.Files.Values.Count(f => f.Original is not null) == 1 ? "" : "s")} saved in .gdimm");
+        if (state.Applied.Count == 0 && manager.LeftIn(game) is { Count: > 0 }) Console.WriteLine(manager.WithoutMods(game, held: false));
         if (manager.KeptFor(game.Game.Key) is { Files.Count: > 0 } kept)
             Console.WriteLine($"{kept.Files.Count} file{(kept.Files.Count == 1 ? "" : "s")} that {(kept.Files.Count == 1 ? "was" : "were")} in the game before the mods, and that nothing put back, {(kept.Files.Count == 1 ? "is" : "are")} kept for you in {string.Join(" and ", kept.Folders)}");
         Console.Write(HowToLift(game, plan));
@@ -662,23 +706,31 @@ static class Program
         var game = manager.FindGame(args[0]);
         var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
         var text = args.Count > 1 ? File.ReadAllText(args[1]) : Console.In.ReadToEnd();
+        if (Fingerprint.ParseReport(text) is null && Fingerprint.ParseCode(text) is { } code)
+        {
+            var here = manager.State(ctx).Applied;
+            Console.WriteLine($"You: {Fingerprint.Of(here)}   They: {code}");
+            var same = code == Fingerprint.Of(here);
+            Console.WriteLine(same ? "The same mods that everyone needs. You can play together." : code == Fingerprint.OfAll(here) ? "All mods are the same. You can play together." : Fingerprint.OnlyACode);
+            return same || code == Fingerprint.OfAll(here) ? 0 : 3;
+        }
         var theirs = Fingerprint.ParseReport(text) ?? throw new GdimmException("That isn't a GDIMM status. Ask your friend for what gdimm-cli status gives (in the window: \"Copy mod list\", with the advanced details on).");
         var mine = manager.State(ctx).Applied;
-        var differences = Fingerprint.Compare(mine, theirs, manager.Held(game));
+        var differences = Fingerprint.Compare(mine, theirs, manager.Held(game), mod => manager.SettingsShown(game.Game.Key, mod));
         Console.WriteLine($"You: {Fingerprint.Of(mine)}   They: {theirs.Fingerprint}");
         if (differences.Count == 0) Console.WriteLine("The same mods that everyone needs. You can play together.");
         if (differences.Count == 0 && theirs.All is { } all) Console.WriteLine(all == Fingerprint.OfAll(mine) ? "All the other mods are the same, too." : "The mods that not everyone needs differ, which doesn't matter for playing together.");
-        foreach (var difference in differences) Console.WriteLine("  " + difference);
+        foreach (var difference in differences.Count == 0 ? Fingerprint.CompareLocalOrders(mine, theirs) : differences) Console.WriteLine("  " + difference);
         if (theirs.SteamBuild is { } build && ctx.BuildId is { Length: > 0 } own && own != build) Console.WriteLine($"The game itself is another version: Steam build {own} here, {build} there.");
         return differences.Count == 0 ? 0 : 3;
     }
 
-    /// <summary>For conflicts that a ranking settles: the commands that do it.</summary>
+    /// <summary>For conflicts that a ranking settles: the commands that do it, one for each mod that can be let win over all the others.</summary>
     static string HowToSettle(GameInfo game, Plan plan)
     {
         var name = game.Game.SteamAppId?.ToString() ?? game.Game.Key;
-        var commands = plan.Blocking.SelectMany(p => p.CanWin.Select(id => $"  gdimm-cli rank {name} {id} over {p.ModIds.First(m => m != id)}")).Distinct().ToList();
-        return commands.Count == 0 ? "" : $"\nTo have both on, choose whose is used, then try again:\n{string.Join('\n', commands)}\n";
+        var commands = plan.Blocking.SelectMany(p => p.Choices.Select(c => $"  gdimm-cli rank {name} {c.ModId} over {string.Join(' ', c.Over)}")).Distinct().ToList();
+        return commands.Count == 0 ? "" : $"\nTo have them on together, choose whose is used, then try again:\n{string.Join('\n', commands)}\n";
     }
 
     /// <summary>For mods that are held: which they are, and the commands that put them in all the same.</summary>
@@ -699,21 +751,24 @@ static class Program
         foreach (var mod in manager.ApplyAnyway(game, args[1])) Console.WriteLine($"{mod.Name} isn't held any more. It stays like that until another game update changes its files.");
         var plan = manager.Plan(game);
         Console.Write(HowToSettle(game, plan) + HowToLift(game, plan));
-        if (!plan.CanApply) Console.WriteLine("It can't be applied as it is: gdimm-cli status " + args[0]);
-        else if (!plan.NothingToDo) Console.WriteLine("Not applied yet: gdimm-cli apply " + args[0]);
+        if (!plan.CanApply) Console.WriteLine("It can't be applied as it is: gdimm-cli status " + Quoted(args[0]));
+        else if (!plan.NothingToDo) Console.WriteLine("Not applied yet: gdimm-cli apply " + Quoted(args[0]));
         return 0;
     }
 
     static int Rank(Manager manager, List<string> args)
     {
-        const string usage = "rank GAME [ID over ID | ID up|down|off]";
+        const string usage = "rank GAME [ID over ID... | ID up|down|off]";
         Need(args, 1, usage);
         var game = manager.FindGame(args[0]);
         var key = game.Game.Key;
         if (args.Count > 1)
         {
             if (_dryRun) throw new GdimmException("rank changes nothing in the game, so there is no dry run of it. See what it comes to with: gdimm-cli apply GAME --dry-run");
+            if (args.Count >= 4 && args[2] == "over" && manager.AlsoAbove(key, args[1], [.. args.Skip(3)]) is { Count: > 0 } also)
+                Console.WriteLine($"This also puts {args[1]} above {PlanReport.Names(also)}, which stood above it: where those differ, its own is used from now on.");
             if (args.Count == 4 && args[2] == "over") manager.RankOver(key, args[1], args[3]);
+            else if (args.Count > 4 && args[2] == "over") manager.RankOver(key, args[1], [.. args.Skip(3)]);
             else if (args.Count == 3 && args[2] is "up" or "down") manager.MoveRanked(key, args[1], args[2] == "up");
             else if (args.Count == 3 && args[2] == "off") manager.Unrank(key, args[1]);
             else throw new GdimmException("usage: gdimm-cli " + usage);
@@ -730,9 +785,12 @@ static class Program
         if (game.Context is null) return 0;
         var plan = manager.Plan(game);
         foreach (var pair in plan.Settled) Console.WriteLine("  " + pair.Note);
-        if (plan.Settled.Count == 0) Console.WriteLine("The mods that are on bring nothing that it has to decide now.");
+        var open = plan.Blocking.Where(p => p.Choices.Count > 0).ToList();
+        foreach (var problem in open) Console.WriteLine($"  Not decided yet: {PlanReport.Question(problem)}.");
+        if (plan.Settled.Count == 0 && open.Count == 0)
+            Console.WriteLine(plan.CanApply ? "The mods that are on bring nothing that it has to decide now." : "There is nothing now that it can decide. What is in the way of the mods: gdimm-cli status " + args[0]);
         Console.Write(HowToSettle(game, plan));
-        if (plan is { CanApply: true, NothingToDo: false }) Console.WriteLine("Not applied yet: gdimm-cli apply " + args[0]);
+        if (plan is { CanApply: true, NothingToDo: false }) Console.WriteLine("Not applied yet: gdimm-cli apply " + Quoted(args[0]));
         return 0;
     }
 
@@ -744,7 +802,7 @@ static class Program
         if (args.Count >= 4)
         {
             manager.SetSetting(game.Game.Key, mod.Id, args[2], args[3] == "default" ? null : mod.Manifest.Settings.FirstOrDefault(s => s.Id == args[2])?.Typed(args[3]) ?? args[3]);
-            Console.WriteLine("Saved. It takes effect with the next apply: gdimm-cli apply " + args[0]);
+            Console.WriteLine("Saved. It takes effect with the next apply: gdimm-cli apply " + Quoted(args[0]));
             return 0;
         }
         var values = EnabledMod.Of(mod.Package, mod.Settings).Settings;
@@ -993,9 +1051,33 @@ static class Program
                               (releasedAs is not null ? " --bump patch   (" + manifest.Version + " is already out)" : ""));
         else if (release) Console.WriteLine($"  Released. {Path.GetFileName(record.File)} records it: commit that file with the mod.");
         ArtNotes(package.Manifest.Game, package.ReadFile);
+        HiddenNote(dir);
         foreach (var unused in package.Unused()) Console.WriteLine("  note: " + unused);
+        EncryptedNote(source);
         if (hint is not null) Console.WriteLine("\nnote: " + hint);
         return 0;
+    }
+
+    static void HiddenNote(string dir)
+    {
+        const int named = 5;
+        if (Package.Hidden(dir) is not { Count: > 0 } hidden) return;
+        Console.WriteLine($"  note: {(hidden.Count == 1 ? "a file is" : $"{hidden.Count} files are")} not in the package, because names that begin with a dot are left out: {string.Join(", ", hidden.Take(named))}{(hidden.Count > named ? ", …" : "")}");
+    }
+
+    /// <summary>When the game is on this PC: whether a pattern of the mod's is meant for a program whose code can't be read on the disk.</summary>
+    static void EncryptedNote(Package package)
+    {
+        var files = package.Manifest.Install.OfType<PatchOp>().Where(p => p.Find.Count > 0 && p.File.Root == "game").Select(p => p.File).DistinctBy(f => f.Key).ToList();
+        if (files.Count == 0 || GameContext.Locate(package.Manifest.Game, null, out _) is not { } game) return;
+        foreach (var file in files)
+        {
+            try
+            {
+                if (SteamWrapper.Encrypts(File.ReadAllBytes(game.Resolve(file)))) Console.WriteLine($"  warning: {file} as it is on this PC: {SteamWrapper.Explained}.");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or GdimmException) { }
+        }
     }
 
     /// <summary>What a packed mod or plugin brings as pictures of its game, and what could be better about them.</summary>
@@ -1057,6 +1139,7 @@ static class Program
         if (label is not null) Console.WriteLine($"  A test build. For the file you hand to friends: gdimm-cli pack \"{shown}\" --release");
         else if (release) Console.WriteLine($"  Released. {record.File} records it: commit that file with the plugin.");
         ArtNotes(packed.Game, packed.ReadFile);
+        HiddenNote(dir);
         if (hint is not null) Console.WriteLine("\nnote: " + hint);
         return 0;
     }
@@ -1101,6 +1184,7 @@ static class Program
         if (m.Conflicts.Count > 0) Console.WriteLine("not together with: " + string.Join(", ", m.Conflicts));
         if (m.Overrides.Count > 0) Console.WriteLine("wins over: " + string.Join(", ", m.Overrides));
         if (m.Settings.Count > 0) Console.WriteLine("settings: " + string.Join(", ", m.Settings.Select(s => $"{s.Id} ({s.Type.ToString().ToLowerInvariant()}, default {s.Default})")));
+        if (m.AfterInstall is { Length: > 0 } after) Console.WriteLine("says once it is in the game: " + after);
         foreach (var (kind, picture) in package.Art) Console.WriteLine(ArtLine(kind, picture.Path, package.ReadFile(picture.Path)));
         Console.WriteLine("\nsteps:");
         foreach (var op in m.Install)
@@ -1112,7 +1196,7 @@ static class Program
             }.Where(x => x is not null)) + "]";
             Console.WriteLine("  " + op switch
             {
-                CopyOp c => $"copy {c.From} → {c.To}  ({package.Expand(c.From).Count()} file(s){(c.Mode == CopyMode.Replace ? "" : ", " + c.Mode.ToString().ToLowerInvariant())}{Expecting(c.Expect)})",
+                CopyOp c => $"copy {c.From} → {c.To}  ({package.Expand(c.From).Count()} file(s){(c.Mode == CopyMode.Replace ? "" : ", " + c.Mode.ToString().ToLowerInvariant())}{(c.Executable ? ", executable" : "")}{Expecting(c.Expect)})",
                 RemoveOp r => $"remove {r.File}{(r.Expect.Count > 0 ? $"  ({Expecting(r.Expect)[2..]})" : "")}",
                 PatchOp p => $"patch {p.File}  ({p.Bytes.Count + p.Find.Count} change(s))",
                 DeltaOp d => $"delta {d.File}  ({string.Join("; ", d.Patches.Select(p => $"{p}, {package.Files[p].Size} bytes"))})",
@@ -1230,7 +1314,7 @@ static class Program
                         continue;
                     }
                     var files = mods.SelectMany(m => m.Manifest.Install.OfType<BuildOp>().Where(o => o.With == with).SelectMany(o => m.Expand(o.From).Select(f =>
-                        new Gdimm.Plugins.GivenFile(o.As.Length > 0 && f.Relative.Length > 0 ? o.As + "/" + f.Relative : f.Relative.Length > 0 ? f.Relative : o.As, f.File.Size, f.File.Sha256, () => m.OpenFile(f.File.Path)))))
+                        new Gdimm.Plugins.GivenFile(o.As.Length > 0 && f.Relative.Length > 0 ? o.As + "/" + f.Relative : f.Relative.Length > 0 ? f.Relative : o.As, f.File.Size, f.File.Sha256, () => m.OpenApart(f.File.Path)))))
                         .DistinctBy(f => f.Name, StringComparer.OrdinalIgnoreCase).OrderBy(f => f.Name, StringComparer.Ordinal).ToList();
                     var job = new Gdimm.Plugins.BuildJob(new Gdimm.Plugins.GameFacts(game.Game.Name, from, OperatingSystem.IsWindows() ? "windows" : "proton", null, null), files, rel =>
                     {

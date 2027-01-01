@@ -352,7 +352,7 @@ public class RankTests
         {
             Assert.True(asked < 3);
             var problem = Refused(sb, "a.mod", "b.mod", "c.mod");
-            sb.Manager.RankOver(Sandbox.Key, problem.CanWin[0], problem.ModIds.Single(id => id != problem.CanWin[0]));
+            sb.Manager.RankOver(Sandbox.Key, problem.CanWin[0], problem.Choices[0].Over);
         }
         sb.Apply("a.mod", "b.mod", "c.mod");
     }

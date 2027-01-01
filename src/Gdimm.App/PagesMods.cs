@@ -240,6 +240,10 @@ public partial class MainWindow
         return Pending ? "pending" : "applied";
     }
 
+    /// <summary>For a game without mods in it that isn't quite the normal game: what mods that are out have left.</summary>
+    Border? LeftPill(GameInfo game) => _manager.LeftIn(game) is not { Count: > 0 } left ? null
+        : Ui.Pill("No mods in the game", null, "info", "Not quite the normal game: of mods that are out there is still\n" + string.Join("\n", left.Take(10)) + (left.Count > 10 ? $"\nand {left.Count - 10} more" : ""));
+
     Control HeroTitle(GameInfo game)
     {
         var name = Ui.Text(game.Game.Name, "h1", wrap: false);
@@ -249,7 +253,8 @@ public partial class MainWindow
             "applying" => Ui.Pill("Applying…"),
             "blocked" => Ui.Pill("Needs attention", "warn", "warn", _plan is null ? null : PlanReport.Brief(_plan)),
             "pending" => Ui.Pill("Changes not applied", "warn", tip: "The game still has your previous setup"),
-            _ => AppliedNow.Count > 0 ? Ui.Pill("Applied", "ok", "check", "The game matches your choices") : Ui.Pill("Normal game", null, "check", "No mods are in the game"),
+            _ => AppliedNow.Count > 0 ? Ui.Pill("Applied", "ok", "check", "The game matches your choices")
+                : LeftPill(game) ?? Ui.Pill("Normal game", null, "check", "No mods are in the game"),
         };
         pill.VerticalAlignment = VerticalAlignment.Center;
         pill.Margin = new Thickness(10, 1, 0, 0);
@@ -402,21 +407,19 @@ public partial class MainWindow
         var mine = AppliedNow;
         if (Fingerprint.ParseReport(text) is { } theirs)
         {
-            var differences = Fingerprint.Compare(mine, theirs, _plan?.Held);
+            var differences = Fingerprint.Compare(mine, theirs, _plan?.Held, mod => _manager.SettingsShown(_game!.Game.Key, mod));
             if (differences.Count == 0) return theirs.All == Fingerprint.OfAll(mine) ? Ui.Pill("All mods the same", "ok", "check") : Ui.Pill("Same multiplayer mods", "ok", "check");
             details = Ui.Column(6, Ui.Rich(true, $"Theirs is {theirs.Fingerprint}.", " What differs:").With(t => t.Classes.Add("small")),
                 Ui.Bullets(differences.Select(d => (d, false)), small: true));
-            return Ui.Pill("Different mods", "warn", "warn");
+            return Ui.Pill("Not the same", "warn", "warn");
         }
-        var code = Regex.Match(text.ToUpperInvariant(), @"^([0-9A-F]{4})-?([0-9A-F]{4})$|^VANILLA$|^NORMAL$");
-        if (!code.Success) return Ui.Text("A code looks like 4F62-58BE.", "small t3", wrap: false);
-        var their = code.Groups[1].Success ? code.Groups[1].Value + "-" + code.Groups[2].Value : Fingerprint.Vanilla;
+        if (Fingerprint.ParseCode(text) is not { } their) return Ui.Text("A code looks like 4F62-58BE.", "small t3", wrap: false);
         // a code of theirs that is my multiplayer one means the same mods that everyone needs, whichever of the two they sent
         if (their == Fingerprint.Of(mine)) return Ui.Pill("Same multiplayer mods", "ok", "check");
         if (their == Fingerprint.OfAll(mine)) return Ui.Pill("All mods the same", "ok", "check");
-        details = Ui.Text($"To play together, compare the {Fingerprint.MultiplayerLabel}: mods that only change someone's own game don't count in it. " +
-                          "To see which mod differs, ask them for “Copy mod list” (in their game's ⋯ menu) and paste that here.", "cap");
-        return Ui.Pill("Different mods", "warn", "warn");
+        details = Ui.Text($"{Fingerprint.OnlyACode} They get it with “Copy mod list”, in their game's ⋯ menu. " +
+                          $"To play together, compare the {Fingerprint.MultiplayerLabel}: mods that only change someone's own game don't count in it.", "cap");
+        return Ui.Pill("Not the same", "warn", "warn");
     }
 
     // ---- the bar under the page: the only place that speaks about the game's state
@@ -442,10 +445,14 @@ public partial class MainWindow
         return waiting;
     }
 
+    /// <summary>A text longer than this may not fit on the bar's line: then "Show details" has all of it.</summary>
+    const int BarHolds = 120;
+
     string WaitingWords(List<(ModInfo Mod, string Kind)> waiting)
     {
         if (waiting.Count == 0) return _plan?.Summary() ?? "";
-        if (_mods.All(m => !m.Enabled) && waiting.All(w => w.Kind == "off")) return "Every mod comes out: Apply makes it the normal game again.";
+        if (_mods.All(m => !m.Enabled) && waiting.All(w => w.Kind == "off")) return _plan is { Stays.Count: > 0 } keeps
+            ? $"Every mod comes out. {(keeps.Stays.Count == 1 ? "1 file that was changed since stays." : $"{keeps.Stays.Count} files that were changed since stay.")}" : "Every mod comes out: Apply makes it the normal game again.";
         if (waiting.Count <= 3) return string.Join(" · ", waiting.Select(w => $"{w.Mod.Manifest.Name} {w.Kind}"));
         var (on, off) = (waiting.Count(w => w.Kind == "on"), waiting.Count(w => w.Kind == "off"));
         var held = waiting.Count(w => w.Kind == "held");
@@ -506,12 +513,15 @@ public partial class MainWindow
             else if (_plan is { CanApply: false } blocked)
             {
                 var kinds = blocked.Blocking.Select(p => p.Kind).ToHashSet();
+                Problem? asked = null;
                 Control[] fix = MissingButHere() is { } needed
                     ? [Ui.Btn($"Switch on {needed.Manifest.Name}", classes: "accent", click: () => ToggleMod(needed.Id, true, at: null))]
                     : (kinds.Contains(ProblemKind.UnexpectedFiles) || kinds.Contains(ProblemKind.GameFiles)) && Manager.CanRevert(game)
                         ? [Ui.Btn("Revert to the original game…", "undo", "accent", () => ShowRevert(game))]
-                        : blocked.Blocking.FirstOrDefault(p => p.CanWin.Count > 0) is { } contested ? UseOneOf(contested) : Anyway(detailsToo: true);
-                content = BarLine(Ui.Icon("warn", 16, "warnc"), "Can't be applied yet", PlanReport.Brief(blocked), out _, [.. Cancels(), ShowsDetails(), .. fix]);
+                        : blocked.Blocking.FirstOrDefault(p => p.Choices.Count > 0) is { } contested ? UseOneOf(asked = contested, game) : Anyway(detailsToo: true);
+                var others = blocked.Blocking.Count() - 1;
+                content = asked is null ? BarLine(Ui.Icon("warn", 16, "warnc"), "Can't be applied yet", PlanReport.Brief(blocked), out _, [.. Cancels(), ShowsDetails(), .. fix])
+                    : BarLine(Ui.Icon("warn", 16, "warnc"), asked.Choices.Count > 1 ? "Whose is used?" : "Can't be applied yet", PlanReport.Question(asked) + (others > 0 ? $" (and {others} more)" : ""), out _, [.. Cancels(), ShowsDetails(), .. fix]);
                 tone = "warn";
             }
             else if (Pending)
@@ -532,7 +542,8 @@ public partial class MainWindow
             }
             else if (_notice is { Bad: false } done)
             {
-                content = BarLine(Ui.Icon("check", 16, "okc"), done.Title.Length > 0 ? done.Title : "Done", done.Text.ReplaceLineEndings("  ·  "), out _, [.. Anyway(), Closes()]);
+                content = BarLine(Ui.Icon("check", 16, "okc"), done.Title.Length > 0 ? done.Title : "Done", done.Text.ReplaceLineEndings("  ·  "), out _,
+                    [.. Anyway(), .. done.Text.Length > BarHolds || done.Text.Contains('\n') ? [Ui.Btn("Show details", click: () => ShowText(done.Title, done.Text))] : Array.Empty<Control>(), Closes()]);
             }
             else if (held.Count > 0)
             {
@@ -551,7 +562,7 @@ public partial class MainWindow
         {
             content = BarLine(Ui.Icon("check", 16, "okc"), said.Title.Length > 0 ? said.Title : "Done", said.Text.ReplaceLineEndings("  ·  "), out _,
                 // a plugin can have more to say than fits on the line
-                _page == "plugin" && (said.Text.Length > 120 || said.Text.Contains('\n')) ? [Ui.Btn("Show details", click: () => ShowText(said.Title, said.Text)), Closes()] : [Closes()]);
+                _page == "plugin" && (said.Text.Length > BarHolds || said.Text.Contains('\n')) ? [Ui.Btn("Show details", click: () => ShowText(said.Title, said.Text)), Closes()] : [Closes()]);
         }
         if (content is not null) ApplyBarHost.Content = content;      // while it slides away it keeps what it said
         ApplyBar.Classes.Set("warn", tone == "warn");
@@ -559,24 +570,36 @@ public partial class MainWindow
         ApplyBar.Height = content is null ? 0 : 53;      // the bar and the line above it
     }
 
-    /// <summary>Two mods bring the same thing differently: a button for each that can be let win. The choice goes into the mod priority.</summary>
-    Control[] UseOneOf(Problem contested)
+    /// <summary>
+    /// Several mods bring the same thing differently: a button for each that can be let win. The choice goes into the mod
+    /// priority. When they are many, or there is no room for more than two, the window with the priority asks instead.
+    /// </summary>
+    Control[] UseOneOf(Problem contested, GameInfo game)
     {
-        string NameOf(string id) => _mods.FirstOrDefault(m => m.Id == id)?.Manifest.Name ?? id;
-        return [.. contested.CanWin.Select(winner =>
+        if (contested.Choices.Count > (_barRoomy ? 4 : 2)) return [Ui.Btn("Choose…", classes: "accent", click: () => ShowPriority(game))];
+        return [.. contested.Choices.Select(choice =>
         {
-            var loser = contested.ModIds.First(id => id != winner);
-            var button = Ui.Btn(null, tip: $"Where both bring the same thing, {NameOf(winner)}'s is used and {NameOf(loser)}'s is left out. “Mod priority…” in the game's ⋯ menu changes it again.", click: () =>
+            var button = Ui.Btn(null, tip: UseTip(contested, choice, game.Game.Key), click: () =>
             {
-                if (_game is null) return;
-                _manager.RankOver(_game.Game.Key, winner, loser);
+                _manager.RankOver(game.Game.Key, choice.ModId, choice.Over);
                 _notice = null;
                 LoadGame();
                 Render();
             });
-            button.Content = Ui.Text($"Use {NameOf(winner)}'s", wrap: false).With(t => t.MaxWidth = 170);
+            button.Content = Ui.Text($"Use {choice.Name}'s", wrap: false).With(t => t.MaxWidth = contested.Choices.Count > 2 ? 110 : 170);
             return button;
         })];
+    }
+
+    /// <summary>What a choice does, and what is known of the mod's own copy.</summary>
+    string UseTip(Problem contested, UseChoice choice, string gameKey)
+    {
+        var also = _manager.AlsoAbove(gameKey, choice.ModId, choice.Over);
+        string NameOf(string id) => _mods.FirstOrDefault(m => m.Id == id)?.Manifest.Name ?? id;
+        var copies = contested.Copies.Where(c => c.ModId == choice.ModId).Take(3).Select(c => $"{c.File.Replace("{game}/", "")}: {c.Facts.Value}{PlanReport.SameCopy(contested, c.ModId)}").ToList();
+        return $"{choice.Name}'s is used and {(choice.Over.Count == 1 ? NameOf(choice.Over[0]) + "'s is" : $"those of {PlanReport.Names([.. choice.Over.Select(NameOf)])} are")} left out, where they bring the same thing. “Mod priority…” in the game's ⋯ menu changes it again." +
+               (also.Count == 0 ? "" : $"\n\nThis also puts {choice.Name} above {PlanReport.Names(also)}, which stood above it: where those differ, {choice.Name}'s is used from then on.") +
+               (copies.Count == 0 ? "" : "\n\n" + string.Join('\n', copies));
     }
 
     /// <summary>For a mod that is held since a game update: puts it in all the same, with the next Apply.</summary>
@@ -860,7 +883,8 @@ public partial class MainWindow
             if (also.Count > 0)
                 Say($"{_mods.First(m => m.Id == id).Manifest.Name} needs {string.Join(" and ", _mods.Where(m => also.Contains(m.Id)).Select(m => m.Manifest.Name))}, so that is switched on too.");
         }
-        else _manager.SetEnabled(key, id, false);
+        else if (_manager.Disable(key, id) is { Count: > 0 } idle)
+            Say($"{string.Join(" and ", _mods.Where(m => idle.Contains(m.Id)).Select(m => m.Manifest.Name))} {(idle.Count == 1 ? "was" : "were")} only on because another mod needed {(idle.Count == 1 ? "it" : "them")}, so {(idle.Count == 1 ? "that is" : "those are")} switched off too.");
         LoadGame();
         if (at is null) RefreshMods();
         else DispatcherTimer.RunOnce(RefreshMods, TimeSpan.FromMilliseconds(150));
@@ -874,7 +898,7 @@ public partial class MainWindow
         PickGame(game.Game.Key);
         LoadGame();
         RefreshMods();
-        if (game.Context is not null && AppliedNow.Count > 0) Say("Every mod is switched off. Apply makes it the normal game again; Cancel puts the switches back.");
+        if (game.Context is not null && AppliedNow.Count > 0) Say($"Every mod is switched off. Apply {(_plan is { Stays.Count: > 0 } ? "takes them out" : "makes it the normal game again")}; Cancel puts the switches back.");
         else Say("Every mod is switched off.");
     }
 
@@ -1321,8 +1345,9 @@ public partial class MainWindow
         try
         {
             // with several versions kept, the bin takes away the one that shows; the last one takes the mod with it
+            var ranked = _manager.Ranking(key).Contains(mod.Id);
             _manager.Remove(key, mod.Id, several ? m.Version.ToString() : null);
-            Say(several ? $"{m.Name} {m.Version} was removed from your list. The other versions are still there." : $"{m.Name} was removed from your list.");
+            Say(several ? $"{m.Name} {m.Version} was removed from your list. The other versions are still there." : $"{m.Name} was removed from your list.{(ranked ? " " + Manager.RankForgotten : "")}");
             if (!several) _sel = null;
         }
         catch (GdimmException e)
@@ -1365,7 +1390,7 @@ public partial class MainWindow
             {
                 CopyOp c when mod.Package.Expand(c.From).Count() == 1 =>
                     $"Adds or replaces {(mod.Package.Expand(c.From).First().Relative is { Length: > 0 } rel ? c.To.Combine(rel) : c.To)}" + (c.Mode == CopyMode.Config ? " (yours to edit)" : "") + (c.Expect.Count > 0 ? onlyIfKnown : ""),
-                CopyOp c => $"Adds or replaces {mod.Package.Expand(c.From).Count()} files in {c.To}" + (c.Mode == CopyMode.Config ? " (yours to edit)" : ""),
+                CopyOp c => $"Adds or replaces {mod.Package.Expand(c.From).Count()} files in {(c.To.Rel.Length > 0 ? c.To : "{" + c.To.Root + "}")}" + (c.Mode == CopyMode.Config ? " (yours to edit)" : ""),
                 RemoveOp r => $"Removes {r.File}" + (r.Expect.Count > 0 ? onlyIfKnown : ""),
                 PatchOp p => $"Patches {p.File} in {p.Bytes.Count + p.Find.Count} place{(p.Bytes.Count + p.Find.Count == 1 ? "" : "s")}",
                 DeltaOp d => $"Rewrites {d.File}" + (d.Patches.Count > 1 ? $" (it knows {d.Patches.Count} versions of it)" : ""),

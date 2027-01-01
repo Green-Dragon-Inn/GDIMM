@@ -453,9 +453,13 @@ removed, under Settings.
 When the old one is in the middle of something at that moment (a button of its is still working, a
 window of its is open), it is left alone: its page then has a yellow note with a "Reload plugin" button,
 its entry in the list a yellow sign, and the line at the bottom says so, until the player reloads it.
-The same shows when the plugin's files were changed behind the manager's back, which is what a plugin's
-maker does all day: build into the plugin's folder (the details beside the page have a button that opens
-it, and one that reloads the plugin), "Refresh games", "Reload plugin".
+**Only plugins that were added are loaded** (0.9.1). The manager remembers each plugin the player said
+yes to, with a hash of its files. A folder in the plugins folder that it doesn't know, or whose files
+were changed there, is listed under Settings and by `gdimm-cli plugins` as "not added by you" or
+"changed since you added it", and isn't loaded. So a maker's loop is: build into a folder of your own,
+`gdimm-cli add FOLDER`, then "Refresh games" and "Reload plugin" (the details beside the page have the
+buttons). And a plugin must not write into its own folder: it wouldn't be loaded again. What it has to
+keep goes into its data folder.
 
 **If your plugin keeps something going** (a timer, a thread, a file it holds open), let its class or
 a page implement `IDisposable`. `Dispose` is called on the old one when a newer one takes its place.

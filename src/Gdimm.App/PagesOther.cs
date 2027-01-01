@@ -340,6 +340,22 @@ public partial class MainWindow
                 _adv ? $"{plugin.Id} · build {plugin.ContentId} · {plugin.Location}" : null);
             page.Children.Add(row);
         }
+        foreach (var stray in _manager.StrayPlugins())
+        {
+            var plugin = stray.Plugin;
+            page.Children.Add(Ui.SetRow($"{plugin.Name} {plugin.Version}", (stray.Changed
+                    ? "Changed since you added it: not loaded. Its files are not the ones that you agreed to."
+                    : "Not added by you: not loaded. Something else than this manager put it among your plugins.") + " Add it only if you know what it is.",
+                Ui.Row(8,
+                    Ui.Btn("Add", "add", click: async () => await AddFiles([stray.Folder])),
+                    Ui.Btn("Remove", "trash", click: async () =>
+                    {
+                        if (!await Confirm("Delete this folder?", $"{stray.Folder} is deleted, with all that is in it.", "Delete")) return;
+                        try { _manager.RemoveStray(stray.Folder); }
+                        catch (GdimmException e) { Say(e.Message); }
+                        Render();
+                    })), stray.Folder));
+        }
         if (plugins.Count == 0) page.Children.Add(Ui.Card(Ui.Text("No plugins. A plugin is a .gdiplugin file; add it like a mod.", "t2"), padding: new Thickness(14, 10)));
 
         page.Children.Add(Ui.Text("Folders", "h2"));

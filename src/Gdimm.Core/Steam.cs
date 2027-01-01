@@ -210,10 +210,19 @@ public static class Steam
         return [.. games.Values.OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase)];
     }
 
-    /// <summary>The folder Proton keeps a Windows game's "C: drive" in, when the game has been started at least once.</summary>
-    public static string? ProtonPrefix(int appId)
+    /// <summary>The library a game's folder lies in (…/steamapps/common/Game); null for a folder that is somewhere else.</summary>
+    static string? LibraryOf(string gameDir) =>
+        new DirectoryInfo(Path.TrimEndingDirectorySeparator(Path.GetFullPath(gameDir))).Parent is { Name: var common, Parent: { Name: var steamapps, Parent: { } library } } &&
+        common.Equals("common", StringComparison.OrdinalIgnoreCase) && steamapps.Equals("steamapps", StringComparison.OrdinalIgnoreCase) ? library.FullName : null;
+
+    /// <summary>
+    /// The folder Proton keeps a Windows game's "C: drive" in, when the game has been started at least once. Steam has it in the
+    /// library the game is in. One in another library is mostly left over from before the game was moved, and only used when there is no other.
+    /// </summary>
+    public static string? ProtonPrefix(int appId, string? gameDir = null)
     {
-        foreach (var library in Libraries())
+        var own = gameDir is null ? null : LibraryOf(gameDir);
+        foreach (var library in (own is null ? [] : new[] { own }).Concat(Libraries()))
         {
             var prefix = Path.Combine(library, "steamapps", "compatdata", appId.ToString(), "pfx");
             if (Directory.Exists(prefix)) return prefix;

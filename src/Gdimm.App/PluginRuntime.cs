@@ -679,6 +679,7 @@ public partial class MainWindow
     string? WaitingWords(PluginRuntime.Loaded loaded) => _plugins.Waiting(loaded.Info.Id) switch
     {
         null => null,
+        { Removed: true } when _manager.StrayPlugins().Any(s => s.Plugin.Id == loaded.Info.Id) => $"The files of {loaded.Info.Name} were changed since you added it, so they aren't loaded (Settings has more). What is running is the build from before.",
         { Removed: true } => $"{loaded.Info.Name} was removed, but it is still running.",
         { Newer: { } newer } when newer.Version.Equals(loaded.Info.Version) => $"Another build of {loaded.Info.Name} {newer.Version} is installed, but the old one is still running.",
         { Newer: { } newer } => $"{loaded.Info.Name} {newer.Version} is installed, but {loaded.Info.Version} is still running.",

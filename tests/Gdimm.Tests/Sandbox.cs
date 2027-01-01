@@ -41,6 +41,13 @@ public sealed class Sandbox : IDisposable
     /// <summary>A second copy of the manager, as after closing and starting it again.</summary>
     public void Restart() => Manager = new Manager(Path.Combine(Root, "home"));
 
+    /// <summary>For a plugin whose folder a test wrote by hand: it counts as one that the player added.</summary>
+    public void RecordPlugins()
+    {
+        Manager.Refresh();
+        Manager.RecordPluginsThere();
+    }
+
     public string PathOf(string rel) => Path.Combine(GameDir, rel.Replace('/', Path.DirectorySeparatorChar));
     public void Write(string rel, string text) => WriteBytes(rel, Encoding.UTF8.GetBytes(text));
     public void WriteBytes(string rel, byte[] data)

@@ -614,12 +614,12 @@ public class BlindTests
     }
 
     [Fact]
-    public void For_a_mod_it_takes_another_name_and_other_people()
+    public void For_a_mod_it_takes_other_people()
     {
         using var sb = new Sandbox();
         Assert.Null(Asked(sb, Packed(sb, "1.0.0", "Maps", "\"Ann\"")));
         Assert.Null(Asked(sb, Packed(sb, "1.1.0", "Maps Deluxe", "\"Ann\", \"Carl\"")));      // renamed by its maker
-        Assert.Null(Asked(sb, Packed(sb, "1.2.0", "Maps Deluxe", "\"Bob\"")));                 // handed on
+        Assert.NotNull(Asked(sb, Packed(sb, "1.2.0", "Maps Deluxe", "\"Bob\""), says: true));  // handed on: only a person knows
         Assert.Null(Asked(sb, Packed(sb, "1.3.0", "Something", "")));                          // says nothing about its maker
         var asked = Asked(sb, Packed(sb, "9.0.0", "Trucks", "\"Dora\""));
         Assert.Contains("A mod with this id ('a.mod') is in your list under another name: “Something 1.3.0”.", asked!.Question);
