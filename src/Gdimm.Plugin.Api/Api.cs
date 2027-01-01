@@ -220,6 +220,16 @@ public interface IPluginHost
     /// </summary>
     string? FolderOf(string name) => throw new NotSupportedException("This host doesn't know the player's folders.");
 
+    /// <summary>
+    /// Whether the manager has put anything into another folder: for a plugin whose game reads a second game's files (an
+    /// expansion that loads the main game's), and that has to know whether mods are in there before it changes them. True
+    /// when mods are in it, or an Apply there is under way or was cut short; false when nothing of the manager's is in it;
+    /// null when there are records that can't be read, which is best taken for "yes". Ask when needed, not once.
+    /// For the page's own game, <see cref="Mods"/> says more.
+    /// </summary>
+    /// <param name="gameFolder">the other game's folder, as the player's PC has it</param>
+    bool? HasModsIn(string gameFolder) => throw new NotSupportedException("This host can't look into another game's folder.");
+
     /// <summary>The number Steam knows the game by, or null for a game that has none.</summary>
     int? SteamAppId => throw new NotSupportedException("This host doesn't know the game's Steam number.");
 

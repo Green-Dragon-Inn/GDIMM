@@ -184,6 +184,28 @@ public sealed class GameState
         return state;
     }
 
+    /// <summary>
+    /// Whether anything of the manager's is in a game's folder, without knowing which game it is: what a plugin asks about a
+    /// folder that isn't its own game's. Null when there are records and they can't be read.
+    /// </summary>
+    public static bool? HasFilesIn(string gameDir)
+    {
+        try
+        {
+            var dir = Path.Combine(gameDir, ".gdimm");
+            if (!Directory.Exists(dir)) return false;
+            if (File.Exists(Path.Combine(dir, "journal.jsonl"))) return true;      // being applied, or cut short: something is in there
+            var file = Path.Combine(dir, "state.json");
+            if (!File.Exists(file)) return false;
+            if (JsonNode.Parse(File.ReadAllText(file)) is not JsonObject root) return null;
+            return root["files"] is JsonArray { Count: > 0 } || root["dll_overrides"] is JsonArray { Count: > 0 } || root["applied"] is JsonArray { Count: > 0 };
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
     static bool InPrefix(string root) => root is "documents" or "appdata" or "localappdata" or "locallow";
 
     /// <summary>

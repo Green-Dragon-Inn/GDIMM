@@ -335,4 +335,21 @@ public class LooseEndTests
               { "op": "ini", "file": "{game}/a.ini", "set": { "A": { "V": "{setting: 5}" } } } ]
             """, Settings + """, "after_install": "Your choices are in {settings.ini}." """);
     }
+
+    [Fact]
+    public void A_plugin_can_ask_whether_mods_are_in_another_games_folder()
+    {
+        using var sb = new Sandbox();
+        Assert.False(GameState.HasFilesIn(sb.GameDir));
+        Assert.False(GameState.HasFilesIn(Path.Combine(sb.Root, "no such folder")));
+        sb.AddMod("a.mod", "1.0.0", """[ { "op": "copy", "from": "files", "to": "{game}" } ]""", Sandbox.Files(("files/a.txt", "a")));
+        sb.Apply("a.mod");
+        Assert.True(GameState.HasFilesIn(sb.GameDir));
+        sb.Apply();
+        Assert.False(GameState.HasFilesIn(sb.GameDir));
+        // records that can't be read: not known, which a plugin takes for yes
+        Directory.CreateDirectory(sb.PathOf(".gdimm"));
+        File.WriteAllText(sb.PathOf(".gdimm/state.json"), "{ not json");
+        Assert.Null(GameState.HasFilesIn(sb.GameDir));
+    }
 }

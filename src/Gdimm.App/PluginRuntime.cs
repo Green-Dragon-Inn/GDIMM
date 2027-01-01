@@ -177,6 +177,7 @@ public sealed class PluginHost(MainWindow window, Manager manager, PluginRuntime
     public string PathOf(string gameFile) => View.PathOf(gameFile);
     public string? FolderOf(string name) => View.FolderOf(name);
     public int? SteamAppId => _game.Game.SteamAppId;
+    public bool? HasModsIn(string gameFolder) => GameState.HasFilesIn(gameFolder);
     public void Log(string text) => ErrorLog.FromPlugin(plugin.Info, text);
 
     public string DataDir => dataDir;

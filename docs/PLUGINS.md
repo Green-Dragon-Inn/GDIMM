@@ -205,6 +205,17 @@ else host.Say("Start the game once first, so that it has its folders.", problem:
 
 **Steam's number** of the game is `host.SteamAppId`, `null` for a game that has none.
 
+**Another game's folder** (since 0.8.9, `"min_manager": "0.8.9"`). A plugin for an expansion that also changes
+the main game's files has to know whether mods are in that folder too, and `host.Mods` is only about the
+page's own game:
+
+```csharp
+if (host.HasModsIn(mainGameFolder) != false)        // true: mods are in it. null: its records can't be read, which is best taken for yes
+    return "Switch the main game's mods off first.";
+```
+
+Don't read the manager's `.gdimm` folder yourself: what is in it changes without notice.
+
 **A line in the log.** `host.Log` writes into the manager's `errors.log`, with the time and the plugin's
 name and version: for what the player needn't read, and you may have to.
 

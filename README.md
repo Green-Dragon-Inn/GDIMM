@@ -126,7 +126,7 @@ MIT: see [LICENSE](LICENSE). Mods and plugins are their authors' own.
 Needs the .NET SDK 10.
 
 ```
-dotnet test tests/Gdimm.Tests     # 534 tests, about twenty-five seconds
+dotnet test tests/Gdimm.Tests     # 535 tests, about twenty-five seconds
 scripts/publish.sh                # dist/GDIMM-<version>-windows and -linux: one file each, nothing to install
 scripts/modkit.sh                 # after publish: the kit for mod makers, for Windows and for Linux: gdimm-cli with the
                                   # guides, the examples, the games' pictures and the plugin API (docs/MODKIT.md is its README)
