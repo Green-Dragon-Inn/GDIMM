@@ -572,6 +572,26 @@ public sealed class Manager
     bool WasAdded(PluginInfo plugin) =>
         Path.GetFileName(plugin.Location) == plugin.Id && _config[AddedPlugins] is JsonObject all && all[plugin.Id] is JsonValue known && known.TryGetValue<string>(out var hash) && hash == Hashing.Sha256Text(plugin.About);
 
+    /// <summary>What config.json has for each plugin that is switched off: its id. A plugin that isn't in it is on.</summary>
+    const string PluginsOff = "plugins_off";
+
+    /// <summary>The player switched it off: it is there, with its data and its updates, and none of its code is run.</summary>
+    public bool PluginOff(string id) => (_config[PluginsOff] as JsonObject)?.ContainsKey(id) == true;
+
+    /// <summary>Whoever runs the plugin has to stop or start it after this.</summary>
+    public void SwitchPlugin(string id, bool on)
+    {
+        if (Plugins().All(p => p.Id != id)) throw new GdimmException($"There is no plugin '{id}'.");
+        if (PluginOff(id) != on) return;
+        if (on) ((JsonObject)_config[PluginsOff]!).Remove(id);
+        else
+        {
+            if (_config[PluginsOff] is not JsonObject all) _config[PluginsOff] = all = new JsonObject();
+            all[id] = true;
+        }
+        SaveConfig();
+    }
+
     /// <summary>
     /// Managers before 0.9.1 kept no record of the plugins that were added, so the first start of a newer one writes down those that
     /// are there. It is done once: from then on config.json has the list, if only an empty one. A config.json that can't be read is
@@ -644,6 +664,12 @@ public sealed class Manager
             // a link goes, and not what it leads to
             if (new DirectoryInfo(stray.Folder).LinkTarget is not null) Directory.Delete(stray.Folder);
             else AtomicFile.DeleteFolder(stray.Folder);
+            // it was added once, and now it is gone: added again, it is on like any other
+            if (stray.Changed && PluginOff(stray.Plugin.Id))
+            {
+                ((JsonObject)_config[PluginsOff]!).Remove(stray.Plugin.Id);
+                SaveConfig();
+            }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw new GdimmException($"{stray.Folder} couldn't be deleted: {e.Message}"); }
         finally { Refresh(); }
@@ -696,11 +722,13 @@ public sealed class Manager
         if (plugin.MinManager is { } min && min > ModVersion.Parse(ManagerInfo.Version))
             throw new GdimmException($"{plugin.Name} needs GDIMM {min} or newer; this is {ManagerInfo.Version}.");
         var existing = Plugins().FirstOrDefault(p => p.Id == plugin.Id);
+        if (existing is null) (_config[PluginsOff] as JsonObject)?.Remove(plugin.Id);      // a choice about one whose folder was deleted by hand isn't about this one
+        string StillOff() => PluginOff(plugin.Id) ? " It is still switched off." : "";
         var known = KnownKeys("plugin", plugin.Id, "");
         if (OtherSignerOf(plugin) is { } other && !Takes(other, takes)) return null;
         string message;
-        if (existing is null) message = $"Added the plugin {plugin.Label} for {plugin.Game.Name}.";
-        else if (existing.ContentId == plugin.ContentId && existing.Version.Equals(plugin.Version)) return new AddResult($"{plugin.Label} is already there.", plugin.Game.Key, null, existing) { New = false };
+        if (existing is null) message = $"Added the plugin {plugin.Label} for {plugin.Game.Name}. A plugin is a program: it runs inside the manager, with your rights.";
+        else if (existing.ContentId == plugin.ContentId && existing.Version.Equals(plugin.Version)) return new AddResult($"{plugin.Label} is already there." + StillOff(), plugin.Game.Key, null, existing) { New = false };
         else if (OlderVersions.TestsOfOne(plugin.Version, existing.Version)) message = $"Replaced the test build of the plugin {existing.Label} with {plugin.Version}.";
         else if (plugin.Version > existing.Version) message = $"Updated the plugin {plugin.Name}: {existing.Version} → {plugin.Version}.";
         else if (plugin.Version.Equals(existing.Version)) message = $"Replaced the plugin {plugin.Label} with another build of the same version number ({existing.ContentId} → {plugin.ContentId}).";
@@ -711,7 +739,7 @@ public sealed class Manager
         Remember("plugin", plugin.Id, "", known, plugin.Signatures, plugin.Version);
         SignedPlugin(plugin.Id, plugin.Signatures);
         Refresh();
-        return new AddResult(message + SignedNote(known, plugin.Signatures, plugin.Version), Canon(plugin.Game.Key), null, installed);
+        return new AddResult(message + StillOff() + SignedNote(known, plugin.Signatures, plugin.Version), Canon(plugin.Game.Key), null, installed);
     }
 
     public void RemovePlugin(string id)
@@ -726,10 +754,12 @@ public sealed class Manager
             // on Windows a loaded library can't be deleted: it goes when the manager is closed
             File.WriteAllText(Path.Combine(plugin.Location, "plugin.json"), "");
             (_config[AddedPlugins] as JsonObject)?.Remove(id);
+            (_config[PluginsOff] as JsonObject)?.Remove(id);
             ForgetKeys("plugin", id, "");
             throw new GdimmException($"{plugin.Name} is in use. Close the manager and start it again: it will be gone then.");
         }
         (_config[AddedPlugins] as JsonObject)?.Remove(id);
+        (_config[PluginsOff] as JsonObject)?.Remove(id);
         SetSource("plugin", id, "", null);
         ForgetKeys("plugin", id, "");
         Refresh();
@@ -2121,6 +2151,7 @@ public sealed class Manager
     public Plan Plan(GameInfo game, bool allOff = false)
     {
         var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
+        LookAgain();      // a plugin that the command line has switched off meanwhile must not be asked for anything
         var state = State(ctx);
         // a held mod counts as not in the game. With allOff that is worked out too: the switches stay on, and Apply takes the records away that show it
         var held = FindHeld(ctx, state, out var leftAlone);
@@ -2128,7 +2159,7 @@ public sealed class Manager
         var plan = Planner.Build(ctx, state, enabled, Hashes, SetAsideOf(game.Game.Key), KnownBuild(ctx, state), ModsFor(game.Game.Key).ToDictionary(p => p.Manifest.Id, p => p.Manifest.Name), Canon,
             (pluginId, name) => TestMakers?.Invoke(pluginId, name) ?? (PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId) is { } plugin ? PluginCode.Maker(plugin, name) : null),
             (pluginId, name) => TestBuilders?.Invoke(pluginId, name) ?? (PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId) is { } builder ? PluginCode.Builder(builder, name) : null),
-            pluginId => PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId), Ranking(game.Game.Key), Home);
+            pluginId => PluginsFor(game.Game.Key).FirstOrDefault(p => p.Id == pluginId), Ranking(game.Game.Key), Home, PluginOff);
         (plan.Held, plan.LeftAlone) = (held, leftAlone);
         plan.HeldOff = FindHeldOff(ctx, state);
         foreach (var off in plan.HeldOff.Where(h => state.Applied.Any(a => a.Id == h.Id)))

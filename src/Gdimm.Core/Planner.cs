@@ -486,10 +486,11 @@ public static class Planner
     /// <param name="setAside">Where originals go that nothing puts back (Plan.Dropped).</param>
     /// <param name="knownBuild">The game's build when its files were last seen to be as the manager left them (Holds.Updated).</param>
     /// <param name="home">The manager's home, which mods are kept out of.</param>
+    /// <param name="switchedOff">Whether the player switched a plugin off: then it is not asked for anything.</param>
     public static Plan Build(GameContext ctx, GameState state, IReadOnlyList<EnabledMod> enabled, HashCache hashes, string setAside, string? knownBuild, IReadOnlyDictionary<string, string>? knownNames = null,
         Func<string, string>? sameGame = null, Func<string, string, FileMaker?>? makers = null,
         Func<string, string, (Gdimm.Plugins.IFileBuilder Builder, string Build)?>? builders = null, Func<string, PluginInfo?>? plugins = null,
-        IReadOnlyList<string>? ranked = null, string? home = null)
+        IReadOnlyList<string>? ranked = null, string? home = null, Func<string, bool>? switchedOff = null)
     {
         var mods = Order(enabled);
         using var open = Package.KeepOpen(mods.Select(m => m.Package));
@@ -501,6 +502,8 @@ public static class Planner
         var bundles = new Dictionary<(ProblemKind, string, string), (Problem Problem, List<string> Files)>();
         void BlockFile(FileTrouble trouble, string file, params string[] modIds)
         {
+            // what a mod as a whole lacks is said once, and not again for its files
+            if (plan.Problems.Any(p => p.Files is null && p.Message.TrimEnd('.') == trouble.Message && p.ModIds.Intersect(modIds).Any())) return;
             var clash = trouble as Clash;
             var choices = clash?.Choices ?? [];
             if (clash is { Among.Count: > 0 }) modIds = [.. clash.Among.Select(m => m.Id)];
@@ -516,6 +519,10 @@ public static class Planner
             bundle.Files.Add(file);
             bundle.Problem._copies.AddRange((clash?.Copies ?? []).Select(c => new ModFile(file, c.Mod.Id, c.Mod.Manifest.Name, new(() => Libraries.Facts(c.Mod.Package, c.File)))));
         }
+
+        // null when the plugin is on, or isn't there at all
+        string? IsOff(EnabledMod mod, string pluginId) => plugins?.Invoke(pluginId) is { } off && switchedOff?.Invoke(pluginId) == true
+            ? $"{mod.Manifest.Name} needs the plugin {off.Name}, which is switched off (switch it on under the list of mods, under Settings, or with: gdimm-cli plugins on {pluginId})" : null;
 
         // ---- do the mods fit this manager, this game and each other
         var byId = mods.ToDictionary(m => m.Id, StringComparer.Ordinal);
@@ -543,6 +550,7 @@ public static class Planner
                 var wanted = requirement.Range is null ? "" : " " + requirement.Range;
                 if (plugins?.Invoke(requirement.Id) is not { } plugin)
                     Block(ProblemKind.Missing, $"{m.Name} needs the plugin '{requirement.Id}'{wanted}, which is not added. Ask whoever gave you {m.Name} for it.", m.Id);
+                else if (IsOff(mod, requirement.Id) is { } off) Block(ProblemKind.Missing, off + ".", m.Id);
                 else if (requirement.Range is { } range && !range.Allows(plugin.Version))
                     Block(ProblemKind.Missing, $"{m.Name} needs the plugin {plugin.Name}{wanted}; you have {plugin.Version}. Ask whoever gave you {m.Name} for that version.", m.Id);
             }
@@ -731,6 +739,11 @@ public static class Planner
             var who = givers[with];
             var ids = who.Select(m => m.Id).ToArray();
             if (plan.Problems.Any(p => p.Severity == Severity.Blocking && p.ModIds.Intersect(ids).Any())) continue;      // what is wrong with its files is already said
+            if (IsOff(who[0], pluginId) is { } off)
+            {
+                Block(ProblemKind.Missing, off + ".", ids);
+                continue;
+            }
             if (builders?.Invoke(pluginId, name) is not { } found)
             {
                 Block(ProblemKind.Missing, $"{who[0].Manifest.Name} needs the plugin '{pluginId}', which is not added (or is too old to build '{name}'), to put its files into the game", ids);
@@ -1129,6 +1142,7 @@ public static class Planner
                             if (derivedWith is not null) throw new Clash($"{mod.Manifest.Name} and {changedBy[^1].Manifest.Name} make the same files in different ways", changedBy[^1]);
                             if (changedBy.FirstOrDefault(c => c.Id != mod.Id) is { } before)
                                 throw new Clash($"{mod.Manifest.Name} makes files anew that {before.Manifest.Name} changes", before);
+                            if (IsOff(mod, derived.Op.PluginId) is { } off) throw new FileTrouble(ProblemKind.Missing, off);
                             var maker = makers?.Invoke(derived.Op.PluginId, derived.Op.MakerName)
                                 ?? throw new FileTrouble(ProblemKind.Missing, $"{mod.Manifest.Name} needs the plugin '{derived.Op.PluginId}', which is not added (or is too old to make '{derived.Op.MakerName}'), to make files");
                             var makerName = plugins?.Invoke(derived.Op.PluginId)?.Name ?? $"'{derived.Op.PluginId}'";

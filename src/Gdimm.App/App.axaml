@@ -468,6 +468,9 @@
       <Setter Property="Opacity" Value="0.92" />
     </Style>
     <Style Selector="Button.quiet"><Setter Property="Foreground" Value="{DynamicResource Text2Brush}" /></Style>
+    <!-- a word that leads to a page -->
+    <Style Selector="Button.link"><Setter Property="Padding" Value="3,0" /></Style>
+    <Style Selector="Button.link:pointerover TextBlock"><Setter Property="TextDecorations" Value="Underline" /></Style>
     <!-- the tabs of the selected mod: a word with a line under the one that shows -->
     <Style Selector="Button.tab">
       <Setter Property="Height" Value="30" />

@@ -3,11 +3,14 @@ using System.Reflection;
 using System.Runtime.Loader;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Gdimm.Core;
 using Gdimm.Plugins;
 
@@ -30,15 +33,20 @@ public sealed class PluginRuntime(MainWindow window, Manager manager)
     }
 
     readonly Dictionary<string, Loaded> _loaded = [];
+    readonly HashSet<string> _ran = [];
+
+    /// <summary>Whether a plugin's code was loaded since the manager was started: a timer or thread it didn't stop itself can still be going, switched off or not.</summary>
+    public bool RanSinceStart(string id) => _ran.Contains(id);
 
     /// <summary>Takes in plugins that were added since. One that is already running keeps running as it is: see Restart.</summary>
     public void Reload()
     {
         foreach (var info in manager.Plugins())
         {
-            if (_loaded.ContainsKey(info.Id)) continue;
+            if (_loaded.ContainsKey(info.Id) || manager.PluginOff(info.Id)) continue;
             var loaded = new Loaded { Info = info };
             _loaded[info.Id] = loaded;
+            _ran.Add(info.Id);
             try
             {
                 loaded.Instance = PluginCode.Load(info);
@@ -54,18 +62,18 @@ public sealed class PluginRuntime(MainWindow window, Manager manager)
 
     /// <summary>
     /// What differs between a plugin that is running and what is installed: another build of it was added since
-    /// (Newer), or it was removed. null when what runs is what is installed. The player sees it as a yellow sign
-    /// until the plugin is started afresh.
+    /// (Newer), or it was removed or switched off (Gone). null when what runs is what is installed. The player sees it
+    /// as a yellow sign until the plugin is started afresh.
     /// </summary>
-    public (PluginInfo? Newer, bool Removed)? Waiting(string id)
+    public (PluginInfo? Newer, bool Gone)? Waiting(string id)
     {
         if (!_loaded.TryGetValue(id, out var running)) return null;
-        if (manager.Plugins().FirstOrDefault(p => p.Id == id) is not { } installed) return (null, true);
+        if (manager.Plugins().FirstOrDefault(p => p.Id == id) is not { } installed || manager.PluginOff(id)) return (null, true);
         // the version counts too: two releases can have the same library and differ in what they say about themselves
         return installed.ContentId != running.Info.ContentId || !installed.Version.Equals(running.Info.Version) ? (installed, false) : null;
     }
 
-    /// <summary>The plugins that run in another build than the one installed, or run though they were removed.</summary>
+    /// <summary>The plugins that run in another build than the one installed, or run though they were removed or switched off.</summary>
     public IReadOnlyList<Loaded> AllWaiting => [.. _loaded.Values.Where(l => Waiting(l.Info.Id) is not null)];
 
     /// <summary>The plugin is in the middle of something: a button of its is still working, or a window of its is open.</summary>
@@ -75,7 +83,7 @@ public sealed class PluginRuntime(MainWindow window, Manager manager)
     /// Starts a plugin afresh from the files that are installed now: its pages are made again the next time its game
     /// shows. The one that ran is told (Dispose, where it has one) and then no longer asked for anything; what it was
     /// in the middle of ends by itself, and what the player had typed into its pages is gone. A plugin that was
-    /// removed is simply gone after this.
+    /// removed or switched off is simply gone after this.
     /// </summary>
     public void Restart(string id)
     {
@@ -679,12 +687,61 @@ public partial class MainWindow
     string? WaitingWords(PluginRuntime.Loaded loaded) => _plugins.Waiting(loaded.Info.Id) switch
     {
         null => null,
-        { Removed: true } when _manager.StrayPlugins().Any(s => s.Plugin.Id == loaded.Info.Id) => $"The files of {loaded.Info.Name} were changed since you added it, so they aren't loaded (Settings has more). What is running is the build from before.",
-        { Removed: true } => $"{loaded.Info.Name} was removed, but it is still running.",
+        { Gone: true } when _manager.StrayPlugins().Any(s => s.Plugin.Id == loaded.Info.Id) => $"The files of {loaded.Info.Name} were changed since you added it, so they aren't loaded (Settings has more). What is running is the build from before.",
+        { Gone: true } when _manager.PluginOff(loaded.Info.Id) => $"{loaded.Info.Name} is switched off, but it is still running.",
+        { Gone: true } => $"{loaded.Info.Name} was removed, but it is still running.",
         { Newer: { } newer } when newer.Version.Equals(loaded.Info.Version) => $"Another build of {loaded.Info.Name} {newer.Version} is installed, but the old one is still running.",
         { Newer: { } newer } => $"{loaded.Info.Name} {newer.Version} is installed, but {loaded.Info.Version} is still running.",
         _ => null,
     };
+
+    /// <summary>What the player can do about that, said where the plugin's page isn't the one that shows.</summary>
+    string WaitingStep(PluginRuntime.Loaded loaded) => _plugins.Waiting(loaded.Info.Id) is { Gone: true } ? " Close its pages on its page, or under Settings." : " Reload it on its page.";
+
+    /// <summary>
+    /// Switches a plugin on or off, from the list under a game's mods or from Settings. One that is off is stopped at once, as one
+    /// that is removed is, unless it is in the middle of something: then it runs on until its pages are closed or the manager is.
+    /// </summary>
+    void SwitchPlugin(PluginInfo plugin, bool on, ToggleButton at)
+    {
+        var id = plugin.Id;
+        if (_applying)
+        {
+            Say("Mods are being applied. Switch plugins when that is done.");      // it may be building their files right now
+            Render();
+            return;
+        }
+        _manager.SwitchPlugin(id, on);
+        _notice = null;
+        if (on) _plugins.Reload();
+        else if (!_plugins.Busy(id))
+        {
+            _plugins.Restart(id);
+            if (_pluginId == id) _pluginPage = 0;
+        }
+        LoadGame();
+        // the switch moves first, and the page follows when it has arrived. Whoever works with the keyboard stays on the switch
+        var (focus, ring) = (at.IsFocused, at.Classes.Contains(":focus-visible"));
+        DispatcherTimer.RunOnce(() =>
+        {
+            RefreshMods();
+            Say(_plugins.Get(id) is not { } running ? $"{plugin.Name} is switched off." : WaitingWords(running)
+                ?? (running.Error is { } error ? $"{plugin.Name} couldn't be started: {error}" : $"{plugin.Name} is switched on."));
+            if (focus) Dispatcher.UIThread.Post(() => MainHost.GetVisualDescendants().OfType<ToggleButton>().FirstOrDefault(t => Equals(t.Tag, SwitchTag(id)))
+                ?.Focus(ring ? NavigationMethod.Tab : NavigationMethod.Unspecified), DispatcherPriority.Loaded);
+        }, TimeSpan.FromMilliseconds(150));
+    }
+
+    static string SwitchTag(string pluginId) => "plugin:" + pluginId;
+
+    ToggleButton PluginSwitch(PluginInfo plugin)
+    {
+        var on = !_manager.PluginOff(plugin.Id);
+        ToggleButton? toggle = null;
+        toggle = Ui.Switch(on, now => SwitchPlugin(plugin, now, toggle!), on ? "Switch off. Its pages go, and mods that need it can't be applied until it is on again" : "Switch on");
+        toggle.Tag = SwitchTag(plugin.Id);
+        return toggle;
+    }
 
     /// <summary>
     /// Puts the installed build of a plugin in the running one's place, without the manager being started again.
@@ -699,12 +756,12 @@ public partial class MainWindow
         if (_pluginId == id)
         {
             _pluginPage = 0;
-            if (now is null && _page == "plugin") _page = "mods";      // it was removed: its pages are gone, its game is still there
+            if (now is null && _page == "plugin") _page = "mods";      // it was removed or switched off: its pages are gone, its game is still there
         }
         LoadGame();
         Render();
         if (!say) return;
-        Say(now is null ? $"{name} is gone." : now.Error is { } error ? $"{name} couldn't be started: {error}" : $"{name} {now.Info.Version} is running now.");
+        Say(now is null ? _manager.PluginOff(id) ? $"{name} is switched off." : $"{name} is gone." : now.Error is { } error ? $"{name} couldn't be started: {error}" : $"{name} {now.Info.Version} is running now.");
     }
 
     /// <summary>
@@ -718,7 +775,7 @@ public partial class MainWindow
     {
         if (WaitingWords(loaded) is not { } words) return null;
         var id = loaded.Info.Id;
-        var removed = _plugins.Waiting(id) is { Removed: true };
+        var removed = _plugins.Waiting(id) is { Gone: true };
         var text = Ui.Column(0, Ui.Text(words, "b"),
             Ui.Text(removed ? "Until its pages are closed, they are still here." : "Until it is reloaded, this page is the old one's. Reloading starts the plugin afresh: what was typed into its pages is lost.", "cap"));
         return Ui.Info("warn", "warn", text, Ui.Btn(removed ? "Close its pages" : "Reload plugin", removed ? "x" : "refresh", "accent", () => ReloadPlugin(id)));

@@ -53,6 +53,9 @@ static class Program
                                                use, the newest, the one before it and pinned ones are always kept
           gdimm-cli cleanup [GAME]             delete the older versions that are over the limit now. Shows them and asks first
           gdimm-cli remove GAME ID [VERSION]   take a mod out of the list: all of it, or one version
+          gdimm-cli plugins                    the plugins that are added, and which are switched off
+          gdimm-cli plugins on|off ID...       switch plugins on or off. One that is off isn't loaded: it has no pages, and
+                                               mods that need it can't be applied. Its data and its updates stay
           gdimm-cli folder GAME [DIR|auto]     say where a game is, when Steam doesn't know it
           gdimm-cli same GAME GAME             two entries are one game under different ids: show their mods together
           gdimm-cli separate ID                take that back (ID as "gdimm-cli games" shows it, like game:lotr-bfme2)
@@ -85,7 +88,6 @@ static class Program
           gdimm-cli delta ORIGINAL MODIFIED -o FILE   the difference between two versions of a file, for a "delta" step
           gdimm-cli sha256 FILE...             hashes for a patch step's "expect"
           gdimm-cli feed DIR [--base-url URL]  write feed.json for a folder of released files, for the mods' "updates" address
-          gdimm-cli plugins                    the plugins that are added
           gdimm-cli steam                      every Steam game found on this PC, with its number and build
           gdimm-cli known                      the ids we have agreed on for games (games.json); pack checks against them
           gdimm-cli version                    which version of gdimm-cli this is
@@ -221,7 +223,8 @@ static class Program
                 }
                 case "list": return List(manager, args);
                 case "plugins":
-                    foreach (var plugin in manager.Plugins()) Console.WriteLine($"{plugin.Id,-28} {plugin.Version,-12} {plugin.Name}  (for {plugin.Game.Name})");
+                    if (args.Count > 0) return SwitchPlugins(manager, args);
+                    foreach (var plugin in manager.Plugins()) Console.WriteLine($"{plugin.Id,-28} {plugin.Version,-12} {plugin.Name}  (for {plugin.Game.Name}){(manager.PluginOff(plugin.Id) ? "  switched off" : "")}");
                     if (manager.Plugins().Count == 0) Console.WriteLine("No plugins.");
                     foreach (var stray in manager.StrayPlugins())
                         Console.WriteLine($"{stray.Plugin.Id,-28} {stray.Plugin.Version,-12} {stray.Plugin.Name}  ({stray.Message})\n" +
@@ -362,6 +365,28 @@ static class Program
     }
 
     // ---- players
+
+    static int SwitchPlugins(Manager manager, List<string> args)
+    {
+        if (args[0] is not ("on" or "off") || args.Count < 2) throw new GdimmException("usage: gdimm-cli plugins [on|off ID...]");
+        var on = args[0] == "on";
+        var plugins = new List<PluginInfo>();
+        // all of them are looked up first: a mistyped id changes nothing
+        foreach (var id in args.Skip(1))
+            plugins.Add(manager.Plugins().FirstOrDefault(p => p.Id == id)
+                ?? throw new GdimmException(manager.StrayPlugins().FirstOrDefault(s => s.Plugin.Id == id) is { } stray ? $"The plugin '{id}' was {stray.Message}. 'gdimm-cli plugins' has more." : $"There is no plugin '{id}'. 'gdimm-cli plugins' lists them."));
+        foreach (var plugin in plugins)
+        {
+            if (manager.PluginOff(plugin.Id) != on)
+            {
+                Console.WriteLine($"{plugin.Name} is already {(on ? "on" : "off")}.");
+                continue;
+            }
+            if (!_dryRun) manager.SwitchPlugin(plugin.Id, on);
+            Console.WriteLine($"{plugin.Name} {(_dryRun ? "would be" : "is")} switched {(on ? "on" : "off. Mods that need it can't be applied until it is on again. A manager window that is open stops it when you switch to it")}.");
+        }
+        return 0;
+    }
 
     static int Games(Manager manager)
     {

@@ -20,7 +20,7 @@ public partial class MainWindow
 {
     // the parts of the page that change while the player works in it, so the rest (the search box, the box for a friend's code) stays as it is
     ContentControl _heroTitle = new(), _heroMeta = new(), _heroActions = new(), _heroCodes = new(), _fpResult = new(),
-        _filterHost = new(), _headHost = new(), _rowsHost = new(), _paneHost = new(), _underHost = new();
+        _filterHost = new(), _headHost = new(), _rowsHost = new(), _paneHost = new(), _pluginsHost = new(), _underHost = new();
     Border _fpHint = new();
     Border? _pane;
     Grid? _split;
@@ -41,7 +41,7 @@ public partial class MainWindow
     {
         // a page that is drawn again gets holders of its own: the old page still has the old ones
         (_heroTitle, _heroMeta, _heroActions, _heroCodes, _fpResult) = (new(), new(), new(), new(), new());
-        (_filterHost, _headHost, _rowsHost, _paneHost, _underHost) = (new(), new(), new(), new(), new());
+        (_filterHost, _headHost, _rowsHost, _paneHost, _pluginsHost, _underHost) = (new(), new(), new(), new(), new(), new());
         (_pane, _split, _paneScroll, _paneMod) = (null, null, null, null);
         if (_game is null)
         {
@@ -73,7 +73,7 @@ public partial class MainWindow
         tools.Children.Add(_filterHost);
         var list = Ui.Card(Ui.Column(0, tools, _headHost, _rowsHost), round: true);
         list.ClipToBounds = true;
-        var left = Ui.Column(0, list, _underHost);
+        var left = Ui.Column(0, list, _pluginsHost, _underHost);
 
         // the selected mod. It stays in view while the list is scrolled, and scrolls by itself when it is longer than the window
         _paneHost.Margin = new Thickness(0, 14, 0, 16);
@@ -113,6 +113,7 @@ public partial class MainWindow
                 _listNarrow = narrow;
                 _headHost.Content = ListHead();
                 _rowsHost.Content = ModRows();
+                _pluginsHost.Content = PluginRows(game);
             }
             Stick();
         };
@@ -134,6 +135,7 @@ public partial class MainWindow
         _headHost.Content = ListHead();
         _rowsHost.Content = ModRows();
         ShowPane();
+        _pluginsHost.Content = PluginRows(game);
         _underHost.Content = UnderList(game);
     }
 
@@ -838,6 +840,84 @@ public partial class MainWindow
         return list;
     }
 
+    /// <summary>
+    /// Under the mods: the plugins for this game, in rows with the columns of the list above. They run without being asked, so they
+    /// are seen and switched here too, and not only under Settings. Null for a game with none.
+    /// </summary>
+    Control? PluginRows(GameInfo game)
+    {
+        var plugins = _manager.PluginsFor(game.Game.Key);
+        var strays = _manager.StrayPlugins().Where(s => _manager.Canon(s.Plugin.Game.Key) == game.Game.Key).ToList();
+        if (plugins.Count + strays.Count == 0) return null;
+        var pages = _plugins.PagesFor(game).ToLookup(p => p.Plugin.Id);
+        var list = new StackPanel();
+        void Row(PluginInfo plugin, Control? toggle, Control under, string? state, string? tip, bool warn = false)
+        {
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(ColumnsNow) };
+            void Cell(int column, Control control)
+            {
+                control.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(control, column);
+                grid.Children.Add(control);
+            }
+            if (toggle is not null) Cell(0, toggle.With(t => t.HorizontalAlignment = HorizontalAlignment.Center));
+            var name = new Grid { ColumnDefinitions = new ColumnDefinitions("22,*"), RowDefinitions = new RowDefinitions("Auto,Auto"), Background = Brushes.Transparent };
+            name.Children.Add(Ui.Icon("plug", 14, "softc").With(i => i.HorizontalAlignment = HorizontalAlignment.Left));
+            var title = Ui.Text(plugin.Name, "dimoff", wrap: false);
+            Grid.SetColumn(title, 1);
+            Grid.SetColumn(under, 1);
+            Grid.SetRow(under, 1);
+            name.Children.Add(title);
+            name.Children.Add(under);
+            if (plugin.Description.Length > 0) ToolTip.SetTip(title, plugin.Description);
+            Cell(1, name.Margin(0, 6, 12, 6));
+            var version = _listNarrow ? 2 : 3;
+            Cell(version, Ui.Text(plugin.Version.ToString(), "cap", wrap: false).With(t => ToolTip.SetTip(t, plugin.Version.ToString())));
+            if (state is not null) Cell(version + 1, Ui.Text(state, warn ? "small warn" : "small t3").With(t => ToolTip.SetTip(t, tip)));
+            var row = new Border { Child = grid };
+            row.Classes.Add("row");
+            if (_manager.PluginOff(plugin.Id) || toggle is null) row.Classes.Add("off");
+            if (list.Children.Count == 0) row.BorderThickness = default;      // the card's own frame is the line above it
+            list.Children.Add(row);
+        }
+        static Button Link(string text, string tip, Action click)
+        {
+            var link = new Button { Content = Ui.Text(text, "small accent", wrap: false), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(-3, 0, 9, 0) };      // the word itself stands under the name
+            link.Classes.Add("bare");
+            link.Classes.Add("link");
+            ToolTip.SetTip(link, tip);
+            link.Click += (_, _) => click();
+            return link;
+        }
+        foreach (var plugin in plugins)
+        {
+            var id = plugin.Id;
+            var (off, running) = (_manager.PluginOff(id), _plugins.Get(id));
+            var its = pages[id].ToList();
+            Control under;
+            if (its.Count > 0)
+            {
+                var links = new WrapPanel();
+                foreach (var (_, index, page) in its) links.Children.Add(Link(page.Title, "Opens this page of the plugin", () => OpenPluginPage(id, index)));
+                under = links;
+            }
+            else under = Ui.Text(off || running?.Error is not null ? plugin.Description.ReplaceLineEndings(" ")
+                : running?.Instance is Gdimm.Plugins.IFileMaker or Gdimm.Plugins.IFileBuilder ? "Makes files for mods"
+                : game.Context is null ? "Its pages are here when the game is found" : "Has no pages", "small t3", wrap: false);
+            var waits = running is null ? null : WaitingWords(running);
+            var (state, tip) = off ? waits is null ? ("Switched off", _plugins.RanSinceStart(plugin.Id) ? "It isn't called any more, and its pages are gone. It ran since the manager was started: to be sure that nothing of it still does, start the manager again." : "It isn't loaded: none of its code runs") : ("Stops when its pages are closed, or at the next start", waits)
+                : waits is not null ? (its.Count > 0 ? "A newer build waits: reload it on its page" : "A newer build waits: reload it under Settings", waits)
+                : running?.Error is { } error ? ("Couldn't be started", error) : default((string?, string?));
+            Row(plugin, PluginSwitch(plugin), under, state, tip, warn: !off && state is not null || waits is not null);
+        }
+        foreach (var stray in strays)
+            Row(stray.Plugin, null, Link("Add or remove it under Settings", "Opens the Settings, where the plugins are listed", () => Go("options")),
+                stray.Changed ? "Changed since you added it: not loaded" : "Not added by you: not loaded", stray.Folder);
+        var card = Ui.Card(list, round: true);
+        card.ClipToBounds = true;
+        return Ui.Column(0, Ui.Text("Plugins", "small t3").Margin(12, 14, 12, 4), card);
+    }
+
     void Select(string id)
     {
         if (_sel == id) return;
@@ -1057,7 +1137,7 @@ public partial class MainWindow
             foreach (var requirement in m.RequiresPlugins)
             {
                 var plugin = _manager.PluginsFor(key).FirstOrDefault(p => p.Id == requirement.Id);
-                wrap.Children.Add(Ui.Text($"the plugin {plugin?.Name ?? requirement.Id}{(requirement.Range is null ? "" : " " + requirement.Range.ToString().Replace(">=", "≥ "))}", "t3").Margin(0, 0, 5, 0));
+                wrap.Children.Add(Ui.Text($"the plugin {plugin?.Name ?? requirement.Id}{(requirement.Range is null ? "" : " " + requirement.Range.ToString().Replace(">=", "≥ "))}{(plugin is not null && _manager.PluginOff(plugin.Id) ? " (switched off)" : "")}", "t3").Margin(0, 0, 5, 0));
             }
             needs = wrap;
         }

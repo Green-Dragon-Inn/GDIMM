@@ -314,6 +314,12 @@ The decisions in it:
   review replayed it with the released 0.9.0: the planted one waits under Settings for a yes, the real
   one beside it is loaded). The list of places can't be complete: a program whose own settings name a
   command to run is reachable where it isn't on it.
+- **A plugin can be switched off** (0.9.2, `plugins_off` in config.json, by id). Its code runs without
+  being asked: when its game is opened, and whenever a plan is worked out for a mod that uses it. So the
+  player has to be able to stop it without losing its data, keys and update source, and from where the
+  game's mods are: a game's plugins are listed under them. The plugin stays in `Manager.Plugins()`; what
+  runs code asks `PluginOff` first. A mod that needs it is blocked with a message of its own, not as if
+  the plugin were missing.
 - **A plugin describes its page; the manager draws it.** The API is sections of texts, inputs,
   buttons and tables, not the window toolkit. Every plugin looks like the manager in both themes, a
   plugin doesn't break when the manager's window is rebuilt (this one has been, twice), and the API

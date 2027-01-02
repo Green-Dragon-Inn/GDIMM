@@ -318,7 +318,8 @@ public partial class MainWindow
             var by = plugin.Authors.Count > 0 ? " · by " + string.Join(", ", plugin.Authors) : "";
             // this build is installed and an older one is still running: the row says so until it is reloaded
             var waits = _plugins.Get(id) is { } running ? WaitingWords(running) : null;
-            if (waits is not null) state ??= waits + " Reload it to use the new one.";
+            var off = _manager.PluginOff(id);
+            if (waits is not null) state ??= waits + (off ? " It stops when its pages are closed, or at the next start." : " Reload it to use the new one.");
             var remove = Ui.Btn("Remove", "trash", click: async () =>
                 {
                     if (!await Confirm("Remove the plugin?", $"{plugin.Name} is taken out of the manager. What it made (its saves, its settings) stays where it is.", "Remove")) return;
@@ -334,9 +335,10 @@ public partial class MainWindow
                     }
                     Render();
                 });
-            Control controls = waits is null ? remove
-                : Ui.Row(8, Ui.Pill("Needs a reload", "warn", "warn", waits), Ui.Btn("Reload", "refresh", "accent", () => ReloadPlugin(id)), remove);
-            var row = Ui.SetRow($"{plugin.Name} {plugin.Version}", state ?? $"For {plugin.Game.Name}{by}. {plugin.Description}", controls,
+            Control controls = waits is null ? Ui.Row(12, PluginSwitch(plugin), remove)
+                : off ? Ui.Row(12, PluginSwitch(plugin), Ui.Btn("Close its pages", "x", "accent", () => ReloadPlugin(id)), remove)
+                : Ui.Row(12, PluginSwitch(plugin), Ui.Pill("Needs a reload", "warn", "warn", waits), Ui.Btn("Reload", "refresh", "accent", () => ReloadPlugin(id)), remove);
+            var row = Ui.SetRow($"{plugin.Name} {plugin.Version}", state ?? $"{(off ? _plugins.RanSinceStart(plugin.Id) ? "Switched off: it isn't called any more. To be sure that nothing of it still runs, start the manager again. " : "Switched off: it isn't loaded. " : "")}For {plugin.Game.Name}{by}. {plugin.Description}", controls,
                 _adv ? $"{plugin.Id} · build {plugin.ContentId} · {plugin.Location}" : null);
             page.Children.Add(row);
         }

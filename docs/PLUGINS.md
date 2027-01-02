@@ -447,8 +447,13 @@ as your next version. [Signing your releases](PACKAGING.md#signing-your-releases
 A friend adds the file like a mod (drops it on the window, or `gdimm-cli add`). The plugin's game then
 has its pages under it in the list on the left. A new plugin works at once. So does a newer version
 of one that is running: the manager starts it afresh in the old one's place, without being started
-again itself. Its pages are made again, so what was typed into them is gone. Plugins are listed, and
-removed, under Settings.
+again itself. Its pages are made again, so what was typed into them is gone.
+
+A game's plugins are listed under its mods, with links to their pages and a switch, and all plugins are
+under Settings, where they are removed. A plugin that is switched off isn't loaded: its pages are gone,
+and mods that need it can't be applied until it is on again. What such a mod has in the game already
+stays. The plugin keeps its data and is still offered newer versions, and an update doesn't switch it
+on. On the command line: `gdimm-cli plugins off ID` and `on ID`.
 
 When the old one is in the middle of something at that moment (a button of its is still working, a
 window of its is open), it is left alone: its page then has a yellow note with a "Reload plugin" button,
@@ -464,6 +469,13 @@ keep goes into its data folder.
 **If your plugin keeps something going** (a timer, a thread, a file it holds open), let its class or
 a page implement `IDisposable`. `Dispose` is called on the old one when a newer one takes its place.
 Without it the old one's timer just keeps firing into nothing until the manager is closed.
+
+The same happens when the player switches your plugin off or removes it: `Dispose` is called on the
+pages and the plugin where they have it, and after that nothing of yours is called, not `CreatePages`,
+`Make`, `Plan` or `Build`. If it is in the middle of something when it is switched off, it runs on until
+the player closes its pages or the manager. Switched on again, it is loaded afresh and its pages are
+made anew. A thread or timer that you don't stop in `Dispose` runs on until the manager is closed,
+although the player has switched you off.
 
 ## Making files for mods
 
