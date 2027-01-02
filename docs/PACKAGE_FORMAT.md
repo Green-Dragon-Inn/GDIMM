@@ -513,9 +513,10 @@ want Steam's button to do the same.
 `through` and `env` don't work for a Windows game on Linux; for a loader's DLL there is `dll-override`.
 On Windows `through` has to be an `.exe`.
 
-Arguments that go through Steam may have letters, digits, spaces and `-_+=.,:/@\` in them, and no option
-of Steam's own (`-applaunch`, `-silent`, …): Steam puts them into a command line. This goes for the
-player's values, too.
+Arguments that go through Steam can't be an option of Steam's own (`-applaunch`, `-silent`, …) or an
+address of its (`steam:`), and on Windows can't have `"` or `%` in them. This goes for the player's
+values, too. On Linux any other text arrives as it is (since 0.9.4; 0.9.3 allowed letters, digits,
+spaces and `-_+=.,:/@\` only).
 
 Several mods' arguments stand one after the other: those of a mod that is required first, then by mod
 id. The same list of `args` from two mods is given once. Two mods with different `through` or `program`

@@ -405,8 +405,12 @@ loader there.
 It is an install step and not a key of its own, because the build id is made from the steps: another
 argument is another code. A mod stays data. Only a file in the game's folder is started, looked at where
 it really is, by its whole path, with a list of arguments and no shell. Steam is the one part that isn't
-ours: on Linux it starts games with a shell's command line, and nothing promises that it quotes what it
-was given, so nothing that a shell could read as more than text is passed to it. What a mod's script
+ours: on Linux it starts games with a shell's command line. 0.9.3 passed it letters and little else,
+because nothing promised that it quotes what it is given. Then it was tried with the real client
+(2027-01-01, Valheim, two starts): a space, `;`, `$`, `&`, both quotes, `*`, `|`, `>`, `#`, `!`, `%`,
+a last `\`, `$(…)` and backticks each came to the game as one argument, unchanged; Steam writes every
+argument in single quotes. So since 0.9.4 only Steam's own options and addresses are kept from it.
+Windows' client wasn't tried, and keeps its two refused characters. What a mod's script
 does when the player presses Play is what a mod's DLL could do as well.
 
 ### What an Apply leaves when it goes wrong, and which prefix it was in (0.7.0)

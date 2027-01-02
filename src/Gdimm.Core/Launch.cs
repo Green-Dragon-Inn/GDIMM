@@ -156,8 +156,10 @@ public sealed class Launch
         "forcesteamupdate", "forcepackagedownload", "overridepackageurl", "clientbeta", "clearbeta", "master_ipc_name_override", "fs_log", "fs_logbins", "userchooser", "bigpicture", "tenfoot", "gamepadui", "vrdisable", "vrskip"];
 
     /// <summary>
-    /// Why an argument isn't given to Steam, or null. Steam has no sign for "only the game's from here on", and it puts the arguments into a
-    /// command line: on Linux one that a shell reads. Nothing promises that it quotes them, so only what means itself in a shell goes there.
+    /// Why an argument isn't given to Steam, or null. Steam has no sign for "only the game's from here on", so nothing that it could
+    /// take for an option of its own goes there. On Linux it puts the arguments into a command line that a shell reads, each in single
+    /// quotes: tried with the real client on 2027-01-01 with a space, ; $ &amp; ' " * | &gt; # ! \ % $(…) and `…`, and every one came to the game
+    /// as it was given (0.9.3 had allowed letters and little else, for want of that trial). What Windows' client does was not tried.
     /// </summary>
     static string? NotThroughSteam(string arg, bool shell)
     {
@@ -169,7 +171,7 @@ public sealed class Launch
             if (option.Length < word.Length && (In(SteamsOwn, name) || name.StartsWith("cef-", StringComparison.OrdinalIgnoreCase) || name.StartsWith("steam", StringComparison.OrdinalIgnoreCase)))
                 return $"has '{word}' in it, an option of Steam's own program, and Steam could take it for itself";
         }
-        var bad = shell ? arg.FirstOrDefault(c => !char.IsLetterOrDigit(c) && !" -_+=.,:/@\\".Contains(c)) : arg.FirstOrDefault(c => c is '"' or '%');
+        var bad = shell ? default : arg.FirstOrDefault(c => c is '"' or '%');
         return bad == default ? null : $"has the character {bad} in it, and Steam starts a game with a command line in which that could mean something else";
     }
 

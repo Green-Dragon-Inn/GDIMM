@@ -565,8 +565,8 @@ Don't tell players to paste launch options. Say it in the mod, and GDIMM's Play 
              { "op": "launch", "args": ["-mod", "Mods/My"] } ]
 ```
 
-If the game takes a path from its own folder, write it like that and not with `{game}`: it is shorter,
-and a game folder with an unusual name can't get in the way.
+If the game takes a path from its own folder, write it like that and not with `{game}`: it is shorter
+and the same on every PC.
 
 **BepInEx in a game's Linux version.** Its start script has to run before the game:
 

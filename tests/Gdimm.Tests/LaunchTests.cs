@@ -308,13 +308,17 @@ public class LaunchTests
         if (!OnLinux) return;
         using var pc = new Pc(folder: "SomeGame");
         pc.Add("m.one", $"[ {Step(Args("-who", "{setting.who}"))} ]", TextSetting);
-        foreach (var bad in new[] { "$(id)", "a;b", "a&b", "`id`", "a|b", "it's", "\"q\"", "a>b", "#x", "50%", "-applaunch 1", "x -silent", "steam://run/1", "--cef-enable-debugging", "-login=me" })
+        foreach (var bad in new[] { "-applaunch 1", "x -silent", "steam://run/1", "--cef-enable-debugging", "-login=me" })
         {
             pc.Manager.SetSetting(pc.Key, "m.one", "who", bad);
             Assert.Contains("with which the game has to be started", pc.Blocked("m.one"));
         }
-        pc.Manager.SetSetting(pc.Key, "m.one", "who", "two words, Zoë");
-        Assert.Equal(["-who", "two words, Zoë"], pc.Apply("m.one").Args);
+        // Steam's client puts each argument into single quotes for its shell: tried with the real one, 2027-01-01
+        foreach (var fine in new[] { "two words, Zoë", "$(id)", "a;b", "a&b", "`id`", "a|b", "it's", "\"q\"", "a>b", "#x", "50%", "end\\" })
+        {
+            pc.Manager.SetSetting(pc.Key, "m.one", "who", fine);
+            Assert.Equal(["-who", fine], pc.Apply("m.one").Args);
+        }
     }
 
     [Fact]
@@ -427,8 +431,7 @@ public class LaunchTests
     [InlineData("\"env\": { \"A\": \"1\" }", "\"when\": { \"platform\": [\"linux\", \"proton\"] }", "can't be for \"proton\"")]
     [InlineData("\"through\": \"{game}/start.exe\"", Linux, "is a program for Windows")]
     [InlineData("\"through\": \"{game}/readme.txt\"", Linux, "doesn't look like a program")]
-    [InlineData("\"args\": [\"-a\", \"$(id)\"]", "", "has the character $")]
-    [InlineData("\"args\": [\"-a\", \"x;y\"]", "", "has the character ;")]
+    [InlineData("\"args\": [\"-a\", \"-shutdown\"]", "", "an option of Steam's own program")]
     [InlineData("\"args\": [\"-applaunch\", \"1\"]", "", "an option of Steam's own program")]
     [InlineData("\"args\": [\"--silent\"]", "", "an option of Steam's own program")]
     [InlineData("\"args\": [\"x -shutdown\"]", "", "an option of Steam's own program")]
@@ -445,8 +448,8 @@ public class LaunchTests
     public void AValueTheMakerGivesASettingIsLookedAtToo()
     {
         using var pc = new Pc();
-        Assert.Contains("has the character $", Refusal(pc, Step(Args("-n={setting.who}")), TextSetting.Replace("\"me\"", "\"$(id)\"")));
-        Assert.Contains("has the character ;", Refusal(pc, Step(Args("{setting.c}")), """ "settings": [ { "id": "c", "label": "C", "type": "choice", "default": "a", "choices": ["a", "b;c"] } ] """));
+        Assert.Contains("an option of Steam's own program", Refusal(pc, Step(Args("{setting.who}")), TextSetting.Replace("\"me\"", "\"-silent\"")));
+        Assert.Contains("an address of Steam's", Refusal(pc, Step(Args("{setting.c}")), """ "settings": [ { "id": "c", "label": "C", "type": "choice", "default": "a", "choices": ["a", "steam://run/1"] } ] """));
     }
 
     [Fact]
@@ -472,8 +475,8 @@ public class LaunchTests
         const string fine = """[ { "op": "launch", "args": ["fine"] } ]""";
         using (var pc = new Pc())
         {
-            pc.AddForged("m.shell", fine, $"[ {Step(Args("$(id)"))} ]");
-            Assert.Contains("has the character $", pc.Blocked("m.shell"));
+            pc.AddForged("m.shell", fine, $"[ {Step(Args("-applaunch"))} ]");
+            Assert.Contains("an option of Steam's own program", pc.Blocked("m.shell"));
             pc.AddForged("m.gone", fine, $"[ {Step("\"through\": \"{game}/nothing.sh\"")} ]");
             Assert.Contains("there is no such file", pc.Blocked("m.gone"));
         }
