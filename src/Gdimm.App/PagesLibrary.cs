@@ -165,7 +165,7 @@ public partial class MainWindow
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         if (game.Context is null) actions.Children.Add(Ui.Btn("Select folder", "folder", "accent", async () => await ChooseGameFolder(game), game.WhyNot));
-        else if (Manager.PlayAddress(game) is not null) actions.Children.Add(Ui.Btn("Play", "play", "accent", () => Play(game), "Starts the game through Steam, as it is now", fill: true));
+        else if (CanPlay(game)) actions.Children.Add(Ui.Btn("Play", "play", "accent", () => Play(game), _manager.LaunchOf(game) is { Any: true } launch ? launch.Words : "Starts the game through Steam, as it is now", fill: true));
         else if (_pretendSteam is not null && Manager.RunBySteam(game)) actions.Children.Add(NoPlay(""));
         actions.Children.Add(Ui.Btn("Manage mods", click: () => PickGame(key)));
         var foot = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };

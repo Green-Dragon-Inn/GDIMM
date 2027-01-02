@@ -33,10 +33,30 @@ public sealed class PluginRuntime(MainWindow window, Manager manager)
     }
 
     readonly Dictionary<string, Loaded> _loaded = [];
-    readonly HashSet<string> _ran = [];
 
-    /// <summary>Whether a plugin's code was loaded since the manager was started: a timer or thread it didn't stop itself can still be going, switched off or not.</summary>
-    public bool RanSinceStart(string id) => _ran.Contains(id);
+    /// <summary>
+    /// What a plugin is doing, for its row under the mods and under Settings, and a sentence more about it. Not for one that
+    /// couldn't be started or that waits for a reload: those say so themselves.
+    /// </summary>
+    public (string Words, string Tip) Status(string id)
+    {
+        var end = PluginCode.End(id);
+        if (manager.PluginOff(id)) return end switch
+        {
+            PluginCode.Ended.NeverRan => ("Switched off", "It wasn't loaded since the manager was started: none of its code runs."),
+            PluginCode.Ended.Looking => ("Switched off, stopping", "It isn't called any more. In a few seconds it is known whether all of it has stopped."),
+            PluginCode.Ended.Gone => ("Switched off: stopped", "None of its code is in memory any more, so no timer or thread of it can be running."),
+            _ => ("Switched off, but something of it may still run", "It isn't called any more, but it left something behind, such as a timer or a thread. That ends at the latest when the manager is closed."),
+        };
+        var (words, tip) = PluginCode.AtWork(id) ? ("Working", "It is making files for a mod right now.")
+            : Busy(id) ? ("Working", "A button of its is still at work, or a window of its is open.")
+            : _loaded.GetValueOrDefault(id)?.Pages is null ? ("Not started", "It makes its pages when its game is opened.")
+            : ("Idle", "The manager isn't waiting for anything it does. A plugin can keep a timer of its own going, which isn't seen here.");
+        return end == PluginCode.Ended.Left ? (words + ". An old copy of it may still run", tip + " The copy that ran before left something behind, such as a timer or a thread. That ends at the latest when the manager is closed.") : (words, tip);
+    }
+
+    /// <summary>A plugin is at work now, so what its row says changes before long.</summary>
+    public bool AnyWorking => _loaded.Keys.Any(id => Busy(id) || PluginCode.AtWork(id));
 
     /// <summary>Takes in plugins that were added since. One that is already running keeps running as it is: see Restart.</summary>
     public void Reload()
@@ -46,7 +66,6 @@ public sealed class PluginRuntime(MainWindow window, Manager manager)
             if (_loaded.ContainsKey(info.Id) || manager.PluginOff(info.Id)) continue;
             var loaded = new Loaded { Info = info };
             _loaded[info.Id] = loaded;
-            _ran.Add(info.Id);
             try
             {
                 loaded.Instance = PluginCode.Load(info);
@@ -98,6 +117,9 @@ public sealed class PluginRuntime(MainWindow window, Manager manager)
             {
                 ErrorLog.Plugin(old.Info, "being stopped", e);
             }
+            // whoever still has the old one's host (a page that was drawn, a task of the plugin's) doesn't keep the plugin with it
+            old.Host?.LetGo();
+            (old.Instance, old.Pages, old.Host) = (null, null, null);
         }
         PluginCode.Forget(id);
         Reload();
@@ -142,8 +164,17 @@ public sealed class PluginHost(MainWindow window, Manager manager, PluginRuntime
     Func<View>? _dialogBuild;
     bool _refreshQueued, _asked;
 
+    int _working;
     /// <summary>How many of the plugin's buttons are still doing their work.</summary>
-    internal int Working;
+    internal int Working
+    {
+        get => _working;
+        set
+        {
+            _working = value;
+            window.ShowPluginStates();
+        }
+    }
     /// <summary>In the middle of something: not the moment to put a newer build in its place unasked.</summary>
     public bool Busy => Working > 0 || _dialog is not null;
 
@@ -298,8 +329,18 @@ public sealed class PluginHost(MainWindow window, Manager manager, PluginRuntime
         opened.Closed += (_, _) =>
         {
             if (_dialog == opened) _dialog = null;
+            window.ShowPluginStates();
         };
         opened.ShowDialog(window);
+        window.ShowPluginStates();
+    }
+
+    /// <summary>The plugin was stopped: nothing of its is kept here.</summary>
+    internal void LetGo()
+    {
+        CloseDialog();
+        _dialogSurface = null;
+        window.LetGoOf(this);
     }
 
     public void CloseDialog()
@@ -683,6 +724,79 @@ public partial class MainWindow
     Notice? _drawingFailed;
     int _surfacePage;
 
+    /// <summary>The old plugin's page was drawn last: the window keeps it for the next time it is brought up to date.</summary>
+    internal void LetGoOf(PluginHost host)
+    {
+        if (_surfaceHost == host) (_surface, _surfaceHost) = (null, null);
+    }
+
+    /// <summary>The texts on the page that shows which say what a plugin is doing, and what stands after the words there.</summary>
+    readonly Dictionary<string, (TextBlock Text, string After)> _stateTexts = [];
+    readonly DispatcherTimer _stateTimer = new();
+    int _statesSince;
+    /// <summary>Plugins that were removed, by id, until it is known whether they have stopped.</summary>
+    readonly Dictionary<string, string> _removed = [];
+
+    /// <summary>From here on the text follows what the plugin is doing.</summary>
+    void Follows(TextBlock text, string id, string after = "")
+    {
+        _stateTexts[id] = (text, after);
+        ToolTip.SetTip(text, _plugins.Status(id).Tip);
+    }
+
+    /// <summary>
+    /// Brings the plugins' states up to date where they show. While one is at work or may still be stopping, that is done
+    /// again every second, and now and then for as long as something of a stopped one is there; else there is no timer.
+    /// </summary>
+    internal void ShowPluginStates()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(ShowPluginStates);
+            return;
+        }
+        var shown = false;      // the details beside the list say the same words, as they were when they were drawn
+        foreach (var (id, (text, after)) in _stateTexts)
+        {
+            var (words, tip) = _plugins.Status(id);
+            shown |= text.Text != words + after && _page == "mods" && _selPlugin is not null && Path.GetFileName(_selPlugin) == id;
+            text.Text = words + after;
+            ToolTip.SetTip(text, tip);
+        }
+        if (shown) ShowPane();
+        var left = PluginCode.NotGone;
+        foreach (var (id, name) in _removed.ToList())
+        {
+            var end = PluginCode.End(id);
+            if (end == PluginCode.Ended.Looking) continue;
+            _removed.Remove(id);
+            if (end == PluginCode.Ended.Left) Say($"{name} was removed, but something of it may still run. That ends at the latest when the manager is closed.");
+        }
+        var soon = _applying || _plugins.AnyWorking || left.Any(p => p.End == PluginCode.Ended.Looking);
+        if (!soon && left.Count == 0)
+        {
+            _stateTimer.Stop();
+            return;
+        }
+        var every = TimeSpan.FromSeconds(soon ? 1 : 15);
+        if (_stateTimer.IsEnabled && _stateTimer.Interval == every) return;
+        _stateTimer.Stop();
+        _stateTimer.Interval = every;
+        _stateTimer.Start();
+    }
+
+    async void LookAtPlugins()
+    {
+        // what is only left over is looked for every 15 seconds, however often the rest is
+        var left = PluginCode.NotGone;
+        if (left.Any(p => p.End == PluginCode.Ended.Looking) || left.Count > 0 && (_statesSince += (int)_stateTimer.Interval.TotalSeconds) >= 15)
+        {
+            _statesSince = 0;
+            await Task.Run(PluginCode.Look);      // it takes some hundredths of a second, and a plugin's finalizer as long as it likes
+        }
+        ShowPluginStates();
+    }
+
     /// <summary>In words, what differs between a plugin that runs and what is installed: for its page, the Settings, and the line at the bottom.</summary>
     string? WaitingWords(PluginRuntime.Loaded loaded) => _plugins.Waiting(loaded.Info.Id) switch
     {
@@ -753,6 +867,7 @@ public partial class MainWindow
         _plugins.Restart(id);
         if (_page == "plugin" && _pluginId == id) _notice = null;      // the old one said it
         var now = _plugins.Get(id);
+        if (now is null && !_manager.PluginOff(id)) _removed[id] = name;
         if (_pluginId == id)
         {
             _pluginPage = 0;
@@ -878,7 +993,7 @@ public partial class MainWindow
         {
             left.Children.Add(DrawingFailed(info, e));
         }
-        var pane = Ui.Card(PluginPane(loaded), round: true);
+        var pane = Ui.Card(PluginPane(info, loaded).Margin(0, 14, 0, 16), round: true);
         pane.VerticalAlignment = VerticalAlignment.Top;
         var split = new Grid { ColumnDefinitions = new ColumnDefinitions("*"), RowDefinitions = new RowDefinitions("Auto,Auto") };
         split.Children.Add(left);
@@ -903,17 +1018,20 @@ public partial class MainWindow
     /// <summary>
     /// What a plugin is, in parts with names, like the details of a mod: what it is for, its version and who made it,
     /// and under "Technical details" what the manager knows it by. It used to be one line under the page's title.
+    /// It stands beside the plugin's own page, and beside the game's mods while the plugin is selected there.
     /// </summary>
-    Control PluginPane(PluginRuntime.Loaded loaded)
+    /// <param name="running">null for one that isn't loaded: then only what its plugin.json says is shown, and nothing is loaded to know more</param>
+    /// <param name="stray">when it isn't the plugin that was added: what is known of that one is not said of this one</param>
+    /// <param name="note">something to say before the rest</param>
+    Control PluginPane(PluginInfo info, PluginRuntime.Loaded? running, StrayPlugin? stray = null, Control? note = null)
     {
-        var info = loaded.Info;
         var folder = Directory.Exists(info.Location) ? info.Location : System.IO.Path.GetDirectoryName(info.Location)!;
-        var pane = new StackPanel { Margin = new Thickness(0, 14, 0, 16) };
+        var pane = new StackPanel();
 
         var head = new DockPanel { Margin = new Thickness(16, 0) };
         var buttons = Ui.Row(8,
             Ui.Btn(null, "folder", "ghost sm", () => OpenFolder(folder), "Show the plugin's files in their folder"),
-            Ui.Btn(null, "refresh", "ghost sm", () => ReloadPlugin(info.Id), "Reload the plugin: reads its files again and starts it afresh. What was typed into its pages is lost."));
+            Ui.Btn(null, "refresh", "ghost sm", () => ReloadPlugin(info.Id), "Reload the plugin: reads its files again and starts it afresh. What was typed into its pages is lost.").With(b => b.IsVisible = running is not null));
         buttons.VerticalAlignment = VerticalAlignment.Top;
         DockPanel.SetDock(buttons, Dock.Right);
         head.Children.Add(buttons);
@@ -925,22 +1043,23 @@ public partial class MainWindow
 
         var about = new StackPanel { Margin = new Thickness(16, 0) };
         if (info.Description.Length > 0) about.Children.Add(Ui.Text(info.Description, "t2"));
+        if (note is not null) about.Children.Add(note);
         var size = info.Files.Values.Sum(f => f.Size);
-        var pages = loaded.Pages?.Count ?? 0;
-        about.Children.Add(Ui.Kv(false,
+        about.Children.Add(Ui.Kv(false, [
             ("Version", info.Version.ToString()),
             ("For", info.Game.Name),
-            ("Pages", pages == 0 ? "none" : string.Join(", ", loaded.Pages!.Select(p => p.Title))),
+            // which pages it has is only known once it made them
+            .. running?.Pages is { } pages ? [("Pages", pages.Count == 0 ? "none" : string.Join(", ", pages.Select(p => p.Title)))] : Array.Empty<(string, string)>(),
             ("Needs", info.MinManager is { } min ? $"GDIMM {min} or newer" : "Any version of GDIMM"),
-            ("Size", Ui.Size(size))).Margin(0, 14, 0, 0));
+            ("Size", Ui.Size(size))]).Margin(0, 14, 0, 0));
         if (HomepageRow(info.Homepage) is { Length: > 0 } home) about.Children.Add(Ui.Kv(home).Margin(0, 7, 0, 0));
-        if (loaded.Instance is Gdimm.Plugins.IFileMaker maker && maker.Makes.Count > 0)
+        if (running?.Instance is Gdimm.Plugins.IFileMaker maker && maker.Makes.Count > 0)
         {
             about.Children.Add(Ui.Sec("Makes for mods"));
             about.Children.Add(Ui.Text("Files that have to fit one of the game's own, made again whenever a mod changes that one.", "small t3"));
             about.Children.Add(Ui.Bullets(maker.Makes.Select(m => (m, false)), small: true).Margin(0, 6, 0, 0));
         }
-        if (loaded.Instance is Gdimm.Plugins.IFileBuilder builder && builder.Builds.Count > 0)
+        if (running?.Instance is Gdimm.Plugins.IFileBuilder builder && builder.Builds.Count > 0)
         {
             about.Children.Add(Ui.Sec("Builds for mods"));
             about.Children.Add(Ui.Text("Takes the files that mods give it and puts them into the game's own data files.", "small t3"));
@@ -953,8 +1072,8 @@ public partial class MainWindow
             ("Library", info.AssemblyFile),
             ("Class", info.TypeName),
             ("Files", info.Files.Count.ToString()),
-            ("Signature", _manager.SignatureOf(info)),
-            ("Updates", info.Updates ?? _manager.SourceOf("plugin", info.Id, info.Game.Key) ?? "no address given")));
+            ("Signature", stray is null ? _manager.SignatureOf(info) : stray.Signature),
+            ("Updates", info.Updates ?? (stray is null ? _manager.SourceOf("plugin", info.Id, info.Game.Key) : null) ?? "no address given")));
         about.Children.Add(PathLine(folder, "Where the plugin's files are").Margin(0, 10, 0, 0));
         pane.Children.Add(about);
         return pane;

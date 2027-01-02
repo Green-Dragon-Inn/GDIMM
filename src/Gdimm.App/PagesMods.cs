@@ -8,6 +8,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Gdimm.Core;
 
 namespace Gdimm.App;
@@ -126,6 +127,7 @@ public partial class MainWindow
     {
         if (_game is not { } game) return;
         if (_sel is null || _mods.All(m => m.Id != _sel)) _sel = _mods.FirstOrDefault()?.Id;
+        if (_selPlugin is not null && PluginsHere(game).All(p => p.Plugin.Location != _selPlugin)) _selPlugin = null;
         _heroTitle.Content = HeroTitle(game);
         _heroMeta.Content = HeroMeta(game);
         _heroActions.Content = HeroActions(game);
@@ -134,8 +136,8 @@ public partial class MainWindow
         _filterHost.Content = FilterBox();
         _headHost.Content = ListHead();
         _rowsHost.Content = ModRows();
+        _pluginsHost.Content = PluginRows(game);      // before the details: a plugin that was just switched on makes its pages here
         ShowPane();
-        _pluginsHost.Content = PluginRows(game);
         _underHost.Content = UnderList(game);
     }
 
@@ -242,9 +244,14 @@ public partial class MainWindow
         return Pending ? "pending" : "applied";
     }
 
-    /// <summary>For a game without mods in it that isn't quite the normal game: what mods that are out have left.</summary>
-    Border? LeftPill(GameInfo game) => _manager.LeftIn(game) is not { Count: > 0 } left ? null
-        : Ui.Pill("No mods in the game", null, "info", "Not quite the normal game: of mods that are out there is still\n" + string.Join("\n", left.Take(10)) + (left.Count > 10 ? $"\nand {left.Count - 10} more" : ""));
+    /// <summary>For a game without mods in it that isn't quite the normal game: what mods that are out have left, and files that the game loads and no mod brought.</summary>
+    Border? LeftPill(GameInfo game)
+    {
+        var (left, loose) = (_manager.LeftIn(game), _manager.LooseIn(game));
+        if (left.Count == 0 && loose is null) return null;
+        var still = left.Count == 0 ? "" : "of mods that are out there is still\n" + string.Join("\n", left.Take(10)) + (left.Count > 10 ? $"\nand {left.Count - 10} more" : "");
+        return Ui.Pill("No mods in the game", null, "info", "Not quite the normal game: " + string.Join("\n", new[] { still, loose?.Text ?? "" }.Where(t => t.Length > 0)));
+    }
 
     Control HeroTitle(GameInfo game)
     {
@@ -299,15 +306,40 @@ public partial class MainWindow
                     ? PathLine(prefix, "The Wine prefix the game runs in")
                     : Ui.Fact("folder", Ui.Text("Wine prefix: not known", "small t3", wrap: false)));
         }
+        if (game.Context is not null && StartLine(game) is { } start) meta.Children.Add(start);
         return meta;
+    }
+
+    /// <summary>What Play does differently while mods in the game ask for it, and the way to have the same from Steam's own button. null when none does.</summary>
+    Control? StartLine(GameInfo game)
+    {
+        var launch = _manager.LaunchOf(game);
+        if (launch.Unknown.Count > 0)
+            return Ui.Fact("info", Ui.Text($"{launch.Unknown[0]} is in the game in a build that isn’t in your list any more: apply again, or Play doesn’t know what it needs.", "small t3", wrap: false));
+        if (!launch.Any) return null;
+        var (words, all) = launch.Problems.Count > 0 ? (launch.Problems[0].Message, launch.Problems[0].Message) : (launch.Short, launch.Words);
+        var line = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), HorizontalAlignment = HorizontalAlignment.Left };
+        line.Children.Add(Ui.Fact("info", Ui.Text(words, "small t3", wrap: false).With(t => ToolTip.SetTip(t, all))));
+        if (launch.SteamOption is not { } option) return line;
+        var copy = Ui.Btn(null, "copy", "ghost mini", async () =>
+        {
+            if (Clipboard is null) return;
+            await Clipboard.SetTextAsync(option);
+            Say("Copied. In Steam: the game’s Properties, General, Launch options. Take it out again there when the mods go.");
+        }, $"Copy this for the game’s launch options in Steam, if you want Steam’s own Play button to do the same. GDIMM never changes those itself.\n{option}");
+        copy.Content = Ui.Icon("copy", 13);
+        copy.Margin = new Thickness(4, 0, 0, 0);
+        Grid.SetColumn(copy, 1);
+        line.Children.Add(copy);
+        return line;
     }
 
     Control HeroActions(GameInfo game)
     {
         var actions = Ui.Row(6);
         if (game.Context is null) actions.Children.Add(Ui.Btn("Select folder", "folder", "accent big", async () => await ChooseGameFolder(game), game.WhyNot));
-        else if (Manager.PlayAddress(game) is not null)
-            actions.Children.Add(Ui.Btn("Play", "play", "accent big", () => Play(game), Pending ? "Starts the game as it is now: your changes are not applied yet" : "Starts the game through Steam", fill: true));
+        else if (CanPlay(game))
+            actions.Children.Add(Ui.Btn("Play", "play", "accent big", () => Play(game), Pending ? "Starts the game as it is now: your changes are not applied yet" : _manager.LaunchOf(game) is { Any: true } launch ? launch.Words : "Starts the game through Steam", fill: true));
         else if (_pretendSteam is not null && Manager.RunBySteam(game)) actions.Children.Add(NoPlay("big"));
         actions.Children.Add(MoreButton(game, onPage: true));
         return actions;
@@ -410,9 +442,11 @@ public partial class MainWindow
         if (Fingerprint.ParseReport(text) is { } theirs)
         {
             var differences = Fingerprint.Compare(mine, theirs, _plan?.Held, mod => _manager.SettingsShown(_game!.Game.Key, mod));
+            var personal = Fingerprint.ComparePersonal(mine, theirs, mod => _manager.SettingsShown(_game!.Game.Key, mod));
+            if (differences.Count == 0 && personal.Count > 0) details = Ui.Bullets(personal.Select(d => (d, false)), small: true);
             if (differences.Count == 0) return theirs.All == Fingerprint.OfAll(mine) ? Ui.Pill("All mods the same", "ok", "check") : Ui.Pill("Same multiplayer mods", "ok", "check");
             details = Ui.Column(6, Ui.Rich(true, $"Theirs is {theirs.Fingerprint}.", " What differs:").With(t => t.Classes.Add("small")),
-                Ui.Bullets(differences.Select(d => (d, false)), small: true));
+                Ui.Bullets(differences.Concat(personal).Select(d => (d, false)), small: true));
             return Ui.Pill("Not the same", "warn", "warn");
         }
         if (Fingerprint.ParseCode(text) is not { } their) return Ui.Text("A code looks like 4F62-58BE.", "small t3", wrap: false);
@@ -454,7 +488,7 @@ public partial class MainWindow
     {
         if (waiting.Count == 0) return _plan?.Summary() ?? "";
         if (_mods.All(m => !m.Enabled) && waiting.All(w => w.Kind == "off")) return _plan is { Stays.Count: > 0 } keeps
-            ? $"Every mod comes out. {(keeps.Stays.Count == 1 ? "1 file that was changed since stays." : $"{keeps.Stays.Count} files that were changed since stay.")}" : "Every mod comes out: Apply makes it the normal game again.";
+            ? $"Every mod comes out. {(keeps.Stays.Count == 1 ? "1 file that was changed since stays." : $"{keeps.Stays.Count} files that were changed since stay.")}" : _plan is { Loose: not null } ? "Every mod comes out. Files that no mod brought stay." : "Every mod comes out: Apply makes it the normal game again.";
         if (waiting.Count <= 3) return string.Join(" · ", waiting.Select(w => $"{w.Mod.Manifest.Name} {w.Kind}"));
         var (on, off) = (waiting.Count(w => w.Kind == "on"), waiting.Count(w => w.Kind == "off"));
         var held = waiting.Count(w => w.Kind == "held");
@@ -534,7 +568,7 @@ public partial class MainWindow
                 var buttons = new List<Control>(Cancels());
                 if (remarks > 0) buttons.Add(ShowsDetails());
                 buttons.AddRange(Anyway(detailsToo: true));
-                if (Manager.PlayAddress(game) is not null) buttons.Add(Ui.Btn("Apply and play", click: async () => await Apply(thenPlay: true), tip: "Applies, then starts the game"));
+                if (CanPlay(game, _plan?.Launch)) buttons.Add(Ui.Btn("Apply and play", click: async () => await Apply(thenPlay: true), tip: "Applies, then starts the game"));
                 buttons.Add(Ui.Btn("Apply", classes: "accent", click: async () => await Apply(), tip: "Makes the game match your choices").With(b =>
                 {
                     b.MinWidth = 88;
@@ -660,6 +694,7 @@ public partial class MainWindow
             foreach (var banner in SameGameBanners()) all.Children.Add(banner);
             return all;
         }
+        if (_plan?.Loose is { } loose) all.Children.Add(Ui.Fact("info", Ui.Text(loose.Text, "cap")).Margin(2, 0, 0, _adv ? 8 : 0));
         if (!_adv) return all;
         if (_plan is not null && _manager.State(game.Context) is var state)
         {
@@ -824,12 +859,13 @@ public partial class MainWindow
                 Cell(Ui.Text(Ui.Size(mod.Package.InstalledSize), "cap", wrap: false), right: true);
                 Cell(Ui.Text(mod.Package.InstalledFiles.ToString(), "cap", wrap: false), right: true);
             }
-            var mark = new Border { IsVisible = _sel == id };
+            var selected = _sel == id && _selPlugin is null;
+            var mark = new Border { IsVisible = selected };
             mark.Classes.Add("mark");
             mark.Classes.Add("tall");
             var row = new Border { Child = new Panel { Children = { grid, mark } }, Tag = id };
             row.Classes.Add("row");
-            if (_sel == id) row.Classes.Add("selected");
+            if (selected) row.Classes.Add("selected");
             if (!mod.Enabled) row.Classes.Add("off");
             row.PointerPressed += (_, e) =>
             {
@@ -840,15 +876,18 @@ public partial class MainWindow
         return list;
     }
 
+    /// <summary>The plugins for this game as they are listed under its mods: those that were added, then those that weren't or were changed since.</summary>
+    List<(PluginInfo Plugin, StrayPlugin? Stray)> PluginsHere(GameInfo game) =>
+        [.. _manager.PluginsFor(game.Game.Key).Select(p => (p, (StrayPlugin?)null)), .. _manager.StrayPlugins().Where(s => _manager.Canon(s.Plugin.Game.Key) == game.Game.Key).Select(s => (s.Plugin, (StrayPlugin?)s))];
+
     /// <summary>
     /// Under the mods: the plugins for this game, in rows with the columns of the list above. They run without being asked, so they
     /// are seen and switched here too, and not only under Settings. Null for a game with none.
     /// </summary>
     Control? PluginRows(GameInfo game)
     {
-        var plugins = _manager.PluginsFor(game.Game.Key);
-        var strays = _manager.StrayPlugins().Where(s => _manager.Canon(s.Plugin.Game.Key) == game.Game.Key).ToList();
-        if (plugins.Count + strays.Count == 0) return null;
+        var here = PluginsHere(game);
+        if (here.Count == 0) return null;
         var pages = _plugins.PagesFor(game).ToLookup(p => p.Plugin.Id);
         var list = new StackPanel();
         void Row(PluginInfo plugin, Control? toggle, Control under, string? state, string? tip, bool warn = false)
@@ -873,9 +912,22 @@ public partial class MainWindow
             Cell(1, name.Margin(0, 6, 12, 6));
             var version = _listNarrow ? 2 : 3;
             Cell(version, Ui.Text(plugin.Version.ToString(), "cap", wrap: false).With(t => ToolTip.SetTip(t, plugin.Version.ToString())));
-            if (state is not null) Cell(version + 1, Ui.Text(state, warn ? "small warn" : "small t3").With(t => ToolTip.SetTip(t, tip)));
-            var row = new Border { Child = grid };
+            if (state is not null) Cell(version + 1, Ui.Text(state, warn ? "small warn" : "small t3").With(t =>
+            {
+                ToolTip.SetTip(t, tip);
+                if (tip is null) Follows(t, plugin.Id);      // it changes by itself
+            }));
+            var selected = _selPlugin == plugin.Location;
+            var mark = new Border { IsVisible = selected };
+            mark.Classes.Add("mark");
+            mark.Classes.Add("tall");
+            var row = new Border { Child = new Panel { Children = { grid, mark } }, Tag = plugin.Location };
             row.Classes.Add("row");
+            if (selected) row.Classes.Add("selected");
+            row.PointerPressed += (_, e) =>
+            {
+                if (e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) SelectPlugin(plugin.Location);
+            };
             if (_manager.PluginOff(plugin.Id) || toggle is null) row.Classes.Add("off");
             if (list.Children.Count == 0) row.BorderThickness = default;      // the card's own frame is the line above it
             list.Children.Add(row);
@@ -889,7 +941,7 @@ public partial class MainWindow
             link.Click += (_, _) => click();
             return link;
         }
-        foreach (var plugin in plugins)
+        foreach (var (plugin, _) in here.Where(p => p.Stray is null))
         {
             var id = plugin.Id;
             var (off, running) = (_manager.PluginOff(id), _plugins.Get(id));
@@ -905,12 +957,11 @@ public partial class MainWindow
                 : running?.Instance is Gdimm.Plugins.IFileMaker or Gdimm.Plugins.IFileBuilder ? "Makes files for mods"
                 : game.Context is null ? "Its pages are here when the game is found" : "Has no pages", "small t3", wrap: false);
             var waits = running is null ? null : WaitingWords(running);
-            var (state, tip) = off ? waits is null ? ("Switched off", _plugins.RanSinceStart(plugin.Id) ? "It isn't called any more, and its pages are gone. It ran since the manager was started: to be sure that nothing of it still does, start the manager again." : "It isn't loaded: none of its code runs") : ("Stops when its pages are closed, or at the next start", waits)
-                : waits is not null ? (its.Count > 0 ? "A newer build waits: reload it on its page" : "A newer build waits: reload it under Settings", waits)
-                : running?.Error is { } error ? ("Couldn't be started", error) : default((string?, string?));
-            Row(plugin, PluginSwitch(plugin), under, state, tip, warn: !off && state is not null || waits is not null);
+            var (state, tip) = waits is not null ? (off ? "Stops when its pages are closed, or at the next start" : its.Count > 0 ? "A newer build waits: reload it on its page" : "A newer build waits: reload it under Settings", waits)
+                : !off && running?.Error is { } error ? ("Couldn't be started", error) : (_plugins.Status(id).Words, default(string?));
+            Row(plugin, PluginSwitch(plugin), under, state, tip, warn: tip is not null);
         }
-        foreach (var stray in strays)
+        foreach (var stray in here.Select(p => p.Stray).OfType<StrayPlugin>())
             Row(stray.Plugin, null, Link("Add or remove it under Settings", "Opens the Settings, where the plugins are listed", () => Go("options")),
                 stray.Changed ? "Changed since you added it: not loaded" : "Not added by you: not loaded", stray.Folder);
         var card = Ui.Card(list, round: true);
@@ -920,13 +971,40 @@ public partial class MainWindow
 
     void Select(string id)
     {
-        if (_sel == id) return;
-        _sel = id;
+        if (_sel == id && _selPlugin is null) return;
+        var fromPlugin = _selPlugin is not null;
+        (_sel, _selPlugin) = (id, null);
         _rowsHost.Content = ModRows();
+        if (fromPlugin && _game is not null) _pluginsHost.Content = PluginRows(_game);
         ShowPane();
     }
 
-    /// <summary>Up and Down walk the list, Space switches the selected mod: when no box or button has the keyboard.</summary>
+    /// <summary>A plugin takes the selection from the mods. Which mod had it is remembered: it has it again when the plugin goes.</summary>
+    void SelectPlugin(string folder)
+    {
+        if (_selPlugin == folder || _game is null) return;
+        var fromMod = _selPlugin is null;
+        _selPlugin = folder;
+        if (fromMod) _rowsHost.Content = ModRows();
+        _pluginsHost.Content = PluginRows(_game);
+        ShowPane();
+    }
+
+    string OffWords(string pluginId) => _plugins.Status(pluginId).Tip;
+
+    /// <summary>Above the details of a plugin in the list: why it doesn't run, or not as it is installed, and what can be done about it.</summary>
+    Control? PluginNote(PluginInfo plugin, StrayPlugin? stray)
+    {
+        static Button Small(string label, Action click) => Ui.Btn(label, classes: "sm", click: click).With(b => b.HorizontalAlignment = HorizontalAlignment.Left);
+        var running = _plugins.Get(plugin.Id);
+        if (stray is not null) return Ui.Note("warn", Ui.Text(stray.Explained, "small"), Small("Open Settings", () => Go("options")));
+        if (running is not null && WaitingWords(running) is { } waits)
+            return Ui.Note("warn", Ui.Text(waits, "small"), Small(_manager.PluginOff(plugin.Id) ? "Close its pages" : "Reload plugin", () => ReloadPlugin(plugin.Id)));
+        if (_manager.PluginOff(plugin.Id)) return Ui.Note(null, Ui.Text($"{_plugins.Status(plugin.Id).Words}. {OffWords(plugin.Id).TrimEnd('.')}. The switch in its row turns it on.", "small"));
+        return running?.Error is { } error ? Ui.Note("crit", Ui.Text($"It couldn't be started: {error}", "small")) : null;
+    }
+
+    /// <summary>Up and Down walk the list and the plugins under it, Space switches what is selected: when no box or button has the keyboard.</summary>
     void OnListKey(object? sender, KeyEventArgs e)
     {
         if (_page != "mods" || _game is null || _shownGame != _game.Game.Key || e.KeyModifiers != KeyModifiers.None) return;
@@ -935,18 +1013,28 @@ public partial class MainWindow
         if (focus is TextBox or ComboBox or ComboBoxItem or NumericUpDown or MenuItem or KeyPicker) return;
         if (e.Key == Key.Space && focus is Button) return;
         var rows = ShownMods();
-        var at = rows.FindIndex(m => m.Id == _sel);
+        var plugins = PluginsHere(_game);
+        var at = _selPlugin is null ? rows.FindIndex(m => m.Id == _sel) : plugins.FindIndex(p => p.Plugin.Location == _selPlugin) is >= 0 and var p ? rows.Count + p : -1;
         if (e.Key == Key.Space)
         {
             if (at < 0) return;
             e.Handled = true;
+            if (at >= rows.Count)
+            {
+                // one that isn't loaded because nobody added it has no switch
+                var tag = SwitchTag(plugins[at - rows.Count].Plugin.Id);
+                if (plugins[at - rows.Count].Stray is null && _pluginsHost.GetVisualDescendants().OfType<ToggleButton>().FirstOrDefault(t => Equals(t.Tag, tag)) is { } its) its.IsChecked = its.IsChecked != true;
+                return;
+            }
             ToggleMod(rows[at].Id, !rows[at].Enabled, at: null);
             return;
         }
-        if (rows.Count == 0) return;
+        if (rows.Count + plugins.Count == 0) return;
         e.Handled = true;
-        Select(rows[Math.Clamp(at + (e.Key == Key.Down ? 1 : -1), 0, rows.Count - 1)].Id);
-        Dispatcher.UIThread.Post(() => (_rowsHost.Content as StackPanel)?.Children.FirstOrDefault(c => Equals(c.Tag, _sel))?.BringIntoView(), DispatcherPriority.Loaded);
+        var to = Math.Clamp(at + (e.Key == Key.Down ? 1 : -1), 0, rows.Count + plugins.Count - 1);
+        if (to < rows.Count) Select(rows[to].Id);
+        else SelectPlugin(plugins[to - rows.Count].Plugin.Location);
+        Dispatcher.UIThread.Post(() => (_selPlugin is null ? _rowsHost : _pluginsHost).GetVisualDescendants().OfType<Border>().FirstOrDefault(c => Equals(c.Tag, _selPlugin ?? _sel))?.BringIntoView(), DispatcherPriority.Loaded);
     }
 
     /// <param name="at">the switch that was clicked: it moves first, and the page follows when it has arrived</param>
@@ -954,7 +1042,7 @@ public partial class MainWindow
     {
         if (_game is null) return;
         var key = _game.Game.Key;
-        _sel = id;
+        (_sel, _selPlugin) = (id, null);
         _notice = null;
         if (on)
         {
@@ -978,7 +1066,7 @@ public partial class MainWindow
         PickGame(game.Game.Key);
         LoadGame();
         RefreshMods();
-        if (game.Context is not null && AppliedNow.Count > 0) Say($"Every mod is switched off. Apply {(_plan is { Stays.Count: > 0 } ? "takes them out" : "makes it the normal game again")}; Cancel puts the switches back.");
+        if (game.Context is not null && AppliedNow.Count > 0) Say($"Every mod is switched off. Apply {(_plan is { Stays.Count: > 0 } or { Loose: not null } ? "takes them out" : "makes it the normal game again")}; Cancel puts the switches back.");
         else Say("Every mod is switched off.");
     }
 
@@ -1000,14 +1088,16 @@ public partial class MainWindow
         RefreshMods();
     }
 
-    // ---- the selected mod
+    // ---- the selected mod, or plugin
 
     void ShowPane()
     {
-        _paneHost.Content = ModPane();
+        var plugin = _selPlugin is null || _game is null ? default : PluginsHere(_game).FirstOrDefault(p => p.Plugin.Location == _selPlugin);
+        _paneHost.Content = plugin.Plugin is null ? ModPane() : PluginPane(plugin.Plugin, plugin.Stray is null ? _plugins.Get(plugin.Plugin.Id) : null, plugin.Stray, PluginNote(plugin.Plugin, plugin.Stray));
         // another mod starts at its top; the same one stays where the player was reading
-        if (_paneMod != _sel && _paneScroll is not null) _paneScroll.Offset = default;
-        _paneMod = _sel;
+        var shown = _selPlugin ?? _sel;
+        if (_paneMod != shown && _paneScroll is not null) _paneScroll.Offset = default;
+        _paneMod = shown;
         Dispatcher.UIThread.Post(Stick, DispatcherPriority.Loaded);
     }
 
@@ -1143,6 +1233,7 @@ public partial class MainWindow
         }
         about.Children.Add(Ui.Kv([
             ("Version", version),
+            .. m.MadeFor is not { } madeFor ? [] : ((string, Control)[])[("Made for", new SelectableTextBlock { Text = madeFor, TextWrapping = TextWrapping.Wrap })],
             ("Who needs it", new SelectableTextBlock { Text = WhoNeeds(m.Multiplayer).Long, TextWrapping = TextWrapping.Wrap }),
             ("Size", new SelectableTextBlock { Text = Ui.Size(mod.Package.InstalledSize) }),
             ("Needs", needs),
@@ -1243,7 +1334,16 @@ public partial class MainWindow
             }
             section = title;
             var value = values[def.Id];
-            var words = Ui.Column(0, Ui.Text(def.Label));
+            // in a mod that only changes one's own game every setting is one's own, and there is nothing to tell apart
+            var personal = def.Personal && m.Multiplayer == Multiplayer.Everyone;
+            Control label = Ui.Text(def.Label);
+            if (personal)
+            {
+                var only = Ui.Row(5, Ui.Icon("person", 12, "dimc"), Ui.Text("only you", "small t3", wrap: false).With(t => t.VerticalAlignment = VerticalAlignment.Center));
+                ToolTip.SetTip(only, "Friends can have another value: it doesn't count in the multiplayer fingerprint");
+                label = new WrapPanel { Children = { label.Margin(0, 0, 9, 0), only } };
+            }
+            var words = Ui.Column(0, label);
             if (!string.IsNullOrEmpty(def.Note)) words.Children.Add(Ui.Text(def.Note, "small t3"));
             if (def.Type == SettingType.Key && keys.FirstOrDefault(o => o.Id != def.Id && values[o.Id] == value) is { } same) words.Children.Add(Ui.Text($"Same key as “{same.Label}”", "small warn"));
             if (value != def.Default) words.Children.Add(Ui.Text($"Changed. Default: {(def.Default.Length == 0 ? "empty" : def.Shown(def.Default))}", "small accent"));
@@ -1287,7 +1387,7 @@ public partial class MainWindow
         var foot = new Border
         {
             Margin = new Thickness(0, 4, 0, 0), Padding = new Thickness(0, 10, 0, 0),
-            Child = Ui.Column(8, Ui.Text("Saved as you go; Apply puts them in the game." + (m.Multiplayer == Multiplayer.Everyone ? " Everyone who plays together needs the same values." : ""), "small t3"), reset),
+            Child = Ui.Column(8, Ui.Text("Saved as you go; Apply puts them in the game." + (m.Multiplayer == Multiplayer.Everyone ? " Everyone who plays together needs the same values" + (m.Settings.Any(d => d.Personal) ? ", but for those marked “only you”." : ".") : ""), "small t3"), reset),
         };
         foot.Classes.Add("line");
         settings.Children.Add(foot);
@@ -1354,7 +1454,8 @@ public partial class MainWindow
         var m = mod.Manifest;
         var files = new StackPanel();
         files.Children.Add(Ui.Sec("What it changes").With(t => t.Margin = new Thickness(0, 2, 0, 6)));
-        files.Children.Add(Ui.Bullets(WhatChanges(mod), small: true));
+        files.Children.Add(m.Install.Count > 0 ? Ui.Bullets(WhatChanges(mod), small: true)
+            : Ui.Text(m.Requires.Count > 0 ? "Nothing by itself: it switches on the mods it needs." : "Nothing.", "small t3"));
 
         var written = WrittenBy(m);
         if (written.Count > 0)
@@ -1477,6 +1578,7 @@ public partial class MainWindow
                 IniOp i => $"Writes its settings into {i.File}",
                 LinesOp { Add.Count: 1 } l => $"Makes sure the line \"{l.Add[0]}\" is in {l.File}",
                 LinesOp l => $"Makes sure {l.Add.Count} lines are in {l.File}",
+                LaunchOp l => $"Needs the game started {l.Words}. GDIMM’s Play does that",
                 DllOverrideOp d => $"On Linux, tells Wine to use the game folder's {string.Join(", ", d.Dlls.Keys.Select(k => k + ".dll"))}",
                 ArchiveOp { Create: true } a => $"Writes {a.File}",
                 ArchiveOp a => $"Changes {a.Replace.Count + a.Add.Count} file{(a.Replace.Count + a.Add.Count == 1 ? "" : "s")} inside {a.File}",

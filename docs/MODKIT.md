@@ -97,6 +97,7 @@ by them too, so the two work on the same list.
 | `GDIMM_HOME` | the folder that has everything the manager keeps for itself: its list of mods and plugins, which are on, the folders chosen for games, the plugins' own folders, `errors.log` |
 | `GDIMM_STEAM_ROOTS` | where Steam is looked for, in place of the real one. Name a folder with nothing in it (it needn't exist) and no Steam game is found. While it is set, the real Steam is never asked to start or check anything, and the places in a mod's `"look_in"` aren't looked in: a game is where `folder` says |
 | `GDIMM_PRETEND_FOLDERS` | a folder that stands for your own ones: `{documents}` is `documents` in it, and so are `appdata`, `localappdata` and `locallow`, and `config` and `data` for a game's Linux version. (A Windows game on Linux has the first four in its prefix.) It counts only together with `GDIMM_STEAM_ROOTS`; by itself it is ignored, and the manager says so. |
+| `GDIMM_PRETEND_STEAM` | a program that is started in place of Steam's own and is given what Steam would be (`-applaunch` …). It counts only together with `GDIMM_STEAM_ROOTS`. For a mod with `through` or `env`, Steam counts as running while the process runs whose number is in `steam.pid` in the pretend Steam folder |
 
 Each leaves something real when it is missing. Without the first you have your real list, with the real
 folders that were chosen in it. Without the second the manager finds your real games. Without the third a

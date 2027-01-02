@@ -230,16 +230,29 @@ public sealed class Package
         {
             if (op is BuildOp build && !Expand(build.From).Any()) yield return $"a build step names '{build.From}', which is not in the package";
             if (op is CopyOp { To.Rel: "" } copy && Files.ContainsKey(copy.From)) yield return $"the copy of the file '{copy.From}' needs a file name to copy to, like {copy.To}{copy.From[(copy.From.LastIndexOf('/') + 1)..]}";
+            // a personal value may end up in an ini key and nowhere else: a line, a file in an archive or what the game is started with is the game itself
+            var texts = op switch
+            {
+                LinesOp lines => lines.Add,
+                ArchiveOp archive => [.. archive.Replace.Concat(archive.Add).Select(e => e.Text ?? "")],
+                LaunchOp launch => [.. launch.Args, .. launch.Env.Values],
+                _ => (IReadOnlyList<string>)[],
+            };
+            foreach (var personal in Manifest.Settings.Where(s => s.Personal && texts.Any(t => t.Contains("{setting." + s.Id + "}", StringComparison.Ordinal))))
+                yield return $"the setting '{personal.Id}' is \"personal\", but a step that isn't an \"ini\" one writes its value. Friends could then have different files and the same multiplayer code: take \"personal\" out of the setting, or set the value with an \"ini\" step";
             foreach (var (id, value) in op.When?.Settings ?? new Dictionary<string, string>())
             {
                 // steps compare with the value as it is stored: anything else is never true
                 var def = Manifest.Settings.First(s => s.Id == id);
                 if (def.Check(value) is { } wrong) yield return $"a step's \"when\" waits for a value that the setting '{id}' never has ({wrong})";
+                else if (def.Personal && op is not IniOp)
+                    yield return $"the setting '{id}' is \"personal\", but whether a step that isn't an \"ini\" one is done depends on it. Friends could then have different files and the same multiplayer code: take \"personal\" out of the setting, or the setting out of that step's \"when\"";
                 else if (def.Normalize(value) != value) yield return $"a step's \"when\" compares the setting '{id}' with '{value}': write the key's code there, \"{def.Normalize(value)}\"";
             }
         }
         foreach (var overwritten in Overwritten()) yield return overwritten;
         foreach (var offLimits in NotForMods()) yield return offLimits;
+        foreach (var launch in Launch.Mistakes(this)) yield return launch;
         foreach (var id in Manifest.Requires.Select(r => r.Id).Concat(Manifest.Conflicts))
             if (!Manifest.IdPattern.IsMatch(id)) yield return $"requires or conflicts names '{id}', which can't be the id of a mod (2-64 of a-z 0-9 . _ -)";
         foreach (var id in Manifest.Overrides)
@@ -317,6 +330,7 @@ public sealed class Package
             IniOp ini => ini.Set.Select(s => s.Value),
             LinesOp lines => lines.Add,
             ArchiveOp archive => archive.Add.Select(e => e.Text).OfType<string>(),
+            LaunchOp launch => launch.Args.Concat(launch.Env.Values),
             _ => [],
         }).ToList();
         var settings = Manifest.Settings.Select(s => s.Id)

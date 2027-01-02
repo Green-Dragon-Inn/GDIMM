@@ -26,7 +26,10 @@ public sealed record EnabledMod(Package Package, IReadOnlyDictionary<string, str
         return result;
     }
 
-    public AppliedMod ToApplied() => new(Id, Manifest.Name, Manifest.Version.ToString(), Package.ContentId, Manifest.Multiplayer, NonDefaultSettings());
+    public AppliedMod ToApplied() => new(Id, Manifest.Name, Manifest.Version.ToString(), Package.ContentId, Manifest.Multiplayer, NonDefaultSettings())
+    {
+        Personal = [.. Manifest.Settings.Where(d => d.Personal && Settings[d.Id] != d.Default).Select(d => d.Id).Order(StringComparer.Ordinal)],
+    };
 }
 
 public enum Severity { Blocking, Warning }
@@ -97,6 +100,8 @@ public sealed class Plan
     public List<Change> Changes { get; } = [];
     public List<string> Notes { get; } = [];
     public List<AppliedMod> NewApplied { get; init; } = [];
+    /// <summary>Files in the folders the game loads everything from that no mod brought. It is the last of the notes, too.</summary>
+    public LooseFiles? Loose { get; internal set; }
     internal List<FileAction> Actions { get; } = [];
     /// <summary>The mods that are switched on and were left out of this plan because a game update changed files they replace.</summary>
     public IReadOnlyList<HeldMod> Held { get; internal set; } = [];
@@ -128,6 +133,8 @@ public sealed class Plan
     /// <summary>The files (by key) that get the permission to run, on Linux.</summary>
     internal HashSet<string> Executables { get; } = new(StringComparer.Ordinal);
     internal bool AppliedChanged { get; set; }
+    /// <summary>How the game is started from here once this is applied. null: no mod says anything about it.</summary>
+    public Launch? Launch { get; internal set; }
     /// <summary>The parts of mods that are left out because the game's own file is another version (only_if_crc), by mod.</summary>
     internal List<(string ModId, string Part)> LeftOut { get; } = [];
     /// <summary>What two mods brought differently and the ranking or an "overrides" settled.</summary>
@@ -301,7 +308,7 @@ public static class Planner
         return true;
     }
 
-    static string Render(string template, EnabledMod mod) =>
+    internal static string Render(string template, EnabledMod mod) =>
         Regex.Replace(template, @"\{setting\.([A-Za-z0-9_]+)\}", m =>
         {
             var def = mod.Manifest.Settings.First(s => s.Id == m.Groups[1].Value);
@@ -309,7 +316,7 @@ public static class Planner
         });
 
     /// <summary>Mods in the order they are put in: what a mod needs comes before it, otherwise by id.</summary>
-    static List<EnabledMod> Order(IReadOnlyList<EnabledMod> enabled)
+    internal static List<EnabledMod> Order(IReadOnlyList<EnabledMod> enabled)
     {
         var byId = enabled.ToDictionary(m => m.Id, StringComparer.Ordinal);
         var ordered = new List<EnabledMod>();
@@ -1366,6 +1373,11 @@ public static class Planner
         plan.Notes.AddRange(plan.Settled.Select(s => s.Note));
         plan.Notes.AddRange(Libraries.SameName([.. chains.Values.SelectMany(c => c.Steps.OfType<Put>().GroupBy(p => p.Mod.Id).Select(g => (c.Target, g.Last().Mod, g.Last().File)))]));
         PlanOverrides(ctx, state, plan, overrides, byId);
+        if (Launch.Of(ctx, mods, plan.OffLimits, (file, path) => finals.TryGetValue(file.Key, out var final) ? final.Content is not Absent : File.Exists(path)) is { Any: true } launch)
+        {
+            plan.Launch = launch;
+            plan.Problems.AddRange(launch.Problems);
+        }
         Describe(plan, mods, chains, gifts, plugins);
         DescribeOrder(plan, state, chains, finals, byId);
         static (string, string, string, string, string) Known(AppliedMod a) =>

@@ -240,7 +240,13 @@ public static class Ui
     {
         var toggle = new ToggleButton { IsChecked = on, VerticalAlignment = VerticalAlignment.Center, Theme = Application.Current!.FindResource("SwitchTheme") as ControlTheme };
         toggle.IsCheckedChanged += (_, _) => changed(toggle.IsChecked == true);
-        if (tip is not null) ToolTip.SetTip(toggle, tip);
+        if (tip is not null)
+        {
+            ToolTip.SetTip(toggle, tip);
+            // beside it: under it the tip lay on the next row's switch and took the click that was meant for that
+            ToolTip.SetPlacement(toggle, PlacementMode.Right);
+            ToolTip.SetHorizontalOffset(toggle, 8);
+        }
         return toggle;
     }
 

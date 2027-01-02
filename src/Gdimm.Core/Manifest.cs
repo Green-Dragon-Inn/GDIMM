@@ -36,6 +36,9 @@ public sealed record SettingDef(
     string Id, string Label, SettingType Type, string Default, long? Min, long? Max,
     IReadOnlyList<SettingChoice> Choices, string? Note, string TrueText, string FalseText, bool KeyAsName = false, string Section = "")
 {
+    /// <summary>It is the player's own (a hotkey, a UI scale) and may differ between friends: it doesn't count in the multiplayer fingerprint.</summary>
+    public bool Personal { get; init; }
+
     /// <summary>The value as the manager stores it: a key becomes its key code, whatever way it was written.</summary>
     public string Normalize(string value) => Type == SettingType.Key && KeyNames.TryParse(value, out var code) ? code.ToString() : value;
 
@@ -165,6 +168,9 @@ public sealed record BytePatch(long Offset, byte[] Old, byte[] New, string? Name
 /// <summary>Find a byte pattern ("0f 84 ?? ?? 00 00", ?? is any byte) and overwrite it ("eb 56 ?? ?? 90 90", ?? keeps the byte).</summary>
 public sealed record FindPatch(string Pattern, string Replace, int Occurrences, string? Name);
 
+/// <summary>A folder that the game, or a mod loader in it, loads everything from. Only: the names of the files that count ("*.dll"); none: every file.</summary>
+public sealed record LoadsFrom(TargetPath In, IReadOnlyList<string> Only);
+
 /// <summary>A text that comes with the mod for the player to read in the manager: a readme, a list of what each cheat does.</summary>
 public sealed record DocRef(string Title, string File);
 
@@ -243,6 +249,9 @@ public sealed class Manifest
     /// <summary>The mods whose files, archive entries and settings this one's are used over, when both bring them (a patch that makes mods fit together).</summary>
     public IReadOnlyList<string> Overrides { get; init; } = [];
     public ModVersion? MinManager { get; init; }
+    /// <summary>The version of the game it was made for, as people say it: "0.219.14 (Ashlands)". It decides nothing.</summary>
+    public string? MadeFor { get; init; }
+    public IReadOnlyList<LoadsFrom> LoadsFrom { get; init; } = [];
     public required IReadOnlyList<SettingDef> Settings { get; init; }
     public required IReadOnlyList<Op> Install { get; init; }
     public IReadOnlyList<DocRef> Docs { get; init; } = [];
@@ -287,6 +296,8 @@ public sealed class Manifest
             Uses(manifest.Install.Any(op => op is LinesOp), "a \"lines\" step", "0.8.0");
             Uses(manifest.Install.Any(op => op is DeltaOp { Patches.Count: > 1 }), "a delta step with several patches", "0.8.0");
             Uses(manifest.Overrides.Count > 0, "\"overrides\"", "0.8.0");
+            Uses(manifest.Settings.Any(s => s.Personal), "\"personal\" in a setting", "0.9.3");
+            Uses(manifest.Install.Any(op => op is LaunchOp), "a \"launch\" step", Launch.Since);
             if (newest is var (what, since) && (manifest.MinManager is null || manifest.MinManager < ModVersion.Parse(since)))
                 reader.Error("min_manager", $"the mod uses {what}, which GDIMM has since {since}. Say so: \"min_manager\": \"{since}\"");
         }
@@ -434,6 +445,9 @@ public sealed class Manifest
             var updates = Str(root, "updates", "");
             if (updates is not null && !Uri.TryCreate(updates, UriKind.Absolute, out _)) Error("updates", "must be the full address of a feed file, like https://example.org/mods/feed.json");
 
+            var madeFor = Str(root, "made_for", "") is { } said && Clean(said) is { Length: > 0 } words ? words : null;
+            var loadsFrom = ReadLoadsFrom(root);
+
             if (Errors.Count > 0 || version is null || game is null) return null;
             string? commit = null;
             if (root["build"] is JsonObject build) commit = Str(build, "commit", "build.");
@@ -448,7 +462,7 @@ public sealed class Manifest
                 SourceCommit = commit,
                 Game = game, Multiplayer = multiplayer, Requires = requires, RequiresPlugins = requiresPlugins,
                 Conflicts = StrList(root, "conflicts", ""), Overrides = StrList(root, "overrides", ""),
-                MinManager = minManager, Settings = settings, Install = install, Docs = docs, Updates = updates, Json = root,
+                MinManager = minManager, MadeFor = madeFor, LoadsFrom = loadsFrom, Settings = settings, Install = install, Docs = docs, Updates = updates, Json = root,
             };
         }
 
@@ -492,6 +506,37 @@ public sealed class Manifest
                 else lookIn.Add(place.Trim().Replace('\\', '/'));
             }
             return new GameRef(key, appId, gameName, probes, StrList(g, "tested_builds", "game.")) { Icon = Picture("icon"), Banner = Picture("banner"), LookIn = lookIn };
+        }
+
+        List<LoadsFrom> ReadLoadsFrom(JsonObject root)
+        {
+            var list = new List<LoadsFrom>();
+            if (root["loads_from"] is null) return list;
+            if (root["loads_from"] is not JsonArray arr)
+            {
+                Error("loads_from", "must be a list");
+                return list;
+            }
+            for (var i = 0; i < arr.Count; i++)
+            {
+                var where = $"loads_from[{i}]";
+                string? folder;
+                List<string> only = [];
+                if (arr[i] is JsonValue v && v.TryGetValue<string>(out var plain)) folder = plain;
+                else if (arr[i] is JsonObject o)
+                {
+                    folder = Str(o, "in", where + ".", required: true);
+                    only = StrList(o, "only", where + ".");
+                    foreach (var name in only.Where(n => n.Length == 0 || n.Contains('/') || n.Contains('\\'))) Error(where + ".only", $"'{name}' must be the name of a file, like \"*.dll\" (* is any text)");
+                }
+                else
+                {
+                    Error(where, "must be a folder like \"{game}/BepInEx/plugins\", or { \"in\": ..., \"only\": [\"*.dll\"] }");
+                    continue;
+                }
+                if (folder is not null && Try(where, () => TargetPath.Parse(folder)) is { } target) list.Add(new LoadsFrom(target, only));
+            }
+            return list;
         }
 
         List<Requirement> ReadRequires(JsonObject root, string key, string what)
@@ -572,7 +617,10 @@ public sealed class Manifest
                 var writeAs = Str(o, "write", where);
                 if (writeAs is not (null or "code" or "name")) Error(where + "write", "must be \"code\" (the Windows key code, like 119) or \"name\" (like F8)");
                 var def = new SettingDef(id, Str(o, "label", where) ?? id, type, Scalar(o["default"]), Num("min"), Num("max"), choices,
-                    Str(o, "note", where), Str(o, "true", where) ?? "1", Str(o, "false", where) ?? "0", writeAs == "name", Str(o, "section", where) ?? "");
+                    Str(o, "note", where), Str(o, "true", where) ?? "1", Str(o, "false", where) ?? "0", writeAs == "name", Str(o, "section", where) ?? "")
+                {
+                    Personal = o["personal"] is JsonValue pv && pv.TryGetValue<bool>(out var personal) && personal,
+                };
                 def = def with { Default = def.Normalize(def.Default) };
                 if (o["default"] is not null && def.Check(def.Default) is { } problem) Error(where + "default", problem);
                 list.Add(def);
@@ -630,7 +678,7 @@ public sealed class Manifest
             var ops = new List<Op>();
             if (root["install"] is not JsonArray arr)
             {
-                Error("install", "is missing: the list of steps that put the mod into the game");
+                Error("install", "is missing: the list of steps that put the mod into the game" + (root["requires"] is JsonArray { Count: > 0 } ? ". A mod that only switches on the ones it requires says \"install\": []" : ""));
                 return ops;
             }
             for (var i = 0; i < arr.Count; i++)
@@ -887,8 +935,11 @@ public sealed class Manifest
                         ops.Add(new DllOverrideOp(dlls, when));
                         break;
                     }
+                    case "launch":
+                        if (Launch.Read(this, o, where, settings, when) is { } launch) ops.Add(launch);
+                        break;
                     case var other:
-                        Error(where + "op", $"'{other}' is not a step this manager knows (copy, remove, patch, delta, ini, lines, archive, derive, build, dll-override)");
+                        Error(where + "op", $"'{other}' is not a step this manager knows (copy, remove, patch, delta, ini, lines, archive, derive, build, dll-override, launch)");
                         break;
                 }
             }

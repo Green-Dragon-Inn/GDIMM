@@ -18,10 +18,10 @@ public static class Fingerprint
     public const string AllLabel = "Fingerprint (All Mods)";
     public const string MultiplayerLabel = "Fingerprint (Multiplayer)";
 
-    /// <summary>The multiplayer one: only the mods that every player needs, and those that change files of such a mod.</summary>
-    public static string Of(IEnumerable<AppliedMod> applied) => Code(applied.Where(a => a.Counts));
+    /// <summary>The multiplayer one: only the mods that every player needs, and those that change files of such a mod. Without the settings that are the player's own.</summary>
+    public static string Of(IEnumerable<AppliedMod> applied) => Code(applied.Where(a => a.Counts).Select(a => a.Shared));
 
-    /// <summary>Every mod in the game. The same as the multiplayer one when every mod is one that everyone needs.</summary>
+    /// <summary>Every mod in the game. The same as the multiplayer one when every mod is one that everyone needs, and no personal setting is changed.</summary>
     public static string OfAll(IEnumerable<AppliedMod> applied) => Code(applied);
 
     static string Code(IEnumerable<AppliedMod> applied)
@@ -87,6 +87,7 @@ public static class Fingerprint
     /// <summary>What the report says about a mod under its line. ParseReport reads these again.</summary>
     internal static IEnumerable<string> Details(AppliedMod mod) =>
     [
+        .. mod.Personal.Count == 0 ? [] : (string[])[$"personal, doesn't have to be the same: {string.Join(',', mod.Personal)}"],
         .. mod.Plugins.Select(p => $"files made by the plugin {p.Id} {p.Version} [{p.Build}] ({p.Name})"),
         .. mod.LeftOut.Select(p => $"left out, the game's own file is another version: {Packed(p)}"),
         .. mod.ChangesFilesOf.Count == 0 ? [] : (string[])[$"counts for everyone, it changes files of: {string.Join(',', mod.ChangesFilesOf)}"],
@@ -107,8 +108,9 @@ public static class Fingerprint
 
     /// <summary>Text to paste into a chat: the fingerprint and the list of mods behind it.</summary>
     /// <param name="steamBuild">the game's own build, as Steam numbers it</param>
+    /// <param name="loose">files that no mod brought and the game loads all the same: the codes know nothing of them, so they are named</param>
     /// <param name="shown">a mod's settings as a player reads them; the line itself has them as the code counts them</param>
-    public static string Report(string gameName, IReadOnlyList<AppliedMod> applied, string? steamBuild = null, Func<AppliedMod, string>? shown = null)
+    public static string Report(string gameName, IReadOnlyList<AppliedMod> applied, string? steamBuild = null, Func<AppliedMod, string>? shown = null, LooseFiles? loose = null)
     {
         var sb = new StringBuilder();
         sb.Append($"GDIMM {ManagerInfo.Version} | {gameName} | fingerprint {Of(applied)} | all mods {OfAll(applied)}{(string.IsNullOrEmpty(steamBuild) ? "" : " | Steam build " + steamBuild)}\n");
@@ -121,6 +123,7 @@ public static class Fingerprint
         }
         if (applied.Count == 0) sb.Append("(no mods)\n");
         if (applied.Any(a => !a.Counts)) sb.Append("~ = not needed by everyone; counted only in \"all mods\"\n");
+        if (loose is not null) sb.Append($"Not in the codes: {loose.Text}\n");
         return sb.ToString();
     }
 
@@ -152,6 +155,7 @@ public static class Fingerprint
             mods.Add(new AppliedMod(m.Groups[2].Value, m.Groups[6].Success ? m.Groups[6].Value : m.Groups[2].Value, m.Groups[3].Value, m.Groups[4].Value,
                 m.Groups[1].Value == "+" ? Multiplayer.Everyone : Multiplayer.Local, settings)
             {
+                Personal = Regex.Match(about, @"personal,\s+doesn't\s+have\s+to\s+be\s+the\s+same:\s+([A-Za-z0-9_,]+)") is { Success: true } own ? own.Groups[1].Value.Split(',') : [],
                 Plugins = [.. Regex.Matches(about, @"made\s+by\s+the\s+plugin\s+([a-z0-9][a-z0-9._-]+)\s+(\S+)\s+\[([^\]\s]+)\](?:\s+\(((?:[^()]|\([^()]*\))*)\))?")
                     .Select(p => new UsedPlugin(p.Groups[1].Value, p.Groups[4].Success ? p.Groups[4].Value : p.Groups[1].Value, p.Groups[2].Value, p.Groups[3].Value))],
                 LeftOut = [.. Regex.Matches(about, @"file\s+is\s+another\s+version:\s+(\S+)").Select(p => Uri.UnescapeDataString(p.Groups[1].Value))],
@@ -178,8 +182,8 @@ public static class Fingerprint
         var differences = new List<string>();
         // the first line of a list and no more: it has the code, and what is behind it isn't known
         if (theirs.Mods.Count == 0 && theirs.Fingerprint != Vanilla) return theirs.Fingerprint == Of(mine) ? differences : [OnlyACode];
-        var my = mine.Where(a => a.Counts).ToDictionary(a => a.Id);
-        var their = theirs.Mods.Where(a => a.Counts).ToDictionary(a => a.Id);
+        var my = mine.Where(a => a.Counts).Select(a => a.Shared).ToDictionary(a => a.Id);
+        var their = theirs.Mods.Where(a => a.Counts).Select(a => a.Shared).ToDictionary(a => a.Id);
         // a mod that not everyone needs, and that counts because it changes files of one that everyone needs
         static string Whose(AppliedMod mod, IReadOnlyList<AppliedMod> all) =>
             "changes files of " + string.Join(" and ", mod.ChangesFilesOf.Select(id => all.FirstOrDefault(a => a.Id == id)?.Name ?? id));
@@ -211,6 +215,18 @@ public static class Fingerprint
         return differences;
     }
 
+    /// <summary>The personal settings that differ in mods everyone needs, in sentences. They are no reason not to play together.</summary>
+    /// <param name="shown">as for Report</param>
+    public static IReadOnlyList<string> ComparePersonal(IReadOnlyList<AppliedMod> mine, Reported theirs, Func<AppliedMod, string>? shown = null)
+    {
+        static AppliedMod Own(AppliedMod mod) => mod with { Settings = mod.Settings.Where(s => mod.Personal.Contains(s.Key)).ToDictionary() };
+        string Said(AppliedMod mod) => mod.Settings.Count == 0 ? "defaults" : shown?.Invoke(mod) ?? mod.SettingsText;
+        return [.. mine.Where(m => m.Counts).OrderBy(m => m.Id, StringComparer.Ordinal)
+            .Select(m => (Mine: Own(m), Theirs: theirs.Mods.FirstOrDefault(t => t.Id == m.Id && t.Counts && t.ContentId == m.ContentId) is { } t ? Own(t) : null))
+            .Where(p => p.Theirs is not null && p.Mine.SettingsText != p.Theirs.SettingsText)
+            .Select(p => $"{p.Mine.Name}: a personal setting differs, but doesn't have to be the same (yours: {Said(p.Mine)}; theirs: {Said(p.Theirs!)}).")];
+    }
+
     /// <summary>Two mods that bring the same thing differently, and another one's is used here than there. Only what counts in the multiplayer code.</summary>
     static void CompareWins(IReadOnlyList<AppliedMod> mine, IReadOnlyList<AppliedMod> theirs, List<string> differences)
     {
@@ -232,7 +248,7 @@ public static class Fingerprint
             if (!said.Add(string.CompareOrdinal(winner, loser) < 0 ? (winner, loser) : (loser, winner))) continue;
             // a mod that one side doesn't have, or has in another build, is named already, and is the reason
             if (mine.FirstOrDefault(m => m.Id == winner) is not { } a || mine.FirstOrDefault(m => m.Id == loser) is not { } b) continue;
-            bool Same(AppliedMod mod) => theirs.Any(t => t.Id == mod.Id && t.ContentId == mod.ContentId && t.SettingsText == mod.SettingsText);
+            bool Same(AppliedMod mod) => theirs.Any(t => t.Id == mod.Id && t.ContentId == mod.ContentId && t.Shared.SettingsText == mod.Shared.SettingsText);
             if (!Same(a) || !Same(b)) continue;
             var iWon = Won(mine, winner, loser);
             if (iWon ? Won(theirs, loser, winner) : Won(mine, loser, winner))
@@ -311,6 +327,11 @@ public sealed record AddResult(string Message, string GameKey, string? ModId, Pl
 public sealed record StrayPlugin(string Folder, PluginInfo Plugin, bool Changed)
 {
     public string Message => Changed ? "changed since you added it: not loaded" : "not added by you: not loaded";
+    public string Explained => (Changed
+        ? "Changed since you added it: not loaded. Its files are not the ones that you agreed to."
+        : "Not added by you: not loaded. Something else than this manager put it among your plugins.") + " Add it only if you know what it is.";
+    /// <summary>For its details. A folder has no signature, and the one remembered for its id belongs to the files that were added, which these are not.</summary>
+    public string Signature => Changed ? "None for these files: they were changed since you added the plugin" : "Not known: it wasn't added from a file";
 }
 
 /// <summary>Everything the window and the command line do goes through here.</summary>
@@ -1542,9 +1563,14 @@ public sealed class Manager
         var left = (GameConfig(key)["left"] as JsonArray ?? []).OfType<JsonObject>().Where(o => StillLeft(ctx, o)).Select(o => (JsonObject)o.DeepClone()).ToList();
         foreach (var (path, sha, folder) in plan.Stays.Select(s => (s.File.ToString(), s.Sha, false)).Concat(plan.StaysFolders.Select(d => ("{" + d.Replace(":", "}/"), (string?)null, true))))
         {
-            left.RemoveAll(o => o["path"]?.ToString() == path);
+            left.RemoveAll(o => o["mod"] is null && o["path"]?.ToString() == path);
             left.Add(new JsonObject { ["path"] = path, ["sha256"] = sha, ["folder"] = folder });
         }
+        // the folders the game loads everything from, for when the mod that names them is off the list
+        left.RemoveAll(o => plan.NewApplied.Any(a => a.Id == o["mod"]?.ToString()));
+        foreach (var mod in ModsFor(key).Where(m => plan.NewApplied.Any(a => a.Id == m.Manifest.Id)))
+            foreach (var where in mod.Manifest.LoadsFrom)
+                left.Add(new JsonObject { ["path"] = where.In.ToString(), ["folder"] = true, ["mod"] = mod.Manifest.Id, ["only"] = new JsonArray([.. where.Only.Select(o => (JsonNode)o)]) });
         if (left.Count == 0 && !GameConfig(key).ContainsKey("left")) return;
         if (left.Count == 0) GameConfig(key).Remove("left");
         else GameConfig(key)["left"] = new JsonArray([.. left]);
@@ -1556,6 +1582,7 @@ public sealed class Manager
         try
         {
             var path = ctx.Resolve(TargetPath.Parse(left["path"]!.ToString()));
+            if (left["mod"] is not null) return Directory.Exists(path);
             return left["folder"]?.GetValue<bool>() == true ? Directory.Exists(path) && Directory.EnumerateFileSystemEntries(path).Any()
                 : Hashes.Of(path) is { } now && (left["sha256"]?.ToString() ?? now.Sha) == now.Sha;
         }
@@ -1563,25 +1590,67 @@ public sealed class Manager
     }
 
     /// <summary>What mods that are out of the game have left in it: files that something else wrote to, and folders with other files in them (with a / at the end).</summary>
-    public IReadOnlyList<string> LeftIn(GameInfo game)
+    public IReadOnlyList<string> LeftIn(GameInfo game) => LeftIn(game, LooseIn(game));
+
+    IReadOnlyList<string> LeftIn(GameInfo game, LooseFiles? loose)
     {
         if (game.Context is not { } ctx) return [];
-        var all = (GameConfig(game.Game.Key)["left"] as JsonArray ?? []).OfType<JsonObject>().Where(o => StillLeft(ctx, o)).ToList();
+        var all = (GameConfig(game.Game.Key)["left"] as JsonArray ?? []).OfType<JsonObject>().Where(o => o["mod"] is null && StillLeft(ctx, o)).ToList();
         string[] Paths(bool folders) => [.. all.Where(o => o["folder"]?.GetValue<bool>() == true == folders).Select(o => o["path"]!.ToString()).Order(StringComparer.Ordinal)];
         var (files, dirs) = (Paths(false), Paths(true).Select(d => d + "/").ToList());
         // a folder is named when it says something that isn't said yet
-        dirs.RemoveAll(d => dirs.Any(o => o != d && d.StartsWith(o, StringComparison.OrdinalIgnoreCase)) || files.Any(f => f.StartsWith(d, StringComparison.OrdinalIgnoreCase)));
+        dirs.RemoveAll(d => dirs.Any(o => o != d && d.StartsWith(o, StringComparison.OrdinalIgnoreCase)) || files.Any(f => f.StartsWith(d, StringComparison.OrdinalIgnoreCase)) ||
+            loose?.Files.Any(f => f.Folder.Combine(f.Name).ToString().StartsWith(d, StringComparison.OrdinalIgnoreCase)) == true);
         return [.. files.Concat(dirs).Select(p => p.Replace("{game}/", "", StringComparison.Ordinal))];
     }
 
     /// <summary>For when no mod is in the game: whether it is the normal game, and if not, what stays of the mods.</summary>
     public string WithoutMods(GameInfo game, bool held)
     {
-        var left = LeftIn(game);
+        var loose = LooseIn(game);
+        var left = LeftIn(game, loose);
+        if (left.Count == 0 && loose is not null) return $"No mods are in {game.Game.Name} now, but it isn't quite the normal game: {loose.Text}";
         if (left.Count == 0) return held ? $"No mods are in {game.Game.Name} now." : $"{game.Game.Name} is the normal game again.";
         const int named = 4;
         return $"No mods are in {game.Game.Name} now, but {(left.Count == 1 ? "1 thing" : $"{left.Count} things")} of theirs {(left.Count == 1 ? "stays" : "stay")}: {string.Join(", ", left.Take(named))}{(left.Count > named ? $" and {left.Count - named} more" : "")}. " +
-               "A file stays when it was changed after a mod had put it there, and a folder when there are other files in it.";
+               "A file stays when it was changed after a mod had put it there, and a folder when there are other files in it." + (loose is null ? "" : " " + loose.Text);
+    }
+
+    /// <summary>Files in the folders the game loads everything from that no mod here brought; null when there are none, or no mod names such a folder.</summary>
+    public LooseFiles? LooseIn(GameInfo game)
+    {
+        if (game.Context is not { } ctx) return null;
+        try { return State(ctx) is var state && Planner.InOtherPrefix(ctx, state) is null ? FindLoose(ctx, state.Applied, state.Files.ContainsKey) : null; }
+        catch (GdimmException) { return null; }
+    }
+
+    LooseFiles? FindLoose(GameContext ctx, IReadOnlyList<AppliedMod> inGame, Func<string, bool> ours)
+    {
+        var mods = ModsFor(ctx.Game.Key);
+        var places = mods.SelectMany(m => m.Manifest.LoadsFrom.Select(where => (where, inGame.Any(a => a.Id == m.Manifest.Id)))).ToList();
+        // a mod that is off the list can't say it any more: it was remembered when it was last applied
+        foreach (var kept in (GameConfig(ctx.Game.Key)["left"] as JsonArray ?? []).OfType<JsonObject>().Where(o => o["mod"] is not null && mods.All(m => m.Manifest.Id != o["mod"]!.ToString()) && StillLeft(ctx, o)))
+            places.Add((new LoadsFrom(TargetPath.Parse(kept["path"]!.ToString()), [.. (kept["only"] as JsonArray ?? []).Select(n => n!.ToString())]), inGame.Any(a => a.Id == kept["mod"]!.ToString())));
+        if (places.Count == 0) return null;
+        SteamFiles? steam = null;
+        var asked = false;
+        return LooseFiles.Find(ctx, places, ours, file =>
+        {
+            if (!asked) steam = SteamsList(ctx);
+            asked = true;
+            return steam?.Files.ContainsKey(file) == true;
+        });
+    }
+
+    readonly Dictionary<string, (string Build, SteamFiles Files)> _steamsLists = [];
+
+    /// <summary>Steam's list of the game's own files, read once for each build of the game; null when there is none to read.</summary>
+    SteamFiles? SteamsList(GameContext ctx)
+    {
+        if (ctx is not { Game.SteamAppId: { } app, BuildId: { } build }) return null;
+        if (_steamsLists.TryGetValue(ctx.GameDir, out var known) && known.Build == build) return known.Files;
+        try { return (_steamsLists[ctx.GameDir] = (build, SteamFiles.Of(app, ctx.GameDir))).Files; }
+        catch (Exception e) when (e is GdimmException or IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>After an Apply: what the mods in the game have to say that they haven't said yet. Each version says it once in a game on this PC.</summary>
@@ -1999,6 +2068,29 @@ public sealed class Manager
     public static string? PlayAddress(GameInfo game) => Pretend.Steam is null && RunBySteam(game) ? "steam://rungameid/" + game.Game.SteamAppId : null;
 
     /// <summary>
+    /// How the mods in the game want it started from here. Those count that are switched on and in the game, in the build and with the
+    /// settings they have there: what isn't applied yet changes nothing about Play.
+    /// </summary>
+    public Launch LaunchOf(GameInfo game)
+    {
+        var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
+        var on = EnabledIds(game.Game.Key);
+        var (mods, unknown) = (new List<EnabledMod>(), new List<string>());
+        foreach (var applied in Applied(game).Where(a => on.Contains(a.Id)))
+        {
+            var versions = VersionsOf(game.Game.Key, applied.Id);
+            if (versions.FirstOrDefault(p => p.ContentId == applied.ContentId) is { } package) mods.Add(EnabledMod.Of(package, applied.Settings));
+            else if (versions.Any(p => p.Manifest.Install.Any(op => op is LaunchOp))) unknown.Add(applied.Name);
+        }
+        if (!mods.Any(m => m.Manifest.Install.Any(op => op is LaunchOp))) mods = [];
+        Launch launch;
+        try { launch = Launch.Of(ctx, Planner.Order(mods), mods.Count == 0 ? null! : new OffLimits(ctx, Home), (_, path) => File.Exists(path)); }
+        catch (GdimmException e) { launch = Launch.Broken(ctx, mods, e.Message); }
+        launch.Unknown = unknown;
+        return launch;
+    }
+
+    /// <summary>
     /// What lets Steam check a game's files and repair them ("Verify integrity of game files"), for the system to open.
     /// null for a game Steam doesn't run, and with a pretend Steam library: the real Steam would take it for the real game.
     /// </summary>
@@ -2166,6 +2258,12 @@ public sealed class Manager
             plan.Notes.Add($"{off.Name} is switched off and goes out of the game. The game was updated (build {off.From} to {off.To}) and a file it replaces is no longer what was there, so it is held: switched on again, it stays out until you apply it anyway.");
         if (!allOff && Planner.InOtherPrefix(ctx, state) is null)      // in another prefix only one thing is true, and it is said already
             plan.Problems.AddRange(held.Select(h => new Problem(Severity.Warning, h.Message, [h.Id], ProblemKind.GameFiles)));
+        if (Planner.InOtherPrefix(ctx, state) is null)
+        {
+            var coming = plan.Actions.Select(a => (a.Key, Entry: a.NewEntry)).Concat(plan.EntryUpdates.Select(u => (u.Key, Entry: u.Value))).Where(f => f.Entry is not null).Select(f => f.Key).ToHashSet();
+            plan.Loose = FindLoose(ctx, plan.NewApplied, key => state.Files.ContainsKey(key) || coming.Contains(key));
+            if (plan.Loose is not null) plan.Notes.Add(plan.Loose.Text);
+        }
         // a mod that is in the game but no longer in the list can still be taken out: its files and originals are on record
         return plan;
     }
@@ -2219,6 +2317,6 @@ public sealed class Manager
     public string Report(GameInfo game)
     {
         var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
-        return Fingerprint.Report(game.Game.Name, State(ctx).Applied, ctx.BuildId, mod => SettingsShown(game.Game.Key, mod));
+        return Fingerprint.Report(game.Game.Name, State(ctx).Applied, ctx.BuildId, mod => SettingsShown(game.Game.Key, mod), LooseIn(game));
     }
 }

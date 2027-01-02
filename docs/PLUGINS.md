@@ -454,6 +454,14 @@ under Settings, where they are removed. A plugin that is switched off isn't load
 and mods that need it can't be applied until it is on again. What such a mod has in the game already
 stays. The plugin keeps its data and is still offered newer versions, and an update doesn't switch it
 on. On the command line: `gdimm-cli plugins off ID` and `on ID`.
+Click a plugin under a game's mods to see its details beside the list: what it does, its version, who
+made it and whether it is signed, also while it is switched off.
+
+The Status column says what a plugin is doing. *Idle*: the manager isn't waiting for anything it does;
+it can still keep a timer of its own. *Working*: a button of its is at work, a window of its is open,
+or it is making files for a mod. *Switched off: stopped* means that none of its code is in memory any
+more. If *something of it may still run*, it left a timer, a thread or a handler behind; that ends at
+the latest when the manager is closed. Programs it started, such as the game, are not counted.
 
 When the old one is in the middle of something at that moment (a button of its is still working, a
 window of its is open), it is left alone: its page then has a yellow note with a "Reload plugin" button,
@@ -475,7 +483,17 @@ pages and the plugin where they have it, and after that nothing of yours is call
 `Make`, `Plan` or `Build`. If it is in the middle of something when it is switched off, it runs on until
 the player closes its pages or the manager. Switched on again, it is loaded afresh and its pages are
 made anew. A thread or timer that you don't stop in `Dispose` runs on until the manager is closed,
-although the player has switched you off.
+although the player has switched you off, and since 0.9.3 the player is told.
+
+**To count as stopped** (0.9.3): in `Dispose`, stop your timers and threads, cancel your loops, and take
+your handlers off events that aren't yours (AppDomain, Console, TaskScheduler). Your own static fields
+are no problem. Anything of .NET's or the manager's that still refers to your classes keeps your plugin
+in memory, and the player reads that something of it may still run.
+
+Your plugin is loaded so that it can be unloaded. C++/CLI libraries can't be loaded, and ReadyToRun
+code is ignored. Take back every callback you gave to native code before `Dispose` returns: a native
+call into a plugin that is gone crashes the manager. Load your libraries by reference, not with
+`Assembly.LoadFrom` or `Assembly.Load(bytes)`.
 
 ## Making files for mods
 

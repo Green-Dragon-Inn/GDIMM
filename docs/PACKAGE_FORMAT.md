@@ -27,6 +27,8 @@ step (Startup, autostart, shell profiles, the manager's own folders and others):
   "authors": ["SpookyJello"],
   "description": "One paragraph for players.",
   "changes": ["one line per thing it changes"],
+  "made_for": "0.219.14 (Ashlands)",   // optional, since 0.9.3: the game's version in words. Only shown
+  "loads_from": [ { "in": "{game}/BepInEx/plugins", "only": ["*.dll"] }, "{game}/BepInEx/patchers" ],   // since 0.9.3. See below
   "after_install": "Shown once for each version in a game, and always in the mod's details, e.g. which key opens it.",
 
   "game": {
@@ -476,6 +478,49 @@ Only does something for a Windows game on Linux. Wine prefers its own `winhttp.d
 the game's Proton prefix, and "All off" puts back what was there. When two games share a prefix (a game
 and its expansion), it stays until neither needs it. Write the name without `.dll`.
 
+### launch
+
+Since 0.9.3 (add `"min_manager": "0.9.3"`). For a mod that only works when the game is started with something.
+
+```json
+{ "op": "launch", "args": ["-mod", "Mods/My"] }
+{ "op": "launch", "through": "{game}/start_game_bepinex.sh", "env": { "DOORSTOP_ENABLED": "1" }, "when": { "platform": ["linux"] } }
+```
+
+It counts when the game is started from GDIMM (Play, or `gdimm-cli play GAME`), while the mod is on and
+applied. Steam's own launch options are never changed; the game's page has a text to copy for players who
+want Steam's button to do the same.
+
+- `args`: each text is one argument; nothing is split and no shell reads it. `{setting.ID}` is the
+  player's value, and `{game}` and the other folders become whole paths, as the game sees them (`Z:\…`
+  for a Windows game on Linux). An argument that comes out empty is left out.
+- `through`: a program or script in `{game}` that is started instead of the game. It is given the
+  game's program and then the arguments, as in Steam's `./script %command%`. When the mod brings it, its
+  copy step needs `"executable": true`.
+- `env`: variables. A value is a plain word (letters, digits and `._+=,@-`, also from a setting) or
+  files in `{game}` (`"{game}/libs/a.so"`, several with `:` between them): a variable is not a way to
+  point a program at something outside the game. Those that make programs load or run other things
+  (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `PATH`, `DOTNET_…`, `HOME`, a `…DEBUGGER` and the like) can only be
+  files in `{game}`. A variable takes the place of what was there.
+- `program`: which file in `{game}` is the game's own program. Needed when the game isn't started by
+  Steam's program and the `probe` isn't a program.
+
+| | Steam's game | not Steam's |
+|---|---|---|
+| `args` | through Steam (`-applaunch`), after the player's own options | yes |
+| `through`, `env` | the Linux version only: started directly, without the Steam overlay; Steam has to be running | Linux version and Windows |
+
+`through` and `env` don't work for a Windows game on Linux; for a loader's DLL there is `dll-override`.
+On Windows `through` has to be an `.exe`.
+
+Arguments that go through Steam may have letters, digits, spaces and `-_+=.,:/@\` in them, and no option
+of Steam's own (`-applaunch`, `-silent`, …): Steam puts them into a command line. This goes for the
+player's values, too.
+
+Several mods' arguments stand one after the other: those of a mod that is required first, then by mod
+id. The same list of `args` from two mods is given once. Two mods with different `through` or `program`
+files, or different values for one variable, can't be on together.
+
 ### when
 
 ```json
@@ -512,6 +557,21 @@ written as the Windows key code (`119` for F8), which is what most mods for Wind
 `"write": "name"` writes `F8` instead. The default can be given either way. For a mod with `"multiplayer":
 "everyone"`, values that differ from the defaults count in the multiplayer fingerprint.
 In the one for all mods they count for every mod.
+
+`"personal": true` (since 0.9.3; add `"min_manager": "0.9.3"`) is for a setting that may differ between
+friends, like a hotkey or the size of a window. It doesn't count in the multiplayer fingerprint; in the
+one for all mods it does. Of the steps, only an `ini` step can have it in its `when`: a setting that
+decides which files go in isn't personal, and for the same reason its value can only be written by an
+`ini` step, not into a `lines` step, an archive's text or what the game is started with.
+
+## Folders the game loads everything from: `loads_from`
+
+For a mod loader (since 0.9.3). Names folders whose files the game loads, whoever put them there. Files
+in them that no mod here brought, and that aren't the game's own by Steam's list, are named on the
+game's page, in `status`, in the copied mod list and after "All off", which then doesn't call it the
+normal game. They are never moved or deleted, and don't count in a fingerprint. An entry is a folder, or
+`{ "in": folder, "only": ["*.dll"] }` to count only files with such names: leave out what the loader
+writes itself (settings, logs, caches). It isn't part of the build id. An older manager ignores it.
 
 ## Documents
 

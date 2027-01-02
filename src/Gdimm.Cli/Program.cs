@@ -37,6 +37,8 @@ static class Program
                                                reads the whole game. For when the game itself was patched
           gdimm-cli revert GAME --put-back     put back what the last revert moved out
           gdimm-cli apply GAME                 make the game match the list again (after a game update, or Steam's Verify)
+          gdimm-cli play GAME                  start the game, the way its mods need it. With --dry-run it only shows what would
+                                               be started: the program, each argument and each variable on a line of its own
           gdimm-cli status GAME                what is in the game now, and its fingerprint
           gdimm-cli compare GAME [FILE]        compare with a friend's status (pasted, or from a file). With only their
                                                fingerprint it says whether it is the same, and not what differs
@@ -224,7 +226,7 @@ static class Program
                 case "list": return List(manager, args);
                 case "plugins":
                     if (args.Count > 0) return SwitchPlugins(manager, args);
-                    foreach (var plugin in manager.Plugins()) Console.WriteLine($"{plugin.Id,-28} {plugin.Version,-12} {plugin.Name}  (for {plugin.Game.Name}){(manager.PluginOff(plugin.Id) ? "  switched off" : "")}");
+                    foreach (var plugin in manager.Plugins()) Console.WriteLine($"{plugin.Id,-28} {plugin.Version,-12} {plugin.Name}  (for {plugin.Game.Name})  {(manager.PluginOff(plugin.Id) ? "switched off" : "on")}");
                     if (manager.Plugins().Count == 0) Console.WriteLine("No plugins.");
                     foreach (var stray in manager.StrayPlugins())
                         Console.WriteLine($"{stray.Plugin.Id,-28} {stray.Plugin.Version,-12} {stray.Plugin.Name}  ({stray.Message})\n" +
@@ -234,6 +236,7 @@ static class Program
                 case "on" or "off" or "set" or "alloff" or "apply": return Switch(manager, command, args);
                 case "revert": return RevertGame(manager, args, Flag(args, "--put-back"), Flag(args, "--verify"));
                 case "status": return Status(manager, args);
+                case "play": return Play(manager, args);
                 case "compare": return Compare(manager, args);
                 case "option": return Option(manager, args);
                 case "rank": return Rank(manager, args);
@@ -480,7 +483,9 @@ static class Program
             return 2;
         }
         if (!_dryRun) manager.NoteUpdate(plan);
-        foreach (var note in plan.Notes) Console.WriteLine("note: " + note);
+        // when the last mod goes out, what is said after it names the files that are no mod's
+        var saidAfter = plan is { NewApplied.Count: 0, NothingToDo: false } && !_dryRun ? plan.Loose?.Text : null;
+        foreach (var note in plan.Notes.Where(n => n != saidAfter)) Console.WriteLine("note: " + note);
         foreach (var warning in plan.Warnings) Console.WriteLine("warning: " + warning.Message);
         foreach (var change in plan.Changes) Console.WriteLine("  " + change);
         if (_dryRun)
@@ -714,14 +719,59 @@ static class Program
         Console.Write(manager.Report(game));
         var plan = manager.Plan(game);
         if (!_dryRun) manager.NoteUpdate(plan);
+        if (plan.Loose is { } loose) plan.Notes.Remove(loose.Text);      // the report above has it
         if (PlanReport.Problems(plan) is { Length: > 0 } problems) Console.Write((plan.CanApply ? "" : "\nCan't be applied as it is.\n") + "\n" + problems + HowToSettle(game, plan) + "\n");
         if (!plan.NothingToDo && plan.CanApply) Console.WriteLine("Not applied yet: " + plan.Summary());
         var state = manager.State(ctx);
         if (state.Files.Count > 0) Console.WriteLine($"{state.Files.Count} file{(state.Files.Count == 1 ? "" : "s")} changed in the game; {state.Files.Values.Count(f => f.Original is not null)} original{(state.Files.Values.Count(f => f.Original is not null) == 1 ? "" : "s")} saved in .gdimm");
+        Console.Write(HowStarted(args[0], manager.LaunchOf(game)));
         if (state.Applied.Count == 0 && manager.LeftIn(game) is { Count: > 0 }) Console.WriteLine(manager.WithoutMods(game, held: false));
         if (manager.KeptFor(game.Game.Key) is { Files.Count: > 0 } kept)
             Console.WriteLine($"{kept.Files.Count} file{(kept.Files.Count == 1 ? "" : "s")} that {(kept.Files.Count == 1 ? "was" : "were")} in the game before the mods, and that nothing put back, {(kept.Files.Count == 1 ? "is" : "are")} kept for you in {string.Join(" and ", kept.Folders)}");
         Console.Write(HowToLift(game, plan));
+        return 0;
+    }
+
+    /// <summary>What starting the game from here does differently while mods in it ask for that. Empty when none does.</summary>
+    static string HowStarted(string asked, Launch launch)
+    {
+        var text = string.Concat(launch.Unknown.Select(name => $"{name} is in the game in a build that isn't in your list any more, so what it needs the game started with isn't known. Apply again.\n"));
+        if (!launch.Any) return text;
+        if (launch.Problems.Count > 0) return text + $"It can't be started from here as the mods need it: {launch.Problems[0].Message}\n";
+        return text + launch.Words.Replace('’', '\'') + $" (gdimm-cli play {Quoted(asked)})\n" +
+               (launch.SteamOption is { } option ? $"For Steam's own button, if you want that too, put this into the game's launch options in Steam yourself (GDIMM never does), and take it out again when the mod goes:\n  {option}\n" : "");
+    }
+
+    static int Play(Manager manager, List<string> args)
+    {
+        Need(args, 1, "play GAME [--dry-run]");
+        var game = manager.FindGame(args[0]);
+        var launch = manager.LaunchOf(game);
+        foreach (var name in launch.Unknown) Console.Error.WriteLine($"note: {name} is in the game in a build that isn't in your list any more, so what it needs the game started with isn't known. Apply again.");
+        if (!launch.Any)
+        {
+            if (Manager.PlayAddress(game) is not { } address)
+                throw new GdimmException(Pretend.Steam is not null && Manager.RunBySteam(game) ? Pretend.NoPlay : $"Steam doesn't run {game.Game.Name}, and no mod in it says how it is started: start it the way you always do.");
+            if (_dryRun) Console.WriteLine($"opens: {address}");
+            else
+            {
+                try { Process.Start(new ProcessStartInfo(address) { UseShellExecute = true }); }
+                catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { throw new GdimmException($"Couldn't reach Steam: {e.Message}"); }
+                Console.WriteLine($"Asked Steam to start {game.Game.Name}.");
+            }
+            return 0;
+        }
+        if (_dryRun)
+        {
+            var start = launch.Command();
+            Console.WriteLine($"program:  {start.FileName}");
+            foreach (var argument in start.ArgumentList) Console.WriteLine($"argument: {argument}");
+            foreach (var (name, value) in start.Environment.Where(e => Environment.GetEnvironmentVariable(e.Key) != e.Value).OrderBy(e => e.Key, StringComparer.Ordinal)) Console.WriteLine($"variable: {name}={value}");
+            if (start.WorkingDirectory.Length > 0) Console.WriteLine($"folder:   {start.WorkingDirectory}");
+            return 0;
+        }
+        launch.Start();
+        Console.WriteLine(launch.Direct ? $"Started {game.Game.Name}." : $"Asked Steam to start {game.Game.Name}.");
         return 0;
     }
 
@@ -742,10 +792,12 @@ static class Program
         var theirs = Fingerprint.ParseReport(text) ?? throw new GdimmException("That isn't a GDIMM status. Ask your friend for what gdimm-cli status gives (in the window: \"Copy mod list\", with the advanced details on).");
         var mine = manager.State(ctx).Applied;
         var differences = Fingerprint.Compare(mine, theirs, manager.Held(game), mod => manager.SettingsShown(game.Game.Key, mod));
+        var personal = Fingerprint.ComparePersonal(mine, theirs, mod => manager.SettingsShown(game.Game.Key, mod));
         Console.WriteLine($"You: {Fingerprint.Of(mine)}   They: {theirs.Fingerprint}");
         if (differences.Count == 0) Console.WriteLine("The same mods that everyone needs. You can play together.");
-        if (differences.Count == 0 && theirs.All is { } all) Console.WriteLine(all == Fingerprint.OfAll(mine) ? "All the other mods are the same, too." : "The mods that not everyone needs differ, which doesn't matter for playing together.");
+        if (differences.Count == 0 && theirs.All is { } all) Console.WriteLine(all == Fingerprint.OfAll(mine) ? "All the other mods are the same, too." : personal.Count > 0 ? "What not everyone needs to have the same differs, which doesn't matter for playing together." : "The mods that not everyone needs differ, which doesn't matter for playing together.");
         foreach (var difference in differences.Count == 0 ? Fingerprint.CompareLocalOrders(mine, theirs) : differences) Console.WriteLine("  " + difference);
+        foreach (var setting in personal) Console.WriteLine("  " + setting);
         if (theirs.SteamBuild is { } build && ctx.BuildId is { Length: > 0 } own && own != build) Console.WriteLine($"The game itself is another version: Steam build {own} here, {build} there.");
         return differences.Count == 0 ? 0 : 3;
     }
@@ -843,7 +895,7 @@ static class Program
                 _ => "text",
             };
             string Show(string v) => def.Type == SettingType.Key ? def.Shown(v) : v;
-            Console.WriteLine($"{def.Id} = {Show(values[def.Id])}{(values[def.Id] == def.Default ? "" : $"  (default {Show(def.Default)})")}\n    {def.Label}: {range}{(def.Note is null ? "" : "\n    " + def.Note)}");
+            Console.WriteLine($"{def.Id} = {Show(values[def.Id])}{(values[def.Id] == def.Default ? "" : $"  (default {Show(def.Default)})")}\n    {def.Label}: {range}{(def.Personal ? "; only you, friends can have another" : "")}{(def.Note is null ? "" : "\n    " + def.Note)}");
         }
         return 0;
     }
@@ -1194,6 +1246,8 @@ static class Program
         if (!package.IsFolder) Console.WriteLine(SignatureLine(package.Signatures));
         Console.WriteLine($"for {m.Game.Name} ({m.Game.Key}; found by {string.Join(" or ", m.Game.Probe)})");
         if (m.Game.LookIn.Count > 0) Console.WriteLine($"looked for in {string.Join(", ", m.Game.LookIn.Select(GameHints.Shown))}");
+        if (m.MadeFor is { } madeFor) Console.WriteLine("made for the game's version " + madeFor);
+        if (m.LoadsFrom.Count > 0) Console.WriteLine("the game loads everything from " + string.Join(", ", m.LoadsFrom.Select(l => l.In + (l.Only.Count > 0 ? $" ({string.Join(", ", l.Only)})" : ""))));
         if (m.Authors.Count > 0) Console.WriteLine("by " + string.Join(", ", m.Authors));
         if (m.Homepage is { Length: > 0 } homepage) Console.WriteLine("homepage: " + Manifest.Clean(homepage));
         Console.WriteLine("multiplayer: " + m.Multiplayer switch
@@ -1208,10 +1262,10 @@ static class Program
         if (m.RequiresPlugins.Count > 0) Console.WriteLine("needs the plugin: " + string.Join(", ", m.RequiresPlugins.Select(r => r.Id + (r.Range is null ? "" : " " + r.Range))));
         if (m.Conflicts.Count > 0) Console.WriteLine("not together with: " + string.Join(", ", m.Conflicts));
         if (m.Overrides.Count > 0) Console.WriteLine("wins over: " + string.Join(", ", m.Overrides));
-        if (m.Settings.Count > 0) Console.WriteLine("settings: " + string.Join(", ", m.Settings.Select(s => $"{s.Id} ({s.Type.ToString().ToLowerInvariant()}, default {s.Default})")));
+        if (m.Settings.Count > 0) Console.WriteLine("settings: " + string.Join(", ", m.Settings.Select(s => $"{s.Id} ({s.Type.ToString().ToLowerInvariant()}, default {s.Default}{(s.Personal ? ", personal" : "")})")));
         if (m.AfterInstall is { Length: > 0 } after) Console.WriteLine("says once it is in the game: " + after);
         foreach (var (kind, picture) in package.Art) Console.WriteLine(ArtLine(kind, picture.Path, package.ReadFile(picture.Path)));
-        Console.WriteLine("\nsteps:");
+        Console.WriteLine(m.Install.Count > 0 ? "\nsteps:" : m.Requires.Count > 0 ? "\nno steps: it only switches on the mods it needs" : "\nno steps: it changes nothing in the game");
         foreach (var op in m.Install)
         {
             var when = op.When is null ? "" : "   [only " + string.Join(", ", new[]
@@ -1230,6 +1284,7 @@ static class Program
                 DllOverrideOp d => $"Proton: load the game folder's {string.Join(", ", d.Dlls.Keys.Select(k => k + ".dll"))}",
                 ArchiveOp a => $"archive {a.File}  ({(a.Create ? "made if missing; " : "")}{a.Replace.Count} entr{(a.Replace.Count == 1 ? "y" : "ies")} replaced, {a.Add.Count} added)",
                 DeriveOp d => $"derive {d.File} from {d.From}  (by the plugin {d.PluginId}: {d.MakerName})",
+                LaunchOp l => $"launch  starts the game {l.Words}  (only when it is started from GDIMM)",
                 BuildOp b => $"build   the files in {b.From}{(b.As.Length > 0 ? " as " + b.As + "/…" : "")}  (by the plugin {b.PluginId}: {b.BuilderName})",
                 _ => op.ToString(),
             } + when);
@@ -1322,6 +1377,9 @@ static class Program
                             case DeriveOp { File.Root: "game" } d:
                                 wanted.Add(d.File.Rel);
                                 if (d.From.Root == "game") wanted.Add(d.From.Rel);
+                                break;
+                            case LaunchOp l:
+                                foreach (var started in new[] { l.Through, l.Program }.OfType<TargetPath>()) wanted.Add(started.Rel);
                                 break;
                             case CopyOp { To.Root: "game" } c:
                                 foreach (var (_, relative) in mod.Expand(c.From)) wanted.Add(relative.Length == 0 ? c.To.Rel : c.To.Combine(relative).Rel);
@@ -1423,6 +1481,7 @@ static class Program
             Console.WriteLine(plan.Changes.Count > 0 ? "\nApply:" : "\nApply changes nothing:");
             foreach (var change in plan.Changes) Console.WriteLine("  " + change);
             foreach (var nothing in Trial.NothingChanged(plan, [.. mods.Select(m => EnabledMod.Of(m, manager.SettingsOf(game.Game.Key, m.Manifest.Id)))])) Console.WriteLine("  " + nothing);
+            if (plan.Launch is { Problems.Count: 0 } launch) Console.WriteLine("  " + launch.Words.Replace('’', '\''));
             manager.Apply(plan);
             var applied = manager.State(ctx).Applied;
             foreach (var line in Fingerprints(applied)) Console.WriteLine(line);

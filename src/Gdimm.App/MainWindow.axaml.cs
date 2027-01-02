@@ -41,6 +41,7 @@ public partial class MainWindow : Window
     string _page = "library";            // library, mods, reader, downloads, options, plugin
     string? _gameKey;
     string? _sel;                        // the selected mod's id
+    string? _selPlugin;                  // the folder of the plugin that is selected instead of it: the details are the plugin's then
     string _filter = "all";
     string _query = "";
     bool _adv;
@@ -132,6 +133,7 @@ public partial class MainWindow : Window
             _notice = null;
             RenderBar();
         };
+        _stateTimer.Tick += (_, _) => LookAtPlugins();
         SizeChanged += (_, _) => Fit();
         MainScroll.SizeChanged += (_, _) => Fit();
         MainScroll.ScrollChanged += (_, _) => Stick();
@@ -248,7 +250,7 @@ public partial class MainWindow : Window
         if (key != _gameKey)
         {
             _gameKey = key;
-            _sel = null;
+            _sel = _selPlugin = null;
             _query = "";
             _filter = "all";
             _fpCompare = "";
@@ -290,6 +292,7 @@ public partial class MainWindow : Window
         _fit = null;
         _shownGame = null;
         (_pane, _split) = (null, null);
+        _stateTexts.Clear();
         MainHost.Content = _page switch
         {
             "mods" => PageMods(),
@@ -496,6 +499,7 @@ public partial class MainWindow : Window
 
     void RenderStatus()
     {
+        ShowPluginStates();
         // a plugin whose newer build waits to be started is named here on every page, for as long as it waits
         var waiting = _plugins.AllWaiting;
         StatusNote.Content = waiting.Count == 0 ? null : Ui.Row(5, Ui.Icon("warn", 12, "warnc"),
@@ -679,7 +683,7 @@ public partial class MainWindow : Window
         foreach (var id in plugins) ReloadPlugin(id, say: false);
         if (pluginAdded) _plugins.Reload();
         if (key is not null) _gameKey = key;
-        if (modId is not null) _sel = modId;
+        if (modId is not null) (_sel, _selPlugin) = (modId, null);
         LoadGame();
         _downloads.RemoveAll(d => d.Item is { } a && a.Kind == "mod" && _manager.Library().Any(p => p.Manifest.Id == a.Id && p.Manifest.Version >= a.Version));
         // what was added, or why not, is said on the page the player ends up on: in the bar under it, which can be closed
@@ -797,8 +801,26 @@ public partial class MainWindow : Window
     /// <summary>In place of Play for a game of a pretend Steam's: it says why it starts nothing.</summary>
     Button NoPlay(string classes) => Ui.Btn("Play", "play", classes, () => Say(Pretend.NoPlay), Pretend.NoPlay, fill: true).With(b => b.Opacity = 0.5);
 
+    /// <param name="planned">how the mods want it started once they are applied</param>
+    bool CanPlay(GameInfo game, Launch? planned = null) =>
+        Manager.PlayAddress(game) is not null || (planned ?? _manager.LaunchOf(game)) is { Any: true } launch && (launch.Direct || Pretend.Steam is null || Pretend.SteamProgram is not null);
+
     void Play(GameInfo game)
     {
+        if (_manager.LaunchOf(game) is { Any: true } launch)
+        {
+            try
+            {
+                launch.Start();
+                Say(launch.Direct ? $"Started {game.Game.Name}." : $"Asked Steam to start {game.Game.Name}.");
+            }
+            catch (GdimmException e)
+            {
+                _notice = new(e.Message, true);
+                RenderBar();
+            }
+            return;
+        }
         if (Manager.PlayAddress(game) is not { } address) return;
         if (OpenAddress(address)) Say($"Asked Steam to start {game.Game.Name}.");
     }

@@ -17,6 +17,9 @@ public static class Pretend
 
     static string? Folders => Steam is null ? null : Named(FoldersVariable);
 
+    /// <summary>A program that stands in for Steam's own and is given what that would be ("-applaunch" …). It counts only together with a pretend Steam, as the folders do.</summary>
+    public static string? SteamProgram => Steam is null ? null : Named("GDIMM_PRETEND_STEAM");
+
     /// <summary>What to say when the folders are named and don't count; null when there is nothing to say.</summary>
     public static string? Ignored => Steam is null && Named(FoldersVariable) is { } all
         ? $"{FoldersVariable} is set (to {all}) and is ignored: it counts only together with GDIMM_STEAM_ROOTS, so that it can't move the files of your real games." : null;

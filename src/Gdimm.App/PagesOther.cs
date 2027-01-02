@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Gdimm.Core;
 
@@ -338,16 +339,16 @@ public partial class MainWindow
             Control controls = waits is null ? Ui.Row(12, PluginSwitch(plugin), remove)
                 : off ? Ui.Row(12, PluginSwitch(plugin), Ui.Btn("Close its pages", "x", "accent", () => ReloadPlugin(id)), remove)
                 : Ui.Row(12, PluginSwitch(plugin), Ui.Pill("Needs a reload", "warn", "warn", waits), Ui.Btn("Reload", "refresh", "accent", () => ReloadPlugin(id)), remove);
-            var row = Ui.SetRow($"{plugin.Name} {plugin.Version}", state ?? $"{(off ? _plugins.RanSinceStart(plugin.Id) ? "Switched off: it isn't called any more. To be sure that nothing of it still runs, start the manager again. " : "Switched off: it isn't loaded. " : "")}For {plugin.Game.Name}{by}. {plugin.Description}", controls,
+            var about = $". For {plugin.Game.Name}{by}. {plugin.Description}";
+            var row = Ui.SetRow($"{plugin.Name} {plugin.Version}", state ?? _plugins.Status(id).Words + about, controls,
                 _adv ? $"{plugin.Id} · build {plugin.ContentId} · {plugin.Location}" : null);
+            if (state is null && row.GetLogicalDescendants().OfType<TextBlock>().ElementAtOrDefault(1) is { } line) Follows(line, id, about);
             page.Children.Add(row);
         }
         foreach (var stray in _manager.StrayPlugins())
         {
             var plugin = stray.Plugin;
-            page.Children.Add(Ui.SetRow($"{plugin.Name} {plugin.Version}", (stray.Changed
-                    ? "Changed since you added it: not loaded. Its files are not the ones that you agreed to."
-                    : "Not added by you: not loaded. Something else than this manager put it among your plugins.") + " Add it only if you know what it is.",
+            page.Children.Add(Ui.SetRow($"{plugin.Name} {plugin.Version}", stray.Explained,
                 Ui.Row(8,
                     Ui.Btn("Add", "add", click: async () => await AddFiles([stray.Folder])),
                     Ui.Btn("Remove", "trash", click: async () =>

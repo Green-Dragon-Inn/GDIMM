@@ -76,12 +76,13 @@ public static class Trial
         {
             var here = mod.Manifest.Install.Where(op => op.When?.Platforms is not { Count: > 0 } platforms || platforms.Contains(plan.Context.Platform)).ToList();
             var ids = here.SelectMany(op => op.When?.Settings?.Keys ?? []).Distinct().ToList();
-            yield return mod.Manifest.Install.Count == 0 ? $"{mod.Manifest.Name} has no steps: it changes nothing in the game."
+            yield return mod.Manifest.Install.Count == 0 ? $"{mod.Manifest.Name} has no steps of its own{(mod.Manifest.Requires.Count == 0 ? ": it changes nothing in the game." : $": it only switches on {PlanReport.Names([.. mod.Manifest.Requires.Select(r => r.Id)])}.")}"
                 : ids.Count == 0 ? $"{mod.Manifest.Name}: none of its steps is for this system, so it changes nothing in the game here."
                 : $"{mod.Manifest.Name}: with the settings as they are, this changes nothing in the game. Its steps depend on {string.Join(", ", ids.Select(id => $"{id} (now {mod.Settings[id]})"))}: try another value with --set {ids[0]}=VALUE";
         }
         if (plan.Changes.Count > 0) yield break;
-        var others = mods.Except(idle).ToList();
+        // how the game is started is nothing that is changed in it
+        var others = mods.Except(idle).Where(m => !m.Manifest.Install.Any(op => op is LaunchOp && Planner.Holds(op.When, plan.Context, m))).ToList();
         if (others.Count == 0) yield break;
         var names = string.Join(", ", others.Select(m => m.Manifest.Name));
         yield return others.All(m => m.Manifest.Install.Where(op => Planner.Holds(op.When, plan.Context, m)).All(op => op is CopyOp))

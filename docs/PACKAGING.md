@@ -310,6 +310,10 @@ that the game compares. Then it is `everyone`, also when the host is the one who
 don't know, join a friend's game with the mod on one side only, and then the other way round. A `host`
 mod isn't counted even when it changes a file of an `"everyone"` mod; a `local` one is.
 
+A hotkey or a UI scale in an `"everyone"` mod would make friends' codes differ as soon as one of them
+changes it. Mark it `"personal": true`. Only do that when the game plays the same with any value: the
+manager then tells friends that they can play together.
+
 Neither code says anything about Steam Workshop items or the player's own files: see below.
 
 ## Files in folders that aren't only yours
@@ -398,6 +402,10 @@ in, with which settings. Two friends with the same code can have different Works
 files of their own, and a file that stayed because of `config` isn't in the code. If the game needs the
 same items on both sides, say so in the readme.
 
+**If your mod is a loader**, name the folders it loads from in `loads_from`. A plugin that somebody put
+there by hand keeps loading when every mod is off, and two friends with the same code can differ by it.
+The manager then says which files those are.
+
 ## Versions
 
 - `version` is required: one to four numbers and an optional label, `1.2.0`, `0.5.1`,
@@ -427,6 +435,10 @@ chosen. So:
 
 The fingerprint follows the build that is in the game, so two friends on different versions see
 different fingerprints.
+
+`"made_for"` is the game's version as the game itself shows it, in its menu or its patch notes:
+`"0.219.14 (Ashlands)"`. It is for people to read and decides nothing; `tested_builds` and `expect` are
+what the manager goes by.
 
 ## Documents and updates
 
@@ -540,6 +552,57 @@ a file version that goes up.
 
 `gdimm-cli on` switches on what a mod needs, as the window does; it goes off again with the last mod
 that needed it.
+
+## The mod needs the game started in a certain way
+
+Don't tell players to paste launch options. Say it in the mod, and GDIMM's Play does it.
+
+**An argument**, as many strategy games want it:
+
+```json
+"min_manager": "0.9.3",
+"install": [ { "op": "copy", "from": "files", "to": "{game}/Mods/My" },
+             { "op": "launch", "args": ["-mod", "Mods/My"] } ]
+```
+
+If the game takes a path from its own folder, write it like that and not with `{game}`: it is shorter,
+and a game folder with an unusual name can't get in the way.
+
+**BepInEx in a game's Linux version.** Its start script has to run before the game:
+
+```json
+"min_manager": "0.9.3",
+"install": [ { "op": "copy", "from": "BepInEx", "to": "{game}/BepInEx" },
+             { "op": "copy", "from": "doorstop_libs", "to": "{game}/doorstop_libs" },
+             { "op": "copy", "from": "start_game_bepinex.sh", "to": "{game}/start_game_bepinex.sh", "executable": true },
+             { "op": "launch", "through": "{game}/start_game_bepinex.sh", "when": { "platform": ["linux"] } } ]
+```
+
+The script must begin with `#!` and start what it is given (`exec "$@"`), as the ones for Steam's
+`%command%` do. For the Windows version under Proton use `dll-override` instead. Try it with
+`gdimm-cli play GAME --dry-run`, which shows what would be started. Say in the description that the mod
+loads only when the game is started from GDIMM.
+
+## A pack: one mod that switches on a set
+
+A pack is a mod with `requires` and no steps:
+
+```json
+{ "format": "gdimm-1", "id": "valheim.friday-pack", "name": "Friday Pack", "version": "1.0.0",
+  "game": { "steam_appid": 892970, "name": "Valheim", "probe": "valheim.exe" },
+  "requires": [ "valheim.bepinex", { "id": "valheim.craft", "version": ">=2.1 <3" }, { "id": "valheim.map", "version": "1.0.0" } ],
+  "docs": [ "README.md" ], "install": [] }
+```
+
+Switching it on switches on the mods it names. Switching it off switches those off again, except any
+that the player had switched on themselves or that another mod needs. `"install": []` has to be there. A
+plain version (`"1.0.0"`) pins exactly that one; a range leaves room for updates. Leave `multiplayer`
+out: the mods in it count for themselves.
+
+The pack doesn't contain the mods, and nothing fetches a missing one yet: hand their files out with it
+(one zip of all the `.gdimod` files can be dropped on the window), or say in the readme where to get
+them. A missing one is named, and nothing is applied until it is there. Try them together:
+`gdimm-cli try pack bepinex craft map`.
 
 ## Before a release
 

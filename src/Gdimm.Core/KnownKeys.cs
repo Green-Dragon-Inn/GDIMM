@@ -13,13 +13,14 @@ static class KnownKeys
     /// <summary>The keys of each kind of object. A new key goes into its line here, and is read in Manifest.cs.</summary>
     static readonly Dictionary<string, string> Of = new(StringComparer.Ordinal)
     {
-        ["a mod.json"] = "format id name version authors description changes homepage after_install game multiplayer requires requires_plugins conflicts overrides min_manager settings install docs updates build",
+        ["a mod.json"] = "format id name version authors description changes homepage after_install game multiplayer requires requires_plugins conflicts overrides min_manager made_for loads_from settings install docs updates build",
         ["a plugin.json"] = "format id name version authors description homepage game assembly type min_manager updates build",
         ["the build note"] = "commit dirty",      // written by "pack"
         ["the game"] = "steam_appid id name probe tested_builds icon banner look_in",
         ["an entry of requires"] = "id version",
+        ["an entry of loads_from"] = "in only",
         ["a document"] = "title file",
-        ["a setting"] = "id label type default min max choices note true false write section",
+        ["a setting"] = "id label type default min max choices note true false write section personal",
         ["a choice"] = "value label",
         ["a copy step"] = "op when from to mode executable expect",
         ["a remove step"] = "op when file expect",
@@ -34,6 +35,7 @@ static class KnownKeys
         ["a derive step"] = "op when file from with",
         ["a build step"] = "op when from as with",
         ["a dll-override step"] = "op when dlls",
+        ["a launch step"] = "op when args through program env",
     };
 
     /// <summary>Values of the wrong kind that reading passes over in silence, as if the key weren't there.</summary>
@@ -41,7 +43,7 @@ static class KnownKeys
     {
         (_, "min" or "max") when value is not JsonValue v || !v.TryGetValue<long>(out _) => "must be a whole number, without quotes",
         (_, "occurrences") when value is not JsonValue v || !v.TryGetValue<int>(out _) => "must be a whole number, without quotes",
-        (_, "create") when value is not JsonValue v || !v.TryGetValue<bool>(out _) => "must be true or false, without quotes",
+        (_, "create" or "personal") when value is not JsonValue v || !v.TryGetValue<bool>(out _) => "must be true or false, without quotes",
         (_, "bytes" or "find" or "choices" or "overrides") or ("an archive step", "expect") when value is not JsonArray => "must be a list: [ … ]",
         ("a delta step", "patch") or ("a document", "file") or ("an entry for an archive", "from") when IsEmpty(value) => "is empty: name a file in the package",
         ("a build step", "from") when IsEmpty(value) => "is empty: name a file or folder inside the package",
@@ -75,6 +77,7 @@ static class KnownKeys
         if (plugin) return;
         Each(root["requires"], "an entry of requires", "requires");
         Each(root["requires_plugins"], "an entry of requires", "requires_plugins");
+        Each(root["loads_from"], "an entry of loads_from", "loads_from");
         Each(root["docs"], "a document", "docs");
         Each(root["settings"], "a setting", "settings");
         if (root["settings"] is JsonArray settings)
@@ -133,7 +136,7 @@ static class KnownKeys
             // a path with this in it is refused for its form, too, which says less
             if (found.Count > 0) errors.RemoveAll(e => e.StartsWith(where + ": '", StringComparison.Ordinal));
             foreach (var m in found)
-                errors.Add($"{where}: '{m.Value}' would stay as it is written: a setting's value is only put into the values of an \"ini\" step, the lines of a \"lines\" step and the \"text\" of an entry that is added to an archive." +
+                errors.Add($"{where}: '{m.Value}' would stay as it is written: a setting's value is only put into the values of an \"ini\" step, the lines of a \"lines\" step, the \"args\" and \"env\" of a \"launch\" step and the \"text\" of an entry that is added to an archive." +
                            (where.StartsWith("install[", StringComparison.Ordinal) ? $" Here, write one step for each value, with \"when\": {{ \"setting\": {{ \"{m.Groups[1].Value}\": … }} }}" : ""));
         }
         // code: the text goes into a file as it is, and in Lua {settings.x} is a table. It is a mistake when the mod has such a setting
@@ -167,7 +170,7 @@ static class KnownKeys
             }
         }
         // these are shown to the player as they are. (The description and the changes are, too, but they can speak of such a thing.)
-        foreach (var key in new[] { "settings" }) Look(root[key], key);
+        foreach (var key in new[] { "settings", "loads_from" }) Look(root[key], key);
         // what the player reads after installing may speak of anything in braces (a file called {settings.ini}); it is a slip
         // only when it names one of the mod's own settings, whose value will not be put in
         if (root["after_install"] is JsonValue after && after.TryGetValue<string>(out var afterText))
@@ -188,7 +191,7 @@ static class KnownKeys
                             if (part == "text" && content is JsonValue t && t.TryGetValue<string>(out var text)) Here(text, $"{where}[{n}].text", code: true);
                             else Look(content, $"{where}[{n}].{part}");
                 }
-                else Look(value, where, inserted: (op, key) is ("ini", "set") or ("lines", "add"));
+                else Look(value, where, inserted: (op, key) is ("ini", "set") or ("lines", "add") or ("launch", "args" or "env"));
             }
         }
     }

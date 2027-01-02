@@ -110,6 +110,11 @@ public sealed record AppliedMod(string Id, string Name, string Version, string C
     /// <summary>The settings that differ from the mod's defaults, as "a=1;b=x" (values escaped like in a web address, so the text has no spaces).</summary>
     public string SettingsText => string.Join(';', Settings.OrderBy(s => s.Key, StringComparer.Ordinal).Select(s => s.Key + "=" + Uri.EscapeDataString(s.Value)));
 
+    /// <summary>The ids of those of Settings that are the player's own ("personal" in mod.json) and needn't be the same for everyone. (Since 0.9.3.)</summary>
+    public IReadOnlyList<string> Personal { get; init; } = [];
+    /// <summary>The same mod without the player's own settings: what has to be the same for everyone.</summary>
+    internal AppliedMod Shared => Personal.Count == 0 ? this : this with { Settings = Settings.Where(s => !Personal.Contains(s.Key)).ToDictionary(), Personal = [] };
+
     // What a record from before 0.7.0 doesn't have: it is read as "none", and the next Apply writes it down.
     /// <summary>The plugins its "derive" and "build" steps use, by id.</summary>
     public IReadOnlyList<UsedPlugin> Plugins { get; init; } = [];
@@ -196,6 +201,7 @@ public sealed class GameState
                     state.Applied.Add(new AppliedMod(o["id"]!.GetValue<string>(), o["name"]!.GetValue<string>(), o["version"]!.GetValue<string>(),
                         o["content_id"]!.GetValue<string>(), Enum.Parse<Multiplayer>(o["multiplayer"]!.GetValue<string>()), settings)
                     {
+                        Personal = [.. (o["personal"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
                         Plugins = [.. (o["plugins"] as JsonArray ?? []).Select(n => new UsedPlugin(n!["id"]!.GetValue<string>(), n["name"]!.GetValue<string>(), n["version"]!.GetValue<string>(), n["build"]!.GetValue<string>()))],
                         LeftOut = [.. (o["left_out"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
                         ChangesFilesOf = [.. (o["changes_files_of"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
@@ -424,6 +430,7 @@ public sealed class GameState
             {
                 ["id"] = a.Id, ["name"] = a.Name, ["version"] = a.Version, ["content_id"] = a.ContentId, ["multiplayer"] = a.Multiplayer.ToString(),
                 ["settings"] = new JsonObject(a.Settings.Select(s => new KeyValuePair<string, JsonNode?>(s.Key, s.Value))),
+                ["personal"] = new JsonArray([.. a.Personal.Select(x => (JsonNode)x)]),
                 ["plugins"] = new JsonArray([.. a.Plugins.Select(p => (JsonNode)new JsonObject { ["id"] = p.Id, ["name"] = p.Name, ["version"] = p.Version, ["build"] = p.Build })]),
                 ["left_out"] = new JsonArray([.. a.LeftOut.Select(x => (JsonNode)x)]),
                 ["changes_files_of"] = new JsonArray([.. a.ChangesFilesOf.Select(x => (JsonNode)x)]),

@@ -12,12 +12,13 @@ namespace Gdimm.Core;
 /// pages, and both the window and the command line need it when a mod's "derive" step asks a plugin to make a file.
 /// A plugin is loaded once and stays as it is, until Forget: then the next Load reads its files again, which is how a
 /// newer build of a plugin starts to run without the program being started again. Each load has a room of its own
-/// (an AssemblyLoadContext), so the new build's library stands beside the old one's; the old one is not unloaded, it
-/// is only no longer asked for anything, and takes its few hundred KB with it when the program ends.
+/// (an AssemblyLoadContext), so the new build's library stands beside the old one's. The old one's room is unloaded, which
+/// .NET does only when nothing of it is in use any more: a thread in it, a timer, a handler somewhere. So whether the room
+/// is gone tells whether the plugin has stopped (End).
 /// </summary>
 public static class PluginCode
 {
-    sealed class Context(PluginInfo info) : AssemblyLoadContext(isCollectible: false)
+    sealed class Context(PluginInfo info) : AssemblyLoadContext(info.Id, isCollectible: true)
     {
         protected override Assembly? Load(AssemblyName name)
         {
@@ -27,6 +28,19 @@ public static class PluginCode
         }
 
         public Assembly LoadMain() => Read(info.AssemblyFile);
+
+        /// <summary>
+        /// Nothing can be loaded into a room that is being unloaded. What the plugin is still ending may need a library of
+        /// its that it hasn't used so far, and without it a thread of the plugin's would take the manager down: so all are loaded first.
+        /// </summary>
+        public void LoadRest()
+        {
+            foreach (var file in info.Files.Keys.Where(f => !f.Contains('/') && f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)))
+            {
+                try { LoadFromAssemblyName(new AssemblyName(Path.GetFileNameWithoutExtension(file))); }
+                catch (Exception) { }      // not a .NET library, or not one that can be read now
+            }
+        }
 
         /// <summary>Only what the plugin had when it was looked at: ReadFile compares the bytes that are run with that.</summary>
         Assembly Read(string file) => LoadFromStream(new MemoryStream(info.ReadFile(file)));
@@ -39,7 +53,14 @@ public static class PluginCode
     /// <summary>What came with 0.9.0: to IPluginHost, and to GameMod.</summary>
     static readonly string[] Since090 = ["OpenFolder", "ShowMods"], ModSince090 = ["Files"];
 
-    static readonly Dictionary<string, (IPlugin? Instance, string? Error)> Loaded = new(StringComparer.Ordinal);
+    static readonly Dictionary<string, (IPlugin? Instance, string? Error, Context? Room)> Loaded = new(StringComparer.Ordinal);
+
+    /// <summary>The rooms of what was forgotten, by plugin, and how often it was looked whether they are gone. Weak: the manager itself must not keep them.</summary>
+    static readonly Dictionary<string, (List<WeakReference> Rooms, int Looks)> Past = new(StringComparer.Ordinal);
+    /// <summary>After so many looks, a second apart, what is left isn't on its way out.</summary>
+    const int Enough = 6;
+    static readonly Dictionary<string, int> Working = new(StringComparer.Ordinal);
+    static int _looking;
 
     /// <summary>The plugin, running. Throws with the reason when it can't be loaded; the reason is remembered, it is not tried again.</summary>
     public static IPlugin Load(PluginInfo info)
@@ -48,18 +69,19 @@ public static class PluginCode
         {
             if (!Loaded.TryGetValue(info.Id, out var known))
             {
+                Context? room = null;
                 try
                 {
                     if (info.MinManager is { } min && min > ModVersion.Parse(ManagerInfo.Version))
                         throw new GdimmException($"it needs GDIMM {min} or newer; this is {ManagerInfo.Version}");
-                    var assembly = new Context(info).LoadMain();
+                    var assembly = (room = new Context(info)).LoadMain();
                     var type = assembly.GetType(info.TypeName) ?? throw new GdimmException($"there is no class {info.TypeName} in {info.AssemblyFile}");
-                    known = (Activator.CreateInstance(type) as IPlugin ?? throw new GdimmException($"{info.TypeName} is not a plugin (it doesn't implement IPlugin)"), null);
+                    known = (Activator.CreateInstance(type) as IPlugin ?? throw new GdimmException($"{info.TypeName} is not a plugin (it doesn't implement IPlugin)"), null, room);
                 }
                 catch (Exception e)
                 {
                     if (e is not GdimmException) ErrorLog.Plugin(info, "being started", e);
-                    known = (null, (e as TargetInvocationException)?.InnerException?.Message ?? e.Message);
+                    known = (null, (e as TargetInvocationException)?.InnerException?.Message ?? e.Message, room);
                 }
                 Loaded[info.Id] = known;
             }
@@ -141,10 +163,105 @@ public static class PluginCode
         return null;
     }
 
-    /// <summary>Forgets a plugin that was loaded (or that couldn't be), so that the next Load reads what is installed now.</summary>
+    /// <summary>Forgets a plugin that was loaded (or that couldn't be), so that the next Load reads what is installed now. Whoever holds the plugin lets go of it first.</summary>
     public static void Forget(string id)
     {
-        lock (Loaded) Loaded.Remove(id);
+        lock (Loaded)
+        {
+            if (!Loaded.Remove(id, out var known) || known.Room is not { } room) return;
+            Past[id] = ([.. Past.GetValueOrDefault(id).Rooms ?? [], new WeakReference(room, trackResurrection: true)], 0);
+            room.LoadRest();
+            try { room.Unload(); }
+            catch (Exception) { }      // what the plugin does when it is told (Unloading): it is on its way out
+        }
+    }
+
+    /// <summary>What became of the code of a plugin that was forgotten.</summary>
+    public enum Ended
+    {
+        /// <summary>None was forgotten since the program was started.</summary>
+        NeverRan,
+        /// <summary>It isn't known yet: see Look.</summary>
+        Looking,
+        /// <summary>.NET has unloaded it. No thread, timer or handler of it is there any more.</summary>
+        Gone,
+        /// <summary>Something holds on to it: a thread or a timer it didn't stop, or a handler it left somewhere.</summary>
+        Left,
+    }
+
+    /// <summary>What became of the builds of this plugin that were forgotten. It is as new as the last Look.</summary>
+    public static Ended End(string id)
+    {
+        lock (Loaded)
+        {
+            if (!Past.TryGetValue(id, out var past)) return Ended.NeverRan;
+            past.Rooms.RemoveAll(r => !r.IsAlive);
+            return past.Rooms.Count == 0 ? Ended.Gone : past.Looks < Enough ? Ended.Looking : Ended.Left;
+        }
+    }
+
+    /// <summary>The plugins of which a forgotten build isn't known to be gone.</summary>
+    public static IReadOnlyList<(string Id, Ended End)> NotGone
+    {
+        get
+        {
+            lock (Loaded) return [.. Past.Keys.Select(id => (id, End(id))).Where(p => p.Item2 != Ended.Gone)];
+        }
+    }
+
+    /// <summary>
+    /// Clears the memory up, which is when .NET finds out what is no longer in use. Not for the window's thread: a plugin's
+    /// finalizer can take any time. One at a time; a look that is stuck in one counts all the same.
+    /// </summary>
+    public static void Look()
+    {
+        lock (Loaded)
+            foreach (var (id, past) in Past.ToList()) Past[id] = (past.Rooms, past.Looks + 1);
+        if (Interlocked.Exchange(ref _looking, 1) == 1) return;
+        try
+        {
+            for (var i = 0; i < 3 && NotGone.Count > 0; i++)
+            {
+                if (i == 1) ClearJson();
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _looking, 0);
+        }
+    }
+
+    /// <summary>
+    /// JsonSerializer remembers every class it has read or written, a plugin's too, and would keep the plugin for that alone.
+    /// .NET has a way to make it forget them, made for code that is changed while it runs. Should it be gone one day, such a
+    /// plugin looks like one that left something behind.
+    /// </summary>
+    static void ClearJson()
+    {
+        try
+        {
+            typeof(System.Text.Json.JsonSerializer).Assembly.GetType("System.Text.Json.JsonSerializerOptionsUpdateHandler")
+                ?.GetMethod("ClearCache", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.Invoke(null, [null]);
+        }
+        catch (Exception) { }
+    }
+
+    /// <summary>The plugin is making or building something for a mod right now.</summary>
+    public static bool AtWork(string id)
+    {
+        lock (Working) return Working.GetValueOrDefault(id) > 0;
+    }
+
+    static T Work<T>(string id, Func<T> what)
+    {
+        lock (Working) Working[id] = Working.GetValueOrDefault(id) + 1;
+        try { return what(); }
+        finally
+        {
+            lock (Working) Working[id]--;
+        }
     }
 
     /// <summary>What a "build" step asks for: the plugin's way to put mods' files into the game, with the plugin's build so a newer plugin builds anew. Null when the plugin doesn't build that.</summary>
@@ -180,7 +297,7 @@ public static class PluginCode
         {
             try
             {
-                return maker.Make(name, original, source);
+                return Work(info.Id, () => maker.Make(name, original, source));
             }
             catch (Exception e)
             {
@@ -200,7 +317,7 @@ public static class PluginCode
         {
             try
             {
-                return builder.Plan(name, job);
+                return Work(info.Id, () => builder.Plan(name, job));
             }
             catch (Exception e)
             {
@@ -214,7 +331,11 @@ public static class PluginCode
         {
             try
             {
-                builder.Build(name, job, output);
+                Work(info.Id, () =>
+                {
+                    builder.Build(name, job, output);
+                    return true;
+                });
             }
             catch (Exception e)
             {

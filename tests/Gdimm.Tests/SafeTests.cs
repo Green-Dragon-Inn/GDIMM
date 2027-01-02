@@ -352,6 +352,36 @@ public class SafeTests
     }
 
     [Fact]
+    public void What_is_shown_of_a_plugin_that_is_not_loaded_claims_no_signature_it_has_not()
+    {
+        using var sb = new Sandbox();
+        PlantPlugin(Path.Combine(sb.Root, "dist"), folder: "p");
+        var (key, file) = (MakerKey.Make(Path.Combine(sb.Root, "maker.key")), Path.Combine(sb.Root, "p.gdiplugin"));
+        PluginInfo.Pack(Path.Combine(sb.Root, "dist", "p"), file);
+        Signatures.Sign(file, [key]);
+        sb.Manager.Add(file);
+
+        // switched off, all that its plugin.json and the record say is still there to show
+        sb.Manager.SwitchPlugin("test.maker", false);
+        var off = Assert.Single(sb.Manager.Plugins());
+        Assert.StartsWith("Signed, key ", sb.Manager.SignatureOf(off));
+
+        // other files in its place have its id, and with it what the manager remembers of the signed ones: that is not said of these
+        File.WriteAllText(off.AssemblyPath, "somebody else's");
+        sb.Manager.Refresh();
+        var changed = Assert.Single(sb.Manager.StrayPlugins());
+        Assert.Equal((off.Name, off.Version, off.Location), (changed.Plugin.Name, changed.Plugin.Version, changed.Plugin.Location));
+        Assert.StartsWith("None for these files", changed.Signature);
+        Assert.StartsWith("Changed since you added it: not loaded.", changed.Explained);
+
+        PlantPlugin(sb.Manager.PluginsDir, id: "test.planted");
+        sb.Manager.Refresh();
+        var planted = Assert.Single(sb.Manager.StrayPlugins(), s => !s.Changed);
+        Assert.StartsWith("Not known", planted.Signature);
+        Assert.StartsWith("Not added by you: not loaded.", planted.Explained);
+    }
+
+    [Fact]
     public void Code_that_changed_after_it_was_looked_at_is_not_run()
     {
         using var sb = new Sandbox();

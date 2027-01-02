@@ -133,6 +133,36 @@ public static class Steam
         }
     }
 
+    /// <summary>Steam's own program, and what comes before its options; null when it isn't found. With a pretend Steam, what stands in for it.</summary>
+    public static (string File, string[] Before)? Program()
+    {
+        if (Pretend.Steam is not null) return Pretend.SteamProgram is { } instead ? (instead, []) : null;
+        if (Roots().FirstOrDefault() is not { } root) return null;
+        if (OperatingSystem.IsWindows()) return Path.Combine(root, "steam.exe") is var exe && File.Exists(exe) ? (exe, []) : null;
+        if (root.Contains("/com.valvesoftware.Steam/")) return GameStart.OnPath("flatpak") is { } flatpak ? (flatpak, ["run", "com.valvesoftware.Steam"]) : null;
+        if (root.Contains("/snap/steam/")) return GameStart.OnPath("snap") is { } snap ? (snap, ["run", "steam"]) : null;
+        return (GameStart.OnPath("steam") ?? Path.Combine(root, "steam.sh")) is var steam && File.Exists(steam) ? (steam, []) : null;
+    }
+
+    /// <summary>Whether Steam runs. A pretend one does while the process runs whose number is in its steam.pid.</summary>
+    public static bool IsRunning()
+    {
+        if (Pretend.Steam is not null)
+        {
+            var file = Path.Combine(Pretend.Steam.Split(Path.PathSeparator)[0], "steam.pid");
+            if (!File.Exists(file) || !int.TryParse(File.ReadAllText(file), out var pid)) return false;
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById(pid);
+                return !process.HasExited;
+            }
+            catch (ArgumentException) { return false; }
+        }
+        var found = System.Diagnostics.Process.GetProcessesByName("steam");
+        foreach (var process in found) process.Dispose();
+        return found.Length > 0;
+    }
+
     /// <summary>The same folder reached through a link (~/.steam/steam) counts once.</summary>
     static List<string> Distinct(IEnumerable<string> folders)
     {

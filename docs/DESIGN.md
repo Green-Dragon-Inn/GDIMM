@@ -166,6 +166,12 @@ often is the load order. It is in the record only when the lines stand otherwise
 would put them, so a code changes for nobody else, and the Apply after such a change only brings the
 record up to date. One thing it doesn't even out: a
 local mod with a step for one system only counts on that system, because there the files do differ.
+One exception is the maker's to make (0.9.3): a setting marked `personal` is left out of the
+multiplayer code, so there equal codes mean equal files but for the values of personal settings. `pack`
+refuses one that decides whether a step other than `ini` is done. The code for all mods has no
+exception. And the codes are about GDIMM's mods only: what else lies in a loader's folders
+(`loads_from`) is named beside them, not counted, because a file that isn't ours has no build and no
+maker to ask.
 
 **There are two fingerprints** (2026-12-29, the answer to an open question here). *Fingerprint
 (Multiplayer)* is the one above: a mismatch means "you can't play together". *Fingerprint (All Mods)*
@@ -320,6 +326,13 @@ The decisions in it:
   game's mods are: a game's plugins are listed under them. The plugin stays in `Manager.Plugins()`; what
   runs code asks `PluginOff` first. A mod that needs it is blocked with a message of its own, not as if
   the plugin were missing.
+- **Whether a plugin has stopped is known, not guessed** (0.9.3). A plugin is loaded into a context
+  that can be unloaded. When it is switched off, removed or replaced, the manager lets go of everything
+  of it and keeps a weak reference; when that is dead, no thread, timer or handler of the plugin can be
+  left, and the row says "stopped". While it lives, something holds on to the plugin, which is not the
+  same as running: so the words are "may still run". A false "may still run" is possible (the window
+  or .NET holding a class of the plugin's: .NET's JSON cache did, and is cleared by its own hot-reload
+  hook), a false "stopped" is not. Native threads of a plugin's own library are outside of this.
 - **A plugin describes its page; the manager draws it.** The API is sections of texts, inputs,
   buttons and tables, not the window toolkit. Every plugin looks like the manager in both themes, a
   plugin doesn't break when the manager's window is rebuilt (this one has been, twice), and the API
@@ -377,6 +390,24 @@ program for Linux beside them. And there was nothing a plugin could call, so eac
 Wine, Proton and prefixes: `IPluginHost.Start` does it (`GameStart` in the engine). A prefix that Proton made is run
 by that Proton, any other by wine; without a prefix it doesn't guess (wine's own default would be somebody else's
 prefix), it says where to choose one.
+
+### Starting a game the way its mods need it (0.9.3)
+
+Only the manager's own Play uses what mods declare, and Steam's launch options are never read or
+written: they are the player's, Steam keeps them in memory while it runs, and a leftover line would
+break the game once the mod is gone. So "All off" has nothing to clean up. Arguments go through
+`steam -applaunch`, which leaves the overlay and the runtime as they are (tried on 2027-01-01: the
+argument arrived after the player's own options, with no question from Steam). Variables and a start
+script can't go that way, so the game is started directly, without the overlay; that is offered for
+native Linux games and for games that aren't Steam's. Under Proton it isn't: `dll-override` covers the
+loader there.
+
+It is an install step and not a key of its own, because the build id is made from the steps: another
+argument is another code. A mod stays data. Only a file in the game's folder is started, looked at where
+it really is, by its whole path, with a list of arguments and no shell. Steam is the one part that isn't
+ours: on Linux it starts games with a shell's command line, and nothing promises that it quotes what it
+was given, so nothing that a shell could read as more than text is passed to it. What a mod's script
+does when the player presses Play is what a mod's DLL could do as well.
 
 ### What an Apply leaves when it goes wrong, and which prefix it was in (0.7.0)
 
