@@ -49,7 +49,7 @@ public partial class MainWindow
         Grid.SetColumn(button, 1);
         line.Children.Add(box);
         line.Children.Add(button);
-        _fromStep = Ui.Text(busy ? _fromSaid : "Paste the address of a mod or plugin: a file, a feed.json, or a GitHub repository. You see what it is before anything is added.", "cap");
+        _fromStep = Ui.Text(busy ? _fromSaid : $"Paste the address of a mod or plugin: a file, a feed.json{(_manager.AsksThunderstore ? ", a GitHub repository, or a page on thunderstore.io" : ", or a GitHub repository")}. You see what it is before anything is added.", "cap");
         _fromBar = new ProgressBar { Minimum = 0, Height = 3, MinHeight = 3, IsVisible = busy };
         ShowFromSize();
         return Ui.Column(0, Ui.Text("Add from an address", "h2").Margin(0, 0, 0, 8), Ui.Card(Ui.Column(8, line, _fromStep, _fromBar), round: true, padding: new Thickness(14, 12)));
@@ -78,7 +78,7 @@ public partial class MainWindow
         Notice? said = null;
         try
         {
-            var found = await Task.Run(() => FromAddress.Look(address, stop.Token));
+            var found = await Task.Run(() => FromAddress.Look(address, stop.Token, _manager.AsksThunderstore));
             // where the address tells all there is to know, the question comes before the download; else the file is asked first what it is
             var chosen = found.Files.Count > 1 || found.Files[0].Described ? await Choose(found.Files, "") : found.Files;
             stop.Token.ThrowIfCancellationRequested();
@@ -96,7 +96,7 @@ public partial class MainWindow
                     _fromSaid = $"Downloading {item.Label} · {Ui.Size(done)}{(total > 0 ? $" of {Ui.Size(total)}" : "")}";
                     ShowFromSize();
                 });
-            }, stop.Token));
+            }, stop.Token, imports: true));
             var sure = here.Where(h => h.AsSaid).ToList();
             if (here.Count > sure.Count)
             {
@@ -104,7 +104,7 @@ public partial class MainWindow
                 sure.AddRange(await Choose([.. here.Where(h => !h.AsSaid)], chosen.Any(c => c.Described) ? "This is not what the address said it would be. What the files themselves say:" : ""));
             }
             stop.Token.ThrowIfCancellationRequested();
-            if (sure.Count > 0) await AddFiles(sure.Select(s => s.File!), found, sure.Where(s => s.Kind == "plugin").Select(s => s.Id!).ToHashSet());
+            if (sure.Count > 0) await AddFiles(sure.Select(s => s.File!), found, sure.Where(s => s.Kind == "plugin").Select(s => s.Id!).ToHashSet(), sure);
             if (sure.Count > 0 && _notice is { Bad: false }) _fromText = "";
             if (problems.Count > 0) said = new(string.Join("\n", problems.Concat(sure.Count > 0 && _notice is { } added ? [added.Text] : [])), true, sure.Count > 0 ? "Not all of it was added" : "Not added");
         }

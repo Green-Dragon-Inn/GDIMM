@@ -77,6 +77,22 @@ Around that, the window has:
 Unzip the folder for your system and start **GDIMM** (`GDIMM.exe` on Windows). Drop a `.gdimod` on
 the window, or press *Add mod*. Switch the mods on, press *Apply* (or *Apply and play*), and play.
 
+**"This game's folder has a record from another GDIMM."** GDIMM keeps its notes about a game in the
+game's folder. You see this after setting up the PC or GDIMM anew, or when the game's folder came from
+somewhere else. Nothing is done with the game until you choose; Play works as always. **Use it** if it
+is your own: GDIMM then knows what was there before the mods, and "All off" puts it back. It first shows
+which files outside the game's folder that includes; if you don't know them, don't. **Put it away** if
+the folder came from somebody else: the notes move to GDIMM's "set aside" folder and the game counts as
+it is now. Files that the other mods put in stay; for a Steam game, "Verify integrity of game files"
+gives back Steam's own. On the command line: `gdimm-cli record GAME`, then `use` or `put-away`.
+
+**A mod that is only a .zip.** Drop it on the window, or paste a link to the .zip under Downloads.
+GDIMM shows where its files would go, which programs and scripts it found in it and what it would
+replace, and adds it when you say so. If nothing says where the files go, you choose
+the folder. From then on it is a mod like any other: off means gone. To have the same code as your
+friends, import the same zip with the same answers, or send them the .gdimod. For .7z and .rar: unpack,
+and pack again as .zip.
+
 ## For mod makers
 
 ```

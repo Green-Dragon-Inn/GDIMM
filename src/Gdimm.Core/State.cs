@@ -52,6 +52,9 @@ public sealed record FileEntry
     /// <summary>On Linux: the file was to get the permission to run, and it had no effect (a drive that knows no such thing). It isn't tried again until the file is written anew.</summary>
     public bool CantRun { get; init; }
 
+    /// <summary>The name has the mod's number in an order in it ("order" in a copy step): it is the manager's own making, and the mod can have another number at the next Apply.</summary>
+    public bool Numbered { get; init; }
+
     /// <summary>A mod's file that is the player's to edit. With an original it was the player's from the start, and no mod's (records from 0.9.0 and before say otherwise).</summary>
     internal bool PlayersOwn => Config && Original is null;
 
@@ -60,7 +63,7 @@ public sealed record FileEntry
 
     public bool SameAs(FileEntry? other) =>
         other is not null && Root == other.Root && Rel == other.Rel && Original == other.Original && DeployedSha == other.DeployedSha &&
-        Config == other.Config && Recipe == other.Recipe && (IniKeys ?? []).SequenceEqual(other.IniKeys ?? []) &&
+        Config == other.Config && Numbered == other.Numbered && Recipe == other.Recipe && (IniKeys ?? []).SequenceEqual(other.IniKeys ?? []) &&
         (AddedLines ?? []).SequenceEqual(other.AddedLines ?? []) && Arranged == other.Arranged && (Bytes ?? []).SequenceEqual(other.Bytes ?? []) && WrittenOver == other.WrittenOver && Owners.SequenceEqual(other.Owners);      // not Customized: the file itself shows that, until the manager next writes it
 
     /// <summary>Whether two records say the same about the mods' part in a file that the game has saved in between: the same values and lines from the same mods.</summary>
@@ -83,13 +86,23 @@ public sealed record FileEntry
         ["lines"] = AddedLines is null ? null : new JsonArray([.. AddedLines.Select(l => (JsonNode)new JsonObject { ["section"] = l.Section, ["line"] = l.Line, ["new_section"] = l.NewSection })]),
         ["arranged"] = Arranged, ["cant_run"] = CantRun,
         ["bytes"] = Bytes is null ? null : new JsonArray([.. Bytes.Select(b => (JsonNode)new JsonObject { ["at"] = b.At, ["before"] = b.Before, ["set"] = b.Set })]),
-        ["config_sha"] = ConfigSha, ["written_over"] = WrittenOver,
+        ["config_sha"] = ConfigSha, ["written_over"] = WrittenOver, ["numbered"] = Numbered,
     };
+
+    /// <summary>A saved original is found under its hash. Anything else in that place could name a file anywhere on the disk.</summary>
+    static string NameOfSaved(string sha) => sha.Length == 64 && sha.All(char.IsAsciiHexDigitLower) ? sha : throw new JsonException();
+
+    /// <summary>A path below one of the folders that files go into, and not into the manager's own. No manager ever wrote another one down.</summary>
+    static string RootOf(JsonObject o)
+    {
+        var (root, rel) = (o["root"]!.GetValue<string>(), o["rel"]!.GetValue<string>());
+        return (root == "game" || Moved.Roots.Contains(root)) && Moved.IsBelow(rel) && !rel.Split('/', '\\').Contains(".gdimm", StringComparer.OrdinalIgnoreCase) ? root : throw new OddPath($"{{{root}}}/{rel}");
+    }
 
     public static FileEntry FromJson(JsonObject o) => new()
     {
-        Root = o["root"]!.GetValue<string>(), Rel = o["rel"]!.GetValue<string>(),
-        Original = o["original"] is JsonObject orig ? new OriginalInfo(orig["sha256"]!.GetValue<string>(), orig["size"]!.GetValue<long>()) { Mode = (UnixFileMode?)orig["mode"]?.GetValue<int>() } : null,
+        Root = RootOf(o), Rel = o["rel"]!.GetValue<string>(),
+        Original = o["original"] is JsonObject orig ? new OriginalInfo(NameOfSaved(orig["sha256"]!.GetValue<string>()), orig["size"]!.GetValue<long>()) { Mode = (UnixFileMode?)orig["mode"]?.GetValue<int>() } : null,
         DeployedSha = o["deployed"]!.GetValue<string>(), DeployedSize = o["size"]?.GetValue<long>() ?? 0,
         Owners = [.. (o["owners"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
         Config = o["config"]?.GetValue<bool>() ?? false, Customized = o["customized"]?.GetValue<bool>() ?? false, Recipe = o["recipe"]?.GetValue<string>(),
@@ -97,7 +110,7 @@ public sealed record FileEntry
         AddedLines = o["lines"] is not JsonArray lines ? null : [.. lines.Select(l => new AddedLine(l!["section"]?.GetValue<string>(), l["line"]!.GetValue<string>(), l["new_section"]!.GetValue<bool>()))],
         Arranged = o["arranged"]?.GetValue<bool>() ?? false, CantRun = o["cant_run"]?.GetValue<bool>() ?? false,
         Bytes = o["bytes"] is not JsonArray bytes ? null : [.. bytes.Select(b => new PatchedBytes(b!["at"]!.GetValue<long>(), b["before"]!.GetValue<string>(), b["set"]!.GetValue<string>()))],
-        ConfigSha = o["config_sha"]?.GetValue<string>(), WrittenOver = o["written_over"]?.GetValue<bool>() ?? false,
+        ConfigSha = o["config_sha"]?.GetValue<string>(), WrittenOver = o["written_over"]?.GetValue<bool>() ?? false, Numbered = o["numbered"]?.GetValue<bool>() ?? false,
     };
 }
 
@@ -138,12 +151,17 @@ public sealed record AppliedMod(string Id, string Name, string Version, string C
 }
 
 /// <summary>
-/// The place of a mod's line in a list that the player (or the game) has put into another order than the manager would.
+/// The place of a mod's line in a list, or of its files in a named order, where that is another one than these mods have by
+/// themselves: because of the player's ranking or a "load_after", or because the player or the game has moved the lines.
 /// </summary>
 /// <param name="List">the file, and the section in it when the line belongs in one: "{game}/mods.txt", "{game}/a.ini[Mods]"</param>
 /// <param name="Should">its place among all mods' lines there as the manager puts them in, from 1; the same on every PC with these mods</param>
 /// <param name="Stands">its place among them as they stand</param>
-public sealed record ListPlace(string List, int Should, int Stands);
+public sealed record ListPlace(string List, int Should, int Stands)
+{
+    /// <summary>What List begins with when it is a named order, whose places are the numbers in the names of files: "order:~mods". (Since 0.9.5.)</summary>
+    public const string OfNames = "order:";
+}
 
 public sealed record OverrideEntry(string Dll, string? Previous, string Value, IReadOnlyList<string> Owners);
 
@@ -158,6 +176,31 @@ public sealed class GameState
     public Dictionary<string, OverrideEntry> Overrides { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> CreatedDirs { get; } = [];
     public string? BuildId { get; set; }
+    /// <summary>Where each root besides "game" was at the last Apply ("documents": "/home/…/Documents"). Empty in records from before 0.9.5: then nobody knows.</summary>
+    internal Dictionary<string, string> Roots { get; } = new(StringComparer.Ordinal);
+    /// <summary>What the home of the manager that reads this marks its records with.</summary>
+    internal RecordKey? Key { get; private set; }
+    /// <summary>
+    /// The player said "use it" of a record that wasn't this home's (Manager.UseRecord). It stays so until the last mod is out: what it puts back
+    /// behind a link that leads out of the game's folder is then treated as outside that folder, which it is.
+    /// </summary>
+    internal bool TakenOver { get; set; }
+    /// <summary>Files that went off the record because their folder was at a place that isn't the player's own, or is none here, and have a saved original.</summary>
+    internal List<FileEntry> Unplaced { get; } = [];
+    /// <summary>The folders that files were on record for and that this game has none of here ("documents", for a game made for Linux).</summary>
+    internal List<string> NoSuchRoots { get; } = [];
+    /// <summary>For a folder with a mod's number in its name that the manager made ("game:mods/001"): the id of the mod whose folder it was at the last Apply.</summary>
+    internal Dictionary<string, string> NumberedDirs { get; } = new(StringComparer.Ordinal);
+    /// <summary>Only between an Apply that stopped and the next one: what has gone along to another such folder already, and the id of the mod it belongs to.</summary>
+    internal Dictionary<string, string> WentAlong { get; } = new(StringComparer.Ordinal);
+    /// <summary>The roots that are somewhere else now than at the last Apply, and where they were.</summary>
+    internal List<(string Root, string From)> Moves { get; } = [];
+    /// <summary>The files that are still where such a folder was. They are not among Files: the new place has none of them.</summary>
+    internal List<LeftBehind> LeftBehind { get; } = [];
+    /// <summary>The folders the manager made there ("documents:mods/new").</summary>
+    internal List<(string Folder, string Dir)> LeftDirs { get; } = [];
+    /// <summary>Every file on record, wherever it lies: what the saved originals are kept for.</summary>
+    internal IEnumerable<FileEntry> Recorded => Files.Values.Concat(LeftBehind.Select(l => l.Entry));
     /// <summary>The Wine prefix the mods were applied in. null: there was none, or an older GDIMM wrote this and didn't say.</summary>
     public string? Prefix { get; set; }
     /// <summary>The game was given another prefix, and the one its mods are in still exists.</summary>
@@ -172,65 +215,118 @@ public sealed class GameState
     internal List<FileEntry> Lost { get; } = [];
 
     /// <summary>Nothing of the mods is on record. A folder they made that other files are in since is no reason to keep records.</summary>
-    public bool IsEmpty => Files.Count == 0 && Applied.Count == 0 && Overrides.Count == 0;
+    public bool IsEmpty => Files.Count == 0 && LeftBehind.Count == 0 && Applied.Count == 0 && Overrides.Count == 0;
 
     static string StateFile(GameContext ctx) => Path.Combine(ctx.StateDir, "state.json");
     public static string JournalFile(GameContext ctx) => Path.Combine(ctx.StateDir, "journal.jsonl");
     public static string BackupFile(GameContext ctx, string sha256) => Path.Combine(ctx.StateDir, "originals", sha256);
 
-    public static GameState Load(GameContext ctx, HashCache hashes)
+    /// <summary>Whether an original is saved. A link under its name isn't one, wherever it leads.</summary>
+    internal static bool IsSaved(GameContext ctx, string sha256) => SafeFile.Look(BackupFile(ctx, sha256)) == Thing.File;
+
+    /// <summary>A saved original, when it is still what its name says.</summary>
+    internal static byte[]? ReadSaved(GameContext ctx, string sha256)
+    {
+        if (!IsSaved(ctx, sha256)) return null;
+        using var stream = SafeFile.OpenRead(BackupFile(ctx, sha256));
+        if (stream.Length > Array.MaxLength) return null;
+        var data = new byte[stream.Length];
+        stream.ReadExactly(data);
+        return Hashing.Sha256(data) == sha256 ? data : null;
+    }
+
+    /// <summary>The same for one of any size. It is compared through the same opening that it is then read from.</summary>
+    internal static FileStream? OpenSaved(GameContext ctx, string sha256)
+    {
+        if (!IsSaved(ctx, sha256)) return null;
+        var stream = SafeFile.OpenRead(BackupFile(ctx, sha256));
+        if (Hashing.Sha256(stream) == sha256)
+        {
+            stream.Position = 0;
+            return stream;
+        }
+        stream.Dispose();
+        return null;
+    }
+
+    /// <summary>
+    /// What is on record of a game. A record that isn't this home's own isn't read into anything and nothing is written, here or in the game's
+    /// folder: that is a RecordUndecided, until the player has said what to do with it (Records).
+    /// </summary>
+    public static GameState Load(GameContext ctx, HashCache hashes, RecordKey key)
+    {
+        var found = Records.Look(ctx, key);
+        if (found.Problem is { } problem) throw problem;
+        var state = found.State ?? new GameState();
+        state.Key = key;
+        // an Apply has the journal open: it is being done right now, not cut short
+        if (found.Busy) state.Busy = true;
+        else if (found.Lines.Count > 0)
+            try { state.Recover(ctx, hashes, found.Lines); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw new GdimmException($"An Apply in this game was cut short, and GDIMM can't write down now how far it came: {e.Message}"); }
+        var prefix = state.Prefix;
+        state.CheckPrefix(ctx);
+        Moved.Look(ctx, state, otherPrefix: prefix is not null && !Folders.Same(prefix, ctx.PrefixDir));
+        state.Stamp = StampOf(ctx);
+        return state;
+    }
+
+    /// <summary>What a state.json says, as plain data: nothing is looked up, and nothing is done.</summary>
+    internal static GameState Read(JsonObject root)
     {
         var state = new GameState();
-        var file = StateFile(ctx);
-        if (File.Exists(file))
+        foreach (var item in root["files"] as JsonArray ?? [])
         {
-            JsonObject root;
-            try
-            {
-                root = JsonNode.Parse(File.ReadAllText(file)) as JsonObject ?? throw new JsonException();
-                foreach (var item in root["files"] as JsonArray ?? [])
-                {
-                    var entry = FileEntry.FromJson((JsonObject)item!);
-                    state.Files[entry.Key] = entry;
-                }
-                foreach (var item in root["applied"] as JsonArray ?? [])
-                {
-                    var o = (JsonObject)item!;
-                    var settings = new SortedDictionary<string, string>(StringComparer.Ordinal);
-                    foreach (var s in o["settings"] as JsonObject ?? []) settings[s.Key] = s.Value!.GetValue<string>();
-                    state.Applied.Add(new AppliedMod(o["id"]!.GetValue<string>(), o["name"]!.GetValue<string>(), o["version"]!.GetValue<string>(),
-                        o["content_id"]!.GetValue<string>(), Enum.Parse<Multiplayer>(o["multiplayer"]!.GetValue<string>()), settings)
-                    {
-                        Personal = [.. (o["personal"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
-                        Plugins = [.. (o["plugins"] as JsonArray ?? []).Select(n => new UsedPlugin(n!["id"]!.GetValue<string>(), n["name"]!.GetValue<string>(), n["version"]!.GetValue<string>(), n["build"]!.GetValue<string>()))],
-                        LeftOut = [.. (o["left_out"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
-                        ChangesFilesOf = [.. (o["changes_files_of"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
-                        WinsOver = [.. (o["wins_over"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
-                        WonThrough = (o["won_through"] as JsonObject ?? []).ToDictionary(p => p.Key, p => p.Value!.GetValue<string>()),
-                        ListOrder = [.. (o["list_order"] as JsonArray ?? []).Select(n => new ListPlace(n!["list"]!.GetValue<string>(), n["should"]!.GetValue<int>(), n["stands"]!.GetValue<int>()))],
-                    });
-                }
-                foreach (var item in root["dll_overrides"] as JsonArray ?? [])
-                {
-                    var o = (JsonObject)item!;
-                    var entry = new OverrideEntry(o["dll"]!.GetValue<string>(), o["previous"]?.GetValue<string>(), o["value"]!.GetValue<string>(),
-                        [.. (o["owners"] as JsonArray ?? []).Select(n => n!.GetValue<string>())]);
-                    state.Overrides[entry.Dll] = entry;
-                }
-                foreach (var item in root["created_dirs"] as JsonArray ?? []) state.CreatedDirs.Add(item!.GetValue<string>());
-                state.BuildId = root["build_id"]?.GetValue<string>();
-                state.Prefix = root["prefix"]?.GetValue<string>();
-            }
-            catch (Exception e) when (e is JsonException or NullReferenceException or InvalidOperationException or InvalidCastException or ArgumentException)
-            {
-                throw new GdimmException($"GDIMM's record of what it changed in this game can't be read ({file}). \"Revert to the original game\" puts this right. For a game that isn't from Steam: repair or reinstall it, and delete its .gdimm folder.");
-            }
+            var entry = FileEntry.FromJson((JsonObject)item!);
+            state.Files[entry.Key] = entry;
         }
-        state.Recover(ctx, hashes);
-        state.CheckPrefix(ctx);
-        try { state.Stamp = File.Exists(file) ? Hashing.Sha256File(file) : ""; }
-        catch (IOException) { state.Stamp = "?"; }
+        foreach (var item in root["applied"] as JsonArray ?? [])
+        {
+            var o = (JsonObject)item!;
+            var settings = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var s in o["settings"] as JsonObject ?? []) settings[s.Key] = s.Value!.GetValue<string>();
+            state.Applied.Add(new AppliedMod(o["id"]!.GetValue<string>(), o["name"]!.GetValue<string>(), o["version"]!.GetValue<string>(),
+                o["content_id"]!.GetValue<string>(), Enum.Parse<Multiplayer>(o["multiplayer"]!.GetValue<string>()), settings)
+            {
+                Personal = [.. (o["personal"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
+                Plugins = [.. (o["plugins"] as JsonArray ?? []).Select(n => new UsedPlugin(n!["id"]!.GetValue<string>(), n["name"]!.GetValue<string>(), n["version"]!.GetValue<string>(), n["build"]!.GetValue<string>()))],
+                LeftOut = [.. (o["left_out"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
+                ChangesFilesOf = [.. (o["changes_files_of"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
+                WinsOver = [.. (o["wins_over"] as JsonArray ?? []).Select(n => n!.GetValue<string>())],
+                WonThrough = (o["won_through"] as JsonObject ?? []).ToDictionary(p => p.Key, p => p.Value!.GetValue<string>()),
+                ListOrder = [.. (o["list_order"] as JsonArray ?? []).Select(n => new ListPlace(n!["list"]!.GetValue<string>(), n["should"]!.GetValue<int>(), n["stands"]!.GetValue<int>()))],
+            });
+        }
+        foreach (var item in root["dll_overrides"] as JsonArray ?? [])
+        {
+            var o = (JsonObject)item!;
+            var entry = new OverrideEntry(o["dll"]!.GetValue<string>(), o["previous"]?.GetValue<string>(), o["value"]!.GetValue<string>(),
+                [.. (o["owners"] as JsonArray ?? []).Select(n => n!.GetValue<string>())]);
+            // these go into Wine's registry as they are: one with a quotation mark or a new line in it could write anything there
+            if (new[] { entry.Dll, entry.Previous, entry.Value }.All(t => t is null || !t.Any(c => c == '"' || char.IsControl(c)))) state.Overrides[entry.Dll] = entry;
+        }
+        foreach (var (dir, mod) in root["numbered_dirs"] as JsonObject ?? []) state.NumberedDirs[dir] = mod!.GetValue<string>();
+        foreach (var (path, mod) in root["went_along"] as JsonObject ?? []) state.WentAlong[path] = mod!.GetValue<string>();
+        foreach (var item in root["created_dirs"] as JsonArray ?? []) if (item!.GetValue<string>() is var made && Moved.IsFolder(made)) state.CreatedDirs.Add(made);
+        state.BuildId = root["build_id"]?.GetValue<string>();
+        state.Prefix = root["prefix"]?.GetValue<string>();
+        state.TakenOver = root["taken_over"]?.GetValue<bool>() ?? false;
+        foreach (var (name, at) in PlacesIn(root["roots"])) state.Roots[name] = at;
+        state.LeftBehind.AddRange((root["left_behind"] as JsonArray ?? []).Select(item => new LeftBehind(item!["folder"]!.GetValue<string>(), FileEntry.FromJson((JsonObject)item["file"]!))).Where(l => Moved.IsPlace(l.Entry.Root, l.Folder)));
+        state.LeftDirs.AddRange((root["left_dirs"] as JsonArray ?? []).Select(item => (Folder: item!["folder"]!.GetValue<string>(), Dir: item["dir"]!.GetValue<string>())).Where(d => Moved.IsFolder(d.Dir) && Moved.IsPlace(d.Dir[..d.Dir.IndexOf(':')], d.Folder)));
         return state;
+    }
+
+    /// <summary>Where the folders outside the game were.</summary>
+    static IEnumerable<(string Root, string At)> PlacesIn(JsonNode? roots) =>
+        (roots as JsonObject ?? []).Where(r => r.Value is not null).Select(r => (r.Key, At: r.Value!.GetValue<string>())).Where(r => Moved.IsPlace(r.Key, r.At));
+
+    /// <summary>Whether a line of a journal that isn't this home's could be one of a journal at all: else it throws what reading a damaged record throws.</summary>
+    internal static void CheckLine(JsonObject o)
+    {
+        foreach (var name in new[] { "prefix", "key", "created_dir", "along", "to", "mod", "stays", "back_to", "at", "holds" }) _ = o[name]?.GetValue<string>();
+        foreach (var root in o["roots"] as JsonObject ?? []) _ = root.Value!.GetValue<string>();
+        if (o["entry"] is JsonObject entry) FileEntry.FromJson(entry);
     }
 
     /// <summary>
@@ -242,20 +338,28 @@ public sealed class GameState
         try
         {
             var dir = Path.Combine(gameDir, ".gdimm");
-            if (!Directory.Exists(dir)) return false;
-            if (File.Exists(Path.Combine(dir, "journal.jsonl"))) return true;      // being applied, or cut short: something is in there
+            if (SafeFile.Look(dir) == Thing.Nothing) return false;
+            if (Records.OddIn(dir) is not null) return null;
+            if (SafeFile.Look(Path.Combine(dir, "journal.jsonl")) != Thing.Nothing) return true;      // being applied, or cut short: something is in there
             var file = Path.Combine(dir, "state.json");
-            if (!File.Exists(file)) return false;
+            if (SafeFile.Look(file) == Thing.Nothing) return false;
             if (JsonNode.Parse(File.ReadAllText(file)) is not JsonObject root) return null;
             return root["files"] is JsonArray { Count: > 0 } || root["dll_overrides"] is JsonArray { Count: > 0 } || root["applied"] is JsonArray { Count: > 0 };
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        catch (Exception e) when (Records.IsDamage(e))
         {
             return null;
         }
     }
 
-    static bool InPrefix(string root) => root is "documents" or "appdata" or "localappdata" or "locallow";
+    /// <summary>What a record is known by (Stamp): "" when there is none.</summary>
+    internal static string StampOf(GameContext ctx)
+    {
+        try { return SafeFile.Look(StateFile(ctx)) == Thing.File ? Hashing.Sha256File(StateFile(ctx)) : ""; }
+        catch (IOException) { return "?"; }
+    }
+
+    internal static bool InPrefix(string root) => root is "documents" or "appdata" or "localappdata" or "locallow";
 
     /// <summary>
     /// Files are on record by the folder's name ({documents}), and with another prefix that is another folder. So a
@@ -278,7 +382,7 @@ public sealed class GameState
         if (used) LostPrefix = Prefix;
         foreach (var file in Files.Values.Where(f => InPrefix(f.Root)).ToList())
         {
-            if (file.Original is { } original && File.Exists(BackupFile(ctx, original.Sha256))) Lost.Add(file);
+            if (file.Original is { } original && IsSaved(ctx, original.Sha256)) Lost.Add(file);
             Files.Remove(file.Key);
         }
         Overrides.Clear();
@@ -312,29 +416,23 @@ public sealed class GameState
     /// Files are replaced in one step, so each is either still the old one or completely the new one, and the file itself says which.
     /// What it was still writing (temporary files, a plugin's output, folders with nothing in them yet) is removed.
     /// </summary>
-    void Recover(GameContext ctx, HashCache hashes)
+    /// <param name="lines">the journal's, which have been found to be this home's own</param>
+    void Recover(GameContext ctx, HashCache hashes, IReadOnlyList<JsonObject> lines)
     {
         var journal = JournalFile(ctx);
-        if (!File.Exists(journal)) return;
-        string[] lines;
-        try
-        {
-            using var reader = new StreamReader(new FileStream(journal, FileMode.Open, FileAccess.Read, FileShare.None));
-            lines = reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        }
-        catch (IOException)
-        {
-            Busy = true;
-            return;      // an Apply has it open: it is being done right now, not cut short
-        }
-        var stateDir = ctx.StateDir;
         var unclear = false;
         var made = new List<string>();
-        foreach (var line in lines)
+        // what goes along: one after the other, so all but the last are done
+        (string From, string To, string Mod)? along = null;
+        void WasDone((string From, string To, string Mod) move)
+        {
+            WentAlong.Remove(move.From);
+            WentAlong[move.To] = move.Mod;
+        }
+        foreach (var o in lines)
         {
             try
             {
-                if (JsonNode.Parse(line) is not JsonObject o) continue;
                 if (o["prefix"] is JsonValue prefix)
                 {
                     // the game may have been given another prefix since: these files are in the one from then
@@ -342,59 +440,100 @@ public sealed class GameState
                     ctx = new GameContext(ctx.Game, ctx.GameDir, ctx.Platform, Prefix, ctx.BuildId);
                     continue;
                 }
+                if (o["roots"] is JsonObject roots)
+                {
+                    // the same for the player's own folders
+                    foreach (var (name, at) in PlacesIn(roots)) Roots[name] = at;
+                    ctx = ctx.With(Roots);
+                    continue;
+                }
                 if (o["created_dir"] is JsonValue dir)
                 {
+                    if (!Moved.IsFolder(dir.GetValue<string>())) continue;
                     made.Add(dir.GetValue<string>());
                     if (!CreatedDirs.Contains(made[^1])) CreatedDirs.Add(made[^1]);
                     continue;
                 }
-                var key = o["key"]!.GetValue<string>();
+                if (o["along"] is JsonValue from)
+                {
+                    if (along is { } before) WasDone(before);
+                    along = (from.GetValue<string>(), o["to"]!.GetValue<string>(), o["mod"]!.GetValue<string>());
+                    continue;
+                }
+                if (o["stays"] is not null)
+                {
+                    along = null;
+                    continue;
+                }
+                if (o["key"]?.GetValue<string>() is not { } key) continue;
+                if (o["at"]?.GetValue<string>() is { } folder)
+                {
+                    if (LeftBehind.Find(l => l.Is(folder, key)) is not { } left) continue;
+                    var old = left.PathIn(ctx);
+                    Discard(old + ".gdimm-new");
+                    if ((hashes.Of(old)?.Sha ?? "") == o["back_to"]!.GetValue<string>()) LeftBehind.Remove(left);
+                    continue;
+                }
                 var planned = o["entry"] is JsonObject e ? FileEntry.FromJson(e) : null;
                 var current = Files.GetValueOrDefault(key);
                 var target = planned ?? current;
                 if (target is null) continue;
+                if (!target.Key.Equals(key, StringComparison.OrdinalIgnoreCase))
+                {
+                    unclear = true;
+                    continue;
+                }
+                key = target.Key;
                 var path = ctx.Resolve(new TargetPath(target.Root, target.Rel));
                 Discard(path + ".gdimm-new");
                 var onDisk = hashes.Of(path)?.Sha ?? "";
                 if (planned is not null)
                 {
-                    if (onDisk == planned.DeployedSha) Files[key] = planned;
+                    // one that the player changed has what they wrote in it, and not what the mod brought
+                    if (onDisk == (o["holds"]?.GetValue<string>() ?? planned.DeployedSha)) Files[key] = planned;
                 }
                 else if (onDisk == (o["back_to"]?.GetValue<string>() ?? current!.Original?.Sha256 ?? "")) Files.Remove(key);
             }
-            catch (Exception e) when (e is JsonException or NullReferenceException or InvalidOperationException or GdimmException)
+            catch (Exception e) when (e is JsonException or NullReferenceException or InvalidOperationException or GdimmException or OddPath)
             {
                 unclear |= e is GdimmException;
             }
         }
+        if (along is { } last && PathOf(last.From) is { } source && PathOf(last.To) is { } goal)
+            try { if (!Path.Exists(ctx.Resolve(source)) && Path.Exists(ctx.Resolve(goal))) WasDone(last); }
+            catch (GdimmException) { }
         RemoveUnfinished(ctx);
         RemoveEmptyDirs(ctx, made);
         if (IsEmpty && !unclear)
         {
-            AtomicFile.DeleteFolder(stateDir);      // it was cut short before it changed anything
+            AtomicFile.DeleteFolder(ctx.StateDir);      // it was cut short before it changed anything
             return;
         }
         Save(ctx);
-        File.Delete(journal);
+        SafeFile.Clear(journal);
     }
+
+    /// <summary>A path from its key; null when it leads nowhere.</summary>
+    static TargetPath? PathOf(string key) => Moved.IsFolder(key) ? new TargetPath(key[..key.IndexOf(':')], key[(key.IndexOf(':') + 1)..]) : null;
 
     /// <summary>What an Apply that stopped had begun to write in the manager's own folder.</summary>
     internal static void RemoveUnfinished(GameContext ctx)
     {
-        Discard(Path.Combine(ctx.StateDir, "building"));
+        try
+        {
+            var building = Path.Combine(ctx.StateDir, "building");
+            if (SafeFile.Look(building) != Thing.Nothing) AtomicFile.DeleteFolder(building);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         var originals = Path.Combine(ctx.StateDir, "originals");
-        if (Directory.Exists(originals))
+        if (SafeFile.Look(originals) == Thing.Folder)
             foreach (var file in Directory.GetFiles(originals, "*.gdimm-new")) Discard(file);
     }
 
-    /// <summary>Deletes a leftover, if it is there and can be deleted: one that stays is untidy, and no reason to stop.</summary>
+    /// <summary>Deletes a leftover file, if it is there and can be deleted: one that stays is untidy, and no reason to stop. Of a link, the link.</summary>
     internal static void Discard(string path)
     {
-        try
-        {
-            if (File.Exists(path)) AtomicFile.Delete(path);
-            else if (Directory.Exists(path)) AtomicFile.DeleteFolder(path);
-        }
+        try { if (SafeFile.Look(path) is Thing.File or Thing.Link) AtomicFile.Delete(path); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
@@ -407,7 +546,7 @@ public sealed class GameState
             var root = ctx.RootDir(created[..split], out _);
             if (root is null) continue;
             var dir = Path.Combine(root, created[(split + 1)..]);
-            if (!Directory.Exists(dir)) CreatedDirs.Remove(created);
+            if (SafeFile.Look(dir) != Thing.Folder) CreatedDirs.Remove(created);      // gone, or something else now: a link is nobody's to delete
             else if (!Directory.EnumerateFileSystemEntries(dir).Any())
             {
                 Directory.Delete(dir);
@@ -418,7 +557,7 @@ public sealed class GameState
 
     public void Save(GameContext ctx)
     {
-        Directory.CreateDirectory(ctx.StateDir);
+        SafeFile.Folder(ctx.StateDir);
         var root = new JsonObject
         {
             ["format"] = 1,
@@ -426,6 +565,8 @@ public sealed class GameState
             ["game"] = ctx.Game.Key,
             ["build_id"] = BuildId,
             ["prefix"] = Prefix,
+            ["roots"] = new JsonObject(Roots.Where(r => Files.Values.Any(f => f.Root == r.Key) || CreatedDirs.Any(d => d.StartsWith(r.Key + ":", StringComparison.Ordinal)))
+                .OrderBy(r => r.Key, StringComparer.Ordinal).Select(r => new KeyValuePair<string, JsonNode?>(r.Key, r.Value))),
             ["applied"] = new JsonArray([.. Applied.Select(a => (JsonNode)new JsonObject
             {
                 ["id"] = a.Id, ["name"] = a.Name, ["version"] = a.Version, ["content_id"] = a.ContentId, ["multiplayer"] = a.Multiplayer.ToString(),
@@ -445,7 +586,14 @@ public sealed class GameState
             })]),
             ["created_dirs"] = new JsonArray([.. CreatedDirs.Select(d => (JsonNode)d)]),
         };
-        AtomicFile.WriteAllText(StateFile(ctx), root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        var numbered = NumberedDirs.Where(d => CreatedDirs.Any(c => c.Equals(d.Key, StringComparison.OrdinalIgnoreCase))).OrderBy(d => d.Key, StringComparer.Ordinal).Select(d => new KeyValuePair<string, JsonNode?>(d.Key, d.Value)).ToList();
+        if (numbered.Count > 0) root["numbered_dirs"] = new JsonObject(numbered);
+        // only between an Apply that stopped and the next one
+        if (WentAlong.Count > 0) root["went_along"] = new JsonObject(WentAlong.OrderBy(w => w.Key, StringComparer.Ordinal).Select(w => new KeyValuePair<string, JsonNode?>(w.Key, w.Value)));
+        if (LeftBehind.Count > 0) root["left_behind"] = new JsonArray([.. LeftBehind.Select(l => (JsonNode)new JsonObject { ["folder"] = l.Folder, ["file"] = l.Entry.ToJson() })]);
+        if (LeftDirs.Count > 0) root["left_dirs"] = new JsonArray([.. LeftDirs.Select(d => (JsonNode)new JsonObject { ["folder"] = d.Folder, ["dir"] = d.Dir })]);
+        if (TakenOver) root["taken_over"] = true;
+        AtomicFile.WriteAllText(StateFile(ctx), Records.Marked(root, ctx, Key ?? throw new InvalidOperationException("a record is only written by the home that read it")));
     }
 }
 
@@ -460,6 +608,8 @@ public sealed class HashCache
         if (!info.Exists) return null;
         var ticks = info.LastWriteTimeUtc.Ticks;
         if (_known.TryGetValue(path, out var k) && k.Length == info.Length && k.Ticks == ticks) return (k.Sha, k.Length);
+        // a pipe has no size, and reading it would wait for ever
+        if (info.Length == 0 && !SafeFile.IsOrdinary(path)) throw new IOException($"{path} is not an ordinary file.");
         var sha = Hashing.Sha256File(path);
         _known[path] = (info.Length, ticks, sha);
         return (sha, info.Length);
@@ -506,6 +656,7 @@ public static class WineReg
     {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var inside = false;
+        if (!SafeFile.IsOrdinary(userReg)) throw new GdimmException($"{userReg} is not an ordinary file, so its Wine settings can't be read.");
         foreach (var line in File.ReadLines(userReg, Encoding.Latin1))
         {
             if (!inside)
@@ -550,7 +701,7 @@ public static class WineReg
             else if (at >= 0) lines[at] = $"\"{dll}\"=\"{value}\"";
             else { lines.Insert(end, $"\"{dll}\"=\"{value}\""); end++; }
         }
-        File.Copy(userReg, userReg + ".gdimm-backup", overwrite: true);
+        SafeFile.Copy(userReg, userReg + ".gdimm-backup");
         AtomicFile.WriteAllBytes(userReg, Encoding.Latin1.GetBytes(string.Join('\n', lines)));
     }
 }

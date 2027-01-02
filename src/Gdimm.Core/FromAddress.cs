@@ -11,7 +11,8 @@ namespace Gdimm.Core;
 
 /// <summary>
 /// A mod or plugin at an address: first as the address tells of it (Id, Version and Game are null where it doesn't say),
-/// and after the download as the file itself says (File is set). Kind is "mod", "plugin", or "zip" for a zip of them.
+/// and after the download as the file itself says (File is set). Kind is "mod", "plugin", or "zip" for a zip of them. A zip that has
+/// none of them in it is an "import" after the download, for whoever can go on from there (ForeignZip).
 /// </summary>
 /// <param name="Where">the host it comes from, or the GitHub repository, for the player to read</param>
 /// <param name="Local">it was found on this PC, where http is good enough</param>
@@ -24,11 +25,13 @@ public sealed record Offered(string Kind, string? Id, string Name, ModVersion? V
     public IReadOnlyList<string>? Keys { get; init; }
     /// <summary>The file is exactly what was said of it before the download, so who agreed to that has agreed to this.</summary>
     public bool AsSaid { get; init; }
+    /// <summary>Set when the address is a package's on Thunderstore.</summary>
+    public ThunderstorePackage? Package { get; init; }
     /// <summary>Everything a player has to know to decide is known.</summary>
     public bool Described => Id is not null && Version is not null && Game is not null;
     public string Label => Version is null ? Name : $"{Name} {Version}";
     /// <summary>What it is, for the line under its name.</summary>
-    public string Facts => (Kind == "zip" ? "Zip file" : Kind == "plugin" ? "Plugin" : "Mod") + (Game is null ? ", its game is known after the download" : " for " + Game)
+    public string Facts => (Kind is "zip" or "import" ? "Zip file" : Kind == "plugin" ? "Plugin" : "Mod") + (Game is null ? ", its game is known after the download" : " for " + Game)
         + (By.Length > 0 ? " · by " + By : "") + (Size > 0 ? " · " + ByteSize.Of(Size) : "") + " · from " + Where;
 
     /// <summary>
@@ -38,6 +41,7 @@ public sealed record Offered(string Kind, string? Id, string Name, ModVersion? V
     /// </summary>
     internal ModVersion? VersionOf(string kind, string id, string name)
     {
+        if (Package is { } package) return kind == "mod" && Import.IsFrom(id, package) ? Version : null;
         if (kind != Kind) return null;
         if (Id is not null) return Id == id ? Version : null;
         var (whole, stem) = (Path.GetFileNameWithoutExtension(Name), PackName.Stem(name, id) + "-");
@@ -49,7 +53,7 @@ public sealed record Offered(string Kind, string? Id, string Name, ModVersion? V
     }
 
     /// <summary>One line about its signature; null for a zip.</summary>
-    public string? Signed(Manager manager) => Kind == "zip" ? null
+    public string? Signed(Manager manager) => Kind is "zip" or "import" ? null
         : Keys is null ? "Whether it is signed is known after the download."
         : File is not null ? manager.SignedLine(Kind, Id!, GameKey!, Keys)
         : Keys.Count == 0 ? "Not signed, its feed says." : $"Signed, its feed says (key {new Signatures(Keys, false).Shown}).";
@@ -168,12 +172,15 @@ public static class FromAddress
     // ---- looking
 
     /// <summary>What is there. Nothing of it is downloaded yet, and there is always at least one. Throws a sentence for the player when there is nothing that can be used.</summary>
-    public static async Task<Found> Look(string text, CancellationToken cancel = default)
+    /// <param name="thunderstore">Manager.AsksThunderstore: without it, nothing but a file is asked for there</param>
+    public static async Task<Found> Look(string text, CancellationToken cancel = default, bool thunderstore = false)
     {
         var address = Read(text);
         try
         {
             if (Repository(address) is { } repository) return await LookOnGitHub(repository.Repository, repository.Tag, cancel);
+            if (!thunderstore && IsThunderstorePage(address)) throw new GdimmException("Pages on thunderstore.io aren't looked up in this version of GDIMM, but the zip that you download from the page can be dropped on the window.");
+            if (OnThunderstore(address) is { } package) return await LookOnThunderstore(package.Team, package.Name, package.Version, cancel);
             var file = Uri.UnescapeDataString(address.Segments[^1]);
             if (KindOf(file) is { Length: > 0 } kind) return new([new(kind, null, Shown(file), null, null, "", 0, WhereIs(address), address.AbsoluteUri, null, address.Scheme == Uri.UriSchemeHttp)], null);
             return await LookAtPage(address, cancel);
@@ -261,6 +268,58 @@ public static class FromAddress
         }
     }
 
+    // ---- Thunderstore: the one site whose packages are looked up by name, because it needs no key and no login for that. What comes
+    // from there is an ordinary zip for Import, by the same rules as from any address: https at every step (its downloads are on
+    // another host, ccdn or gcdn.thunderstore.io, which it leads on to), and the same limits. It gives no hash of a file.
+
+    // Whether it may be asked is an option, off for now (Manager.AsksThunderstore). A link to a .zip there is a link like any other.
+
+    static bool AtThunderstore(Uri address) => address.Host == "thunderstore.io" || address.Host.EndsWith(".thunderstore.io", StringComparison.Ordinal);
+
+    internal static bool IsThunderstorePage(Uri address) => AtThunderstore(address) && KindOf(Uri.UnescapeDataString(address.Segments[^1])).Length == 0;
+
+    /// <summary>The package that an address on the site is about: a page (/c/GAME/p/TEAM/NAME/, /package/TEAM/NAME/, also at GAME.thunderstore.io) or a download of one version.</summary>
+    internal static (string Team, string Name, string? Version)? OnThunderstore(Uri address)
+    {
+        if (!address.IsDefaultPort || address.Scheme != Uri.UriSchemeHttps || !AtThunderstore(address)) return null;
+        var parts = address.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var (team, name, version) = parts switch
+        {
+            ["c", _, "p", var t, var n, ..] => (t, n, null),
+            ["package", "download", var t, var n, var v] => (t, n, v),
+            ["package", var t, var n] => (t, n, null),
+            ["package", var t, var n, var v] => (t, n, char.IsAsciiDigit(v[0]) ? v : null),
+            _ => ("", "", (string?)null),
+        };
+        return Regex.IsMatch(team, @"^[A-Za-z0-9_.-]{1,64}\z") && team.Trim('.').Length > 0 && Regex.IsMatch(name, @"^[A-Za-z0-9_]{1,128}\z") && (version is null || Regex.IsMatch(version, @"^\d{1,9}\.\d{1,9}\.\d{1,9}\z")) ? (team, name, version) : null;
+    }
+
+    static async Task<Found> LookOnThunderstore(string team, string name, string? version, CancellationToken cancel)
+    {
+        // GDIMM_RELEASES puts another server in the site's place, for the tests, as it does for GitHub
+        var web = SelfUpdate.OtherPlace ?? "https://thunderstore.io";
+        var local = web.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
+        const string Where = "thunderstore.io";
+        var answer = await SelfUpdate.GetSmall(new Uri($"{web}/api/experimental/package/{team}/{name}/"), LargestAnswer, cancel, a => Allowed(a, local))
+            ?? throw new GdimmException($"There is no package {name} by {team} on {Where}.");
+        try
+        {
+            if (JsonNode.Parse(answer) is not JsonObject package || package["latest"] is not JsonObject latest) throw new JsonException();
+            // spelled as the site spells it: the mod's id is made from it
+            var (owner, called, newest) = (package["namespace"]!.GetValue<string>(), package["name"]!.GetValue<string>(), latest["version_number"]!.GetValue<string>());
+            if (!owner.Equals(team, StringComparison.OrdinalIgnoreCase) || !called.Equals(name, StringComparison.OrdinalIgnoreCase) || !Regex.IsMatch(newest, @"^\d{1,9}\.\d{1,9}\.\d{1,9}\z")) throw new JsonException();
+            List<string> communities = [.. (package["community_listings"] as JsonArray ?? []).OfType<JsonObject>().Select(c => c["community"]!.GetValue<string>()).Take(50)];
+            var from = new ThunderstorePackage(owner, called, communities);
+            var wanted = version ?? newest;
+            // the address is made here, and not taken from the answer
+            return new([new("zip", null, $"{owner}-{called}-{wanted}.zip", ModVersion.Parse(wanted), null, owner, 0, Where, $"{web}/package/download/{owner}/{called}/{wanted}/", null, local) { Package = from }], from.Page);
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or NullReferenceException or FormatException or ArgumentException)
+        {
+            throw new GdimmException($"{Where}'s answer about {name} by {team} was not a package.");
+        }
+    }
+
     static bool IsFeed(byte[] text)
     {
         try { return Updates.Parse(Encoding.UTF8.GetString(text).TrimStart('\uFEFF'), "") is not null; }
@@ -292,7 +351,7 @@ public static class FromAddress
 
         static void Remove(string dir)
         {
-            try { Directory.Delete(dir, recursive: true); }
+            try { if (Directory.Exists(dir)) AtomicFile.DeleteFolder(dir); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
@@ -301,7 +360,8 @@ public static class FromAddress
     /// Downloads what was chosen and looks into it. Here is what arrived, as the files themselves say, zips taken apart;
     /// AsSaid tells which of it is just what the address said. What didn't arrive or is no mod or plugin is deleted and named in Problems.
     /// </summary>
-    public static async Task<(IReadOnlyList<Offered> Here, IReadOnlyList<string> Problems)> Get(IEnumerable<Offered> chosen, Landing place, Action<Offered, long, long>? progress = null, CancellationToken cancel = default)
+    /// <param name="imports">a zip without a mod or plugin in it is wanted too, to import it; else it is no use</param>
+    public static async Task<(IReadOnlyList<Offered> Here, IReadOnlyList<string> Problems)> Get(IEnumerable<Offered> chosen, Landing place, Action<Offered, long, long>? progress = null, CancellationToken cancel = default, bool imports = false)
     {
         var (here, problems, room) = (new List<Offered>(), new List<string>(), LargestTogether);
         foreach (var item in chosen)
@@ -310,7 +370,7 @@ public static class FromAddress
             try
             {
                 room -= await Fetch(item, file, Math.Min(room, LargestFile), progress, cancel);
-                here.AddRange(await Task.Run(() => LookInto(item, file, place), cancel));
+                here.AddRange(await Task.Run(() => LookInto(item, file, place, imports), cancel));
             }
             catch (GdimmException e)
             {
@@ -366,10 +426,12 @@ public static class FromAddress
     }
 
     /// <summary>What a downloaded file is by what is in it. A mod that is really a plugin doesn't open: each kind opens as what it came as.</summary>
-    static List<Offered> LookInto(Offered item, string file, Landing place)
+    static List<Offered> LookInto(Offered item, string file, Landing place, bool imports = false)
     {
         try
         {
+            // a mod for GDIMM can have more files than a zip of mods, or one to import, is taken with
+            if (ZipList.TooLong(file, large: item.Kind != "zip") is { } tooLong) throw new GdimmException($"{item.Name} can't be used: {tooLong}");
             using (var zip = ZipFile.OpenRead(file))
             {
                 // the sizes a zip says are the most that is ever unpacked of it
@@ -377,7 +439,9 @@ public static class FromAddress
                 if (item.Kind == "zip")
                 {
                     var inside = zip.Entries.Where(e => KindOf(e.Name) is "mod" or "plugin").ToList();
-                    if (inside.Count == 0) throw new GdimmException($"{item.Name} has no .gdimod or .gdiplugin file in it. If it is a mod made for something else, it can't be added as it is");
+                    // what it is made of and where that goes is asked when it is imported
+                    if (inside.Count == 0 && imports) return [item with { Kind = "import", File = file, Size = new FileInfo(file).Length, AsSaid = true }];
+                    if (inside.Count == 0) throw new GdimmException($"{item.Name} has no .gdimod or .gdiplugin file in it. If it is a mod made for something else, import it: gdimm-cli import, or the window");
                     if (inside.Count > Most) throw new GdimmException($"{item.Name} has {inside.Count} mods and plugins in it. GDIMM takes at most {Most} from one address");
                     var all = new List<Offered>();
                     foreach (var entry in inside)
@@ -403,6 +467,7 @@ public static class FromAddress
                 var package = Package.Open(file);
                 var manifest = package.Manifest;
                 package.Signatures.Check(Shown(package.Label));
+                Import.CheckAdded(package);
                 said = item with { Id = manifest.Id, Name = Shown(manifest.Name), Version = manifest.Version, Game = Shown(manifest.Game.Name), By = Shown(string.Join(", ", manifest.Authors)), GameKey = manifest.Game.Key, Keys = package.Signatures.Keys };
             }
             // an id and a version have only letters, digits, dots and dashes: a name the messages can speak of

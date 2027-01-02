@@ -8,6 +8,11 @@ public sealed record EnabledMod(Package Package, IReadOnlyDictionary<string, str
 {
     public Manifest Manifest => Package.Manifest;
     public string Id => Package.Manifest.Id;
+    /// <summary>Its number in each named order it puts files into, as it stands in their names: worked out for each plan (LoadOrder.Numbered).</summary>
+    internal IReadOnlyDictionary<string, string> Numbers { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Where a copy step puts its file or folder, with the mod's number in it where the step has one.</summary>
+    internal TargetPath To(CopyOp copy) => copy.Order is not null && Numbers.TryGetValue(copy.Order, out var number) ? copy.To with { Rel = copy.To.Rel.Replace(LoadOrder.Token, number) } : copy.To;
 
     public static EnabledMod Of(Package package, IReadOnlyDictionary<string, string>? chosen)
     {
@@ -35,7 +40,7 @@ public sealed record EnabledMod(Package Package, IReadOnlyDictionary<string, str
 public enum Severity { Blocking, Warning }
 
 /// <summary>What sort of problem it is. Problems are shown by sort, in this order.</summary>
-public enum ProblemKind { UnexpectedFiles, GameFiles, Missing, Conflict, NotReady, Other }
+public enum ProblemKind { Record, UnexpectedFiles, GameFiles, Missing, Conflict, NotReady, Other }
 
 /// <param name="Files">The files it is about, when it is about files: one problem names all of them, instead of one problem for each.</param>
 public sealed record Problem(Severity Severity, string Message, IReadOnlyList<string> ModIds, ProblemKind Kind = ProblemKind.Other, IReadOnlyList<string>? Files = null)
@@ -90,7 +95,14 @@ sealed class BuildGroup
     public required string Recipe { get; init; }
 }
 
-sealed record FileAction(string Key, string AbsPath, TargetPath Target, Content Source, FileEntry? NewEntry, OriginalInfo? BackupFirst);
+/// <param name="Left">for a file that lies where a folder of the player's was before: then AbsPath is there, and not where Target is now</param>
+sealed record FileAction(string Key, string AbsPath, TargetPath Target, Content Source, FileEntry? NewEntry, OriginalInfo? BackupFirst, LeftBehind? Left = null)
+{
+    /// <summary>The same file under another number: it is renamed, when it is still that file by then, and not copied out of the package again.</summary>
+    public (string Key, string Path)? From { get; init; }
+    /// <summary>For a file with a number in its name that the player changed, and that goes along to its mod's next number: the mod's own file, for when that can't be done.</summary>
+    public InPackage? Instead { get; init; }
+}
 
 /// <summary>What an Apply would do. Making a plan changes nothing; it can be shown first.</summary>
 public sealed class Plan
@@ -118,16 +130,38 @@ public sealed class Plan
     internal Dictionary<string, byte[]> NewOriginals { get; } = [];
     /// <summary>The files whose saved original is dropped without going back into the game, as they were on record: Apply keeps those originals in SetAsideDir.</summary>
     internal List<FileEntry> Dropped { get; } = [];
+    /// <summary>Those of them (by key) that would go back into the game, and may not. They are copied: should the Apply be cut short, the next plan looks at the saved one again.</summary>
+    internal HashSet<string> NotBack { get; } = new(StringComparer.Ordinal);
+    /// <summary>Files under a mod's number that were changed outside, as they are now (Original): Apply moves them to SetAsideDir before anything takes their place.</summary>
+    internal List<(string Path, FileEntry File)> Aside { get; } = [];
+    /// <summary>What no mod brought and lies in a folder with a mod's number in its name: it goes along when the number changes.</summary>
+    /// <remarks>In this order: what is in the way of one has gone along itself before. ModId: whose it is.</remarks>
+    internal List<(TargetPath From, TargetPath To, string Path, string ModId)> Along { get; } = [];
+    /// <summary>The folders with a mod's number in their name, as they are after this Apply, and the id of each one's mod (GameState.NumberedDirs).</summary>
+    internal Dictionary<string, string> NumberedDirs { get; } = new(StringComparer.Ordinal);
     /// <summary>Where no mod may put anything: Apply looks once more, right before it writes.</summary>
     internal OffLimits OffLimits { get; init; } = null!;
     /// <summary>Where such originals of this game go.</summary>
     public required string SetAsideDir { get; init; }
     /// <summary>After Apply: where the originals are that it set aside.</summary>
     public IReadOnlyList<string> Kept { get; internal set; } = [];
+    /// <summary>The same, each with what it is.</summary>
+    public IEnumerable<string> KeptWords => Kept.Select(f => $"{f}  ({(SetAside.IsChanged(SetAsideDir, f) ? "a mod's file, as it was changed" : "what was there before the mods")})");
     /// <summary>Files that a newer version of a mod brings with this plan and that are not put in, because the one in the game was changed since.</summary>
     public List<string> NotUpdated { get; } = [];
-    /// <summary>Files of the mods' that stay in the game though their mods go, because something else wrote to them. Sha: for one that the game had a file of its own for, as it is then; else null.</summary>
-    public List<(TargetPath File, string? Sha)> Stays { get; } = [];
+    /// <summary>Files of the mods' that stay in the game though their mods go, because something else wrote to them. Sha: for one that the game had a file of its own for, as it is then; else null. Why: when it stays for another reason.</summary>
+    public List<(TargetPath File, string? Sha, string? Why)> Stays { get; } = [];
+    /// <summary>The same for files in a folder of the player's that is somewhere else now, as whole paths, each with the reason.</summary>
+    internal List<(string Path, string Why)> StaysElsewhere { get; } = [];
+    /// <summary>How many files of the mods' stay, as a sentence; null when none does.</summary>
+    public string? StaysWords => (Stays.Count + StaysElsewhere.Count, Stays.All(s => s.Why is null) && StaysElsewhere.All(s => s.Why == Moved.ChangedSince)) switch
+    {
+        (0, _) => null,
+        (1, var changed) => $"1 file {(changed ? "that was changed since" : "of theirs")} stays.",
+        (var many, var changed) => $"{many} files {(changed ? "that were changed since" : "of theirs")} stay.",
+    };
+    /// <summary>After Apply: what couldn't be taken out of such a folder, each with the reason, as sentences without their full stop.</summary>
+    public List<string> NotTakenOut { get; } = [];
     /// <summary>After Apply: the folders the mods made that are still there ("game:mods/new").</summary>
     internal IReadOnlyList<string> StaysFolders { get; set; } = [];
     /// <summary>The files (by key) that get the permission to run, on Linux.</summary>
@@ -148,8 +182,11 @@ public sealed class Plan
     /// <summary>Lists that stand in another order than the record knows, and whose record this plan leaves as it is.</summary>
     internal HashSet<string> ArrangedNow { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>The order of the mods that are on, and where the game is told of it.</summary>
+    public GameOrder Order { get; internal set; } = new([], [], []);
+
     public bool CanApply => Problems.All(p => p.Severity != Severity.Blocking);
-    public bool NothingToDo => Actions.Count == 0 && EntryUpdates.Count == 0 && OverrideEdits.Count == 0 && !AppliedChanged;
+    public bool NothingToDo => Actions.Count == 0 && EntryUpdates.Count == 0 && OverrideEdits.Count == 0 && Along.Count == 0 && !AppliedChanged;
     public IEnumerable<Problem> Blocking => Problems.Where(p => p.Severity == Severity.Blocking);
     public IEnumerable<Problem> Warnings => Problems.Where(p => p.Severity == Severity.Warning);
 
@@ -181,7 +218,7 @@ public static class Planner
 {
     abstract record Contribution(EnabledMod Mod);
     sealed record Derived(EnabledMod Mod, DeriveOp Op) : Contribution(Mod);
-    sealed record Put(EnabledMod Mod, PayloadFile File, CopyMode Mode, IReadOnlyList<string> Expect) : Contribution(Mod);
+    sealed record Put(EnabledMod Mod, PayloadFile File, CopyMode Mode, IReadOnlyList<string> Expect, bool Numbered) : Contribution(Mod);
     sealed record Rem(EnabledMod Mod, IReadOnlyList<string> Expect) : Contribution(Mod);
     sealed record Xform(EnabledMod Mod, Op Op) : Contribution(Mod);
     sealed record Built(EnabledMod Mod, BuildGroup Group, string Output) : Contribution(Mod);
@@ -271,17 +308,42 @@ public static class Planner
         }
     }
 
-    /// <summary>For the lists the player or the game has rearranged: where each mod's lines stand among all the mods', and where they would.</summary>
-    static void DescribeOrder(Plan plan, GameState state, Dictionary<string, Chain> chains, Dictionary<string, (Content Content, string OriginalSha)> finals, Dictionary<string, EnabledMod> byId)
+    /// <summary>
+    /// For the lists that are in another order than these mods have by themselves (the player's ranking, a "load_after", or the player or the
+    /// game has rearranged them): where each mod's lines stand among all the mods', and where they would. The same for named orders.
+    /// </summary>
+    static void DescribeOrder(Plan plan, GameState state, Dictionary<string, Chain> chains, Dictionary<string, (Content Content, string OriginalSha)> finals, LoadOrder order, IReadOnlyList<EnabledMod> mods)
     {
+        var written = new List<WrittenOrder>();
+        var together = new List<HashSet<string>>();      // the mods in each place the order is written to
+        LoadOrder? unranked = null;
+        void Remember(string modId, ListPlace place)
+        {
+            var index = plan.NewApplied.FindIndex(a => a.Id == modId);
+            plan.NewApplied[index] = plan.NewApplied[index] with { ListOrder = [.. plan.NewApplied[index].ListOrder, place] };
+        }
+        foreach (var (name, stands) in LoadOrder.Named(mods))
+        {
+            written.Add(new WrittenOrder(name, [.. stands.Select(m => (m.Numbers[name], m.Manifest.Name))], order.LastWins(name), false));
+            together.Add([.. stands.Select(m => m.Id)]);
+            foreach (var (modId, place) in order.Places(name, stands)) Remember(modId, place);
+        }
         foreach (var (key, chain) in chains.Where(c => c.Value.Steps.Any(s => s is Xform { Op: LinesOp })).OrderBy(c => c.Key, StringComparer.Ordinal))
         {
             var entry = plan.Actions.FirstOrDefault(a => a.Key == key)?.NewEntry ?? (plan.EntryUpdates.TryGetValue(key, out var updated) ? updated : state.Files.GetValueOrDefault(key));
-            if (entry is not { AddedLines: { Count: > 1 } added } || !(entry.Arranged || plan.ArrangedNow.Contains(key)) || !finals.TryGetValue(key, out var final) || final.Content is Absent or Made) continue;
+            var steps = chain.Steps.OfType<Xform>().Where(s => s.Op is LinesOp).Select(s => (s.Mod, (LinesOp)s.Op)).ToList();
+            var (byNeeds, asItIs) = (LinesOf(steps, order, byNeeds: true), LinesOf(steps, order));
+            var arranged = entry is not null && (entry.Arranged || plan.ArrangedNow.Contains(key));
+            together.Add([.. asItIs.Select(b => b.Mod.Id)]);
+            if (!arranged && state.Files.GetValueOrDefault(key)?.AddedLines is { } had && entry?.AddedLines is { } gets && InAnotherOrder(had, gets) &&
+                !LinesOf(steps, unranked ??= new LoadOrder(mods, [])).Select(b => b.Mod.Id).SequenceEqual(asItIs.Select(b => b.Mod.Id)))
+                plan.Notes.Add($"The mods' lines in {chain.Target} get another order: the mod priority counts for them. What is higher in it is loaded later, so its lines come further down.");
+            if (asItIs.Select(b => b.Mod.Id).Distinct().Count() > 1)
+                written.Add(new WrittenOrder(chain.Target.ToString(), [.. asItIs.Select(b => b.Mod).DistinctBy(m => m.Id).Select(m => ("", m.Manifest.Name))], null, arranged));
+            if (entry is not { AddedLines: { Count: > 1 } added } || !arranged && byNeeds.Select(b => b.Mod.Id).SequenceEqual(asItIs.Select(b => b.Mod.Id)) || !finals.TryGetValue(key, out var final) || final.Content is Absent or Made) continue;
             var file = $"{{{chain.Target.Root}}}/{key[(key.IndexOf(':') + 1)..]}";      // in small letters: two mods, and two PCs, can spell it differently
             var data = Materialize(final.Content, plan.Context);
-            var wanted = LinesOf(chain.Steps.OfType<Xform>().Where(s => s.Op is LinesOp).Select(s => (s.Mod, (LinesOp)s.Op)), byId)
-                .SelectMany(b => b.Add.Select(a => (b.Mod, a.Section, a.Line))).Where(l => added.Any(a => IniEditor.SameLine(a, l.Section, l.Line))).ToList();
+            var wanted = byNeeds.SelectMany(b => b.Add.Select(a => (b.Mod, a.Section, a.Line))).Where(l => added.Any(a => IniEditor.SameLine(a, l.Section, l.Line))).ToList();
             foreach (var part in wanted.GroupBy(l => l.Section?.ToLowerInvariant()))
             {
                 var lines = part.Select(l => l.Line.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -291,12 +353,18 @@ public static class Planner
                 foreach (var (mod, _, line) in part)
                 {
                     var n = lines.FindIndex(l => l.Equals(line.Trim(), StringComparison.OrdinalIgnoreCase));
-                    var index = plan.NewApplied.FindIndex(a => a.Id == mod.Id);
-                    plan.NewApplied[index] = plan.NewApplied[index] with { ListOrder = [.. plan.NewApplied[index].ListOrder, new ListPlace(file + (part.Key is null ? "" : $"[{part.Key}]"), n + 1, stands[n])] };
+                    Remember(mod.Id, new ListPlace(file + (part.Key is null ? "" : $"[{part.Key}]"), n + 1, stands[n]));
                 }
             }
         }
+        plan.Order = order.Show(written);
+        // where neither list nor number has both of them, the game is told of no order between the two
+        plan.Notes.AddRange(order.Overruled().Where(o => together.Any(t => t.Contains(o.High) && t.Contains(o.Low))).Select(o => o.Text));
     }
+
+    /// <summary>Whether the lines that are in both stand in another order in one than in the other.</summary>
+    static bool InAnotherOrder(IReadOnlyList<AddedLine> one, IReadOnlyList<AddedLine> other) =>
+        !one.Where(a => other.Any(b => IniEditor.SameLine(a, b.Section, b.Line))).Zip(other.Where(a => one.Any(b => IniEditor.SameLine(a, b.Section, b.Line)))).All(p => IniEditor.SameLine(p.First, p.Second.Section, p.Second.Line));
 
     internal static bool Holds(Condition? when, GameContext ctx, EnabledMod mod)
     {
@@ -394,27 +462,17 @@ public static class Planner
 
     /// <summary>
     /// Every mod's lines for one file, in the order they go in. A mod's own lines stay together, in its order. What a mod
-    /// needs comes before it; then mods that everyone needs come before the others, so that a friend's local mod doesn't
-    /// move their lines; then the lines' own text decides. Never a mod's name: it can change without the mod being another
+    /// needs comes before it, and so on as LoadOrder has it. Where that says nothing, mods that everyone needs come before the
+    /// others, so that a friend's local mod doesn't move their lines; then the lines' own text decides. Never a mod's name: it can change without the mod being another
     /// build, and equal fingerprints have to mean equal files. Lines for the end of the file come before those for a
     /// section, which may have to be made there.
     /// </summary>
-    static List<(EnabledMod Mod, List<(string? Section, string Line)> Add)> LinesOf(IEnumerable<(EnabledMod Mod, LinesOp Op)> steps, Dictionary<string, EnabledMod> byId)
+    static List<(EnabledMod Mod, List<(string? Section, string Line)> Add)> LinesOf(IEnumerable<(EnabledMod Mod, LinesOp Op)> steps, LoadOrder order, bool byNeeds = false)
     {
         var blocks = steps.GroupBy(s => s.Mod.Id).Select(g => (g.First().Mod, Add: g.SelectMany(s => Rendered(s.Op, s.Mod)).ToList()))
             .OrderBy(b => b.Mod.Manifest.Multiplayer == Multiplayer.Everyone ? 0 : 1)
             .ThenBy(b => string.Join('\n', b.Add.Select(a => a.Line + "\t" + a.Section)).ToLowerInvariant(), StringComparer.Ordinal).ThenBy(b => b.Mod.Id, StringComparer.Ordinal).ToList();
-        bool Needs(EnabledMod mod, string id, HashSet<string> seen) =>
-            seen.Add(mod.Id) && mod.Manifest.Requires.Any(q => q.Id == id || byId.TryGetValue(q.Id, out var needed) && Needs(needed, id, seen));
-        var ordered = new List<(EnabledMod Mod, List<(string? Section, string Line)> Add)>();
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        void Visit((EnabledMod Mod, List<(string? Section, string Line)> Add) block)
-        {
-            if (!visited.Add(block.Mod.Id)) return;
-            foreach (var other in blocks) if (Needs(block.Mod, other.Mod.Id, [])) Visit(other);
-            ordered.Add(block);
-        }
-        foreach (var block in blocks) Visit(block);
+        var ordered = order.Sort(blocks, b => b.Mod.Id, byNeeds);
         return [.. new[] { true, false }.SelectMany(end => ordered.Select(b => (b.Mod, b.Add.Where(a => a.Section is null == end).ToList()))).Where(b => b.Item2.Count > 0)];
     }
 
@@ -500,6 +558,9 @@ public static class Planner
         IReadOnlyList<string>? ranked = null, string? home = null, Func<string, bool>? switchedOff = null)
     {
         var mods = Order(enabled);
+        var order = new LoadOrder(mods, ranked ?? []);
+        var wrongOrder = order.Problems().ToList();
+        mods = order.Numbered(mods, ctx, wrongOrder);
         using var open = Package.KeepOpen(mods.Select(m => m.Package));
         var plan = new Plan { Context = ctx, SetAsideDir = setAside, OffLimits = new OffLimits(ctx, home), NewApplied = [.. mods.Select(m => m.ToApplied())] };
         void Block(ProblemKind kind, string message, params string[] modIds) => plan.Problems.Add(new Problem(Severity.Blocking, message, modIds, kind));
@@ -530,6 +591,8 @@ public static class Planner
         // null when the plugin is on, or isn't there at all
         string? IsOff(EnabledMod mod, string pluginId) => plugins?.Invoke(pluginId) is { } off && switchedOff?.Invoke(pluginId) == true
             ? $"{mod.Manifest.Name} needs the plugin {off.Name}, which is switched off (switch it on under the list of mods, under Settings, or with: gdimm-cli plugins on {pluginId})" : null;
+
+        plan.Problems.AddRange(wrongOrder);
 
         // ---- do the mods fit this manager, this game and each other
         var byId = mods.ToDictionary(m => m.Id, StringComparer.Ordinal);
@@ -594,7 +657,8 @@ public static class Planner
                                 Block(ProblemKind.Other, $"{mod.Manifest.Name}: the copy of the file '{copy.From}' needs a file name to copy to.", mod.Id);
                                 continue;
                             }
-                            ChainOf(relative.Length == 0 ? copy.To : copy.To.Combine(relative)).Steps.Add(new Put(mod, file, copy.Mode, copy.Expect));
+                            // a name with a number in it is the manager's own making: a file that is there under it is somebody else's, and not one to replace
+                            ChainOf(relative.Length == 0 ? mod.To(copy) : mod.To(copy).Combine(relative)).Steps.Add(new Put(mod, file, copy.Order is null ? copy.Mode : CopyMode.New, copy.Expect, copy.Order is not null));
                         }
                         break;
                     case RemoveOp remove:
@@ -699,8 +763,7 @@ public static class Planner
                     var unpatched = PatchedBytes.TakeOut(File.ReadAllBytes(path), known.Bytes);
                     return new InMemory(unpatched, Hashing.Sha256(unpatched));
                 }
-                var backup = known.Original is null ? null : GameState.BackupFile(ctx, known.Original.Sha256);
-                var before = File.Exists(backup) ? File.ReadAllBytes(backup) : null;
+                var before = known.Original is null ? null : GameState.ReadSaved(ctx, known.Original.Sha256);
                 if (keys is null)
                 {
                     // a record from an older manager: the mods' steps tell, if they are still the ones that made the file
@@ -738,7 +801,7 @@ public static class Planner
             }
             if (known.Original is null) return new Absent();
             if (now?.Sha == known.Original.Sha256) return AsItIs();
-            return File.Exists(GameState.BackupFile(ctx, known.Original.Sha256)) ? new InBackup(known.Original.Sha256, known.Original.Size) : new Absent();
+            return GameState.IsSaved(ctx, known.Original.Sha256) ? new InBackup(known.Original.Sha256, known.Original.Size) : new Absent();
         }
         foreach (var (with, files) in given.OrderBy(g => g.Key, StringComparer.Ordinal))
         {
@@ -769,7 +832,7 @@ public static class Planner
                 return content switch
                 {
                     OnDisk d => File.OpenRead(d.Path),
-                    InBackup b => File.OpenRead(GameState.BackupFile(ctx, b.Sha)),
+                    InBackup b => GameState.OpenSaved(ctx, b.Sha) ?? throw Damaged(new TargetPath("game", clean)),
                     InMemory m => new MemoryStream(m.Data, writable: false),
                     _ => null,
                 };
@@ -827,6 +890,23 @@ public static class Planner
             if (steams is not null) _lastList = new(which, steams);
             return its;
         }
+
+        // ---- files under a mod's number that were changed outside: as long as the mod is on, they are the player's to have, under whatever number
+        var numbered = new Dictionary<string, (FileEntry Entry, OnDisk File, EnabledMod Mod)>(StringComparer.Ordinal);      // by the key they have after this
+        foreach (var file in state.Files.Values.Where(f => f is { Numbered: true, Config: false, Original: null, DeployedSha.Length: > 0 }))
+        {
+            string path;
+            (string Sha, long Size)? now;
+            try { now = hashes.Of(path = ctx.Resolve(new TargetPath(file.Root, file.Rel))); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or GdimmException) { continue; }      // below it is said
+            if (now is not { } its || its.Sha == file.DeployedSha || BroughtByUpdate(file, path)) continue;
+            IEnumerable<PayloadFile> BroughtTo(string key, string modId) => chains.GetValueOrDefault(key)?.Steps.OfType<Put>().Where(p => p.Numbered && p.Mod.Id == modId).Select(p => p.File) ?? [];
+            // what the mods bring there now isn't the player's, whoever put it there
+            if (chains.GetValueOrDefault(file.Key)?.Steps.OfType<Put>().Any(p => p.File.Sha256 == its.Sha) == true) continue;
+            foreach (var mod in file.Owners.Select(byId.GetValueOrDefault).OfType<EnabledMod>())
+                if (LoadOrder.KeysNow(mod, file.Key).FirstOrDefault(k => BroughtTo(k, mod.Id).Any()) is { } key && numbered.TryAdd(key, (file, new OnDisk(path, its.Sha, its.Size), mod))) break;
+        }
+        var goesAlong = numbered.Where(n => n.Key != n.Value.Entry.Key).Select(n => n.Value.Entry.Key).ToHashSet(StringComparer.Ordinal);
 
         // ---- file by file: what is there, what should be there, what to do about it
         // a file that is made from another one comes after it: it needs to know what became of that one
@@ -900,6 +980,7 @@ public static class Planner
             if (entry is { Config: true, Original: not null }) entry = entry with { Config = false, Customized = false };
             var configs = chain?.Steps.OfType<Put>().Where(p => p.Mode == CopyMode.Config).ToList() ?? [];
             string? savedNote = null;
+            var aside = false;             // a mod's file under its number that was changed: it makes room, and isn't thrown away
             InMemory? settled = null;      // the original, when it was worked out from a file the game has saved
             var arranged = entry is { Arranged: true } && diskSha == entry.DeployedSha;      // the mods' lines stay where the game or the player has put them
 
@@ -910,7 +991,7 @@ public static class Planner
                     plan.Notes.Add($"{entry.Shown} is the game's own file again (Steam's \"Verify integrity\" does that).");
                 else if (entry.Original is null && disk is null)
                     plan.Notes.Add($"{entry.Shown} is gone. Something outside GDIMM deleted it; antivirus programs do that to mod files.");
-                else if (disk is null && File.Exists(GameState.BackupFile(ctx, entry.Original!.Sha256)))
+                else if (disk is null && GameState.IsSaved(ctx, entry.Original!.Sha256))
                     plan.Notes.Add($"{entry.Shown} is gone. Something outside GDIMM deleted it. What was there before the mods is saved all the same, {(chain is null ? "and Apply puts it back" : "and comes back when the mods go; until then Apply puts the mods' file there again")}.");
                 else if (disk is not null && WithoutIniKeys(entry, abs) is { } without)
                 {
@@ -919,9 +1000,13 @@ public static class Planner
                     settled = without as InMemory;
                     entry = entry with { Original = settled is null ? null : new OriginalInfo(settled.Sha, settled.Data.Length) };
                 }
+                // the player's change stays with the mod it was made to: here, or under the mod's next number
+                else if (goesAlong.Contains(key) || numbered.TryGetValue(key, out var stays) && stays.Entry == entry) { }
+                // nobody but the manager gives a file such a name, and the next number would leave it there for the game to load
+                else if (entry.Original is null && (entry.Numbered || entry.Owners.Any(o => byId.GetValueOrDefault(o) is { } its && LoadOrder.HadNumber(its, key))) && !BroughtByUpdate(entry, abs)) aside = true;
                 else
                 {
-                    var before = entry.Original is { } saved && File.Exists(GameState.BackupFile(ctx, saved.Sha256));
+                    var before = entry.Original is { } saved && GameState.IsSaved(ctx, saved.Sha256);
                     var brought = BroughtByUpdate(entry, abs);
                     var old = before && brought;
                     if (before && !old) plan.Dropped.Add(entry);
@@ -947,6 +1032,22 @@ public static class Planner
                 }
             }
 
+            // why this can't be written here, or (for nothing) why what is here can't be taken away
+            string? WhyNotBack(Content back)
+            {
+                if (back is Absent && diskSha == recorded!.DeployedSha) return null;
+                if (plan.OffLimits.Why(abs) is { } why) return why;
+                try { return Outside(target, abs, back, state, ctx) && ProgramIn(target, back, ctx) is { } program ? $"it is {program}, and GDIMM puts none outside the game's folder" : null; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return "it can't be read"; }
+            }
+
+            void PutAside()
+            {
+                if (!aside) return;
+                plan.Aside.Add((abs, recorded! with { Original = new OriginalInfo(diskSha, disk!.Value.Size) }));
+                plan.Notes.Add(NumberedAside(recorded, setAside));
+            }
+
             Content original;
             if (entry is null) original = disk is null ? new Absent() : new OnDisk(abs, disk.Value.Sha, disk.Value.Size);
             else if (entry.Original is null) original = new Absent();
@@ -955,7 +1056,7 @@ public static class Planner
             else
             {
                 original = new InBackup(entry.Original.Sha256, entry.Original.Size);
-                if (!File.Exists(GameState.BackupFile(ctx, entry.Original.Sha256)))
+                if (!GameState.IsSaved(ctx, entry.Original.Sha256))
                 {
                     BlockFile(new FileTrouble(ProblemKind.NotReady, "The originals that GDIMM saved of these files are gone from the game's .gdimm folder (let Steam verify the game's files, then Apply again)"), entry.Shown, [.. entry.Owners]);
                     failedKeys.Add(key);
@@ -1018,6 +1119,8 @@ public static class Planner
             var patched = false;
             string? putSha = null;
             EnabledMod? putBy = null;
+            (FileEntry Entry, OnDisk File, EnabledMod Mod)? changed = null;      // a numbered file as the player has it
+            InPackage? instead = null;
             Content? configBase = null;
             var ownStays = false;      // the player's own file is there instead of the one that putBy brings
             EnabledMod? removedBy = null;
@@ -1067,7 +1170,7 @@ public static class Planner
                         // one mod that makes the file is enough: for the others it is there then
                         if (current is Absent && toAdd.All(l => !l.Op.Create)) throw new FileTrouble(ProblemKind.GameFiles, $"{mod.Manifest.Name} changes files that the game doesn't have");
                         var text = current is Absent ? [] : Materialize(current, ctx);
-                        foreach (var (by, add) in LinesOf(toAdd, byId))
+                        foreach (var (by, add) in LinesOf(toAdd, order))
                         {
                             mod = by;      // for what is said when it fails
                             text = IniEditor.AddLines(text, add);
@@ -1100,6 +1203,12 @@ public static class Planner
                             var ownFile = new InPackage(mod.Package, put.File);
                             current = put.Mode == CopyMode.Config && startOfTheirs is not null ? startOfTheirs : ownFile;
                             configBase = put.Mode == CopyMode.Config ? theirs ?? ownFile : null;
+                            (changed, instead) = (null, null);
+                            if (put.Numbered && numbered.TryGetValue(key, out var players) && players.Mod.Id == mod.Id && players.File.Sha != put.File.Sha256)
+                            {
+                                (changed, instead) = (players, ownFile);
+                                current = players.File;
+                            }
                             putSha = put.File.Sha256;
                             putBy = mod;
                             ownStays = current is OnDisk && ShaOf(current) != putSha;
@@ -1279,9 +1388,9 @@ public static class Planner
                 continue;
             }
             finals[key] = (current, originalInfo?.Sha256 ?? "");
-            if (target.Root != "game" && ShaOf(current) != (originalInfo?.Sha256 ?? "") && ProgramIn(target, current) is { } program)
+            if (Outside(target, abs, current, state, ctx) && ShaOf(current) != (originalInfo?.Sha256 ?? "") && ProgramIn(target, current, ctx) is { } program)
             {
-                BlockFile(new FileTrouble(ProblemKind.Other, $"{string.Join(" and ", chain!.Steps.Select(s => s.Mod.Manifest.Name).Distinct())} wants to put a program outside the game's folder ({program}), where something else than the game could run it. Mods can't do that"), target.ToString(), involved);
+                BlockFile(new FileTrouble(ProblemKind.Other, $"{string.Join(" and ", chain!.Steps.Select(s => s.Mod.Manifest.Name).Distinct())} wants to put a program outside the game's folder ({program}), where something else than the game could run it. Mods can't do that.{BehindLink(target).TrimEnd('.')}"), target.ToString(), involved);
                 failedKeys.Add(key);
                 continue;
             }
@@ -1296,22 +1405,52 @@ public static class Planner
             if (wantsOriginal)
             {
                 if (recorded is null) continue;      // the mod's file is what the game has anyway: nothing to do, nothing to remember
+                // what is put back obeys the same rules as what a mod puts there: a record can be somebody else's, or from before these rules
+                if (!(theirs is OnDisk && chain is null) && diskSha != (originalInfo?.Sha256 ?? "") && WhyNotBack(theirs is not null && chain is null ? theirs : original) is { } whyNot)
+                {
+                    var saved = recorded.Original is { } before && GameState.IsSaved(ctx, before.Sha256) && !plan.Dropped.Contains(recorded);
+                    if (saved) plan.Dropped.Add(recorded);
+                    plan.NotBack.Add(key);
+                    var kept = saved ? $" What was there before the mods isn't thrown away: Apply moves it to {setAside}" : "";
+                    // a mod's file goes all the same, as long as it is still the one that was put there
+                    if (disk is not null && diskSha == recorded.DeployedSha && theirs is null)
+                    {
+                        plan.Actions.Add(new FileAction(key, abs, target, new Absent(), null, null));
+                        plan.Changes.Add(new Change(ChangeKind.Delete, recorded.Shown, "what was there before isn't put back"));
+                        plan.Notes.Add($"{Where(target, abs, ctx)} is taken out, and what was there before isn't put back: {whyNot}.{kept}");
+                        continue;
+                    }
+                    plan.EntryUpdates[key] = null;
+                    if (disk is null) plan.Notes.Add($"What was {Where(target, abs, ctx)} before the mods isn't put back: {whyNot}.{kept}");
+                    else
+                    {
+                        plan.Stays.Add((target, null, whyNot));
+                        plan.Changes.Add(new Change(ChangeKind.Keep, recorded.Shown, "GDIMM changes nothing there"));
+                        plan.Notes.Add($"{Where(target, abs, ctx)} isn't as GDIMM put it there, and stays as it is: {whyNot}.{kept}");
+                    }
+                    continue;
+                }
                 if (theirs is not null && chain is null)
                 {
-                    plan.Stays.Add((target, null));
+                    plan.Stays.Add((target, null, null));
                     if (theirs is OnDisk) plan.EntryUpdates[key] = null;
                     else plan.Actions.Add(new FileAction(key, abs, target, theirs, null, null));
                     plan.Changes.Add(new Change(ChangeKind.Keep, recorded.Shown, theirs is OnDisk ? "you changed this file, so it stays" : "you changed this file, so it stays, without what other mods set in it"));
                     continue;
                 }
+                // its mod is still on, and brings the file under another number now
+                var renumbered = chain is null ? recorded.Owners.Select(byId.GetValueOrDefault).FirstOrDefault(m => m is not null && LoadOrder.HadNumber(m, key)) : null;
+                if (renumbered is not null && entry!.WrittenOver && original is not Absent)
+                    plan.Notes.Add($"{recorded.Shown} isn't as GDIMM put it there, so it stays. {renumbered.Manifest.Name} has another number in the order now, and its own file goes in beside it. The game may load both: delete the old one if you don't need it.");
                 // what is there then was written over a mod's file: nobody knows how much of the mod is in it
-                if (entry!.WrittenOver && original is not Absent) plan.Stays.Add((target, recorded.Original is null && recorded.DeployedSha.Length > 0 ? null : ShaOf(original)));
+                if (entry!.WrittenOver && original is not Absent) plan.Stays.Add((target, recorded.Original is null && recorded.DeployedSha.Length > 0 ? null : ShaOf(original), null));
                 if (diskSha == (originalInfo?.Sha256 ?? "")) plan.EntryUpdates[key] = null;
                 else
                 {
+                    PutAside();
                     plan.Actions.Add(new FileAction(key, abs, target, original, null, null));
                     plan.Changes.Add(original is Absent
-                        ? new Change(ChangeKind.Delete, recorded.Shown, "")
+                        ? new Change(ChangeKind.Delete, recorded.Shown, renumbered is null ? "" : $"{renumbered.Manifest.Name} has another number in the order now")
                         : new Change(ChangeKind.Restore, recorded.Shown, original is InMemory ? "as it is now, without the mods' values" : KnownAsSteams(recorded) ? "the game's own file" : "what was there before"));
                 }
                 continue;
@@ -1332,17 +1471,26 @@ public static class Planner
             {
                 Root = target.Root, Rel = Path.GetRelativePath(ctx.RootDir(target.Root, out _)!, abs).Replace('\\', '/'),
                 Original = originalInfo,
-                DeployedSha = keptTheirs ? recorded?.DeployedSha ?? wantedSha : wantedSha,
-                DeployedSize = keptTheirs ? recorded?.DeployedSize ?? SizeOf(current) : SizeOf(current),
-                Owners = owners, Config = config, Customized = config && theirs is not null, Recipe = (current as Made)?.Recipe,
+                DeployedSha = changed is { } its ? its.Entry.DeployedSha : keptTheirs ? recorded?.DeployedSha ?? wantedSha : wantedSha,
+                DeployedSize = changed is { } its2 ? its2.Entry.DeployedSize : keptTheirs ? recorded?.DeployedSize ?? SizeOf(current) : SizeOf(current),
+                Owners = owners, Config = config, Customized = config && theirs is not null || changed is not null, Recipe = (current as Made)?.Recipe,
                 IniKeys = !OnlyIni(beside) ? null : beside.Count == 0 ? [] : IniKeysOf(beside, Ground(), Materialize(current, ctx)),
                 AddedLines = OnlyIni(beside) && toAdd.Count > 0
-                    ? IniEditor.Missing(WithIni(beside, Ground(), target.ToString()), LinesOf(toAdd, byId).SelectMany(l => l.Add)) : null,
+                    ? IniEditor.Missing(WithIni(beside, Ground(), target.ToString()), LinesOf(toAdd, order).SelectMany(l => l.Add)) : null,
                 Bytes = configs.Count > 0 && beside.Count > 0 && beside.All(s => s is Xform { Op: PatchOp }) ? PatchedBytes.Compare(Ground() ?? [], Materialize(current, ctx)) : null,
                 ConfigSha = !config ? null : theirs is null ? putSha : putIn,
                 WrittenOver = entry?.WrittenOver ?? false,
-                Arranged = arranged, CantRun = recorded?.CantRun ?? false,
+                Arranged = arranged, CantRun = recorded?.CantRun ?? false, Numbered = steps.Any(s => s is Put { Numbered: true }),
             };
+            if (changed is { } player)
+            {
+                if (player.Entry.DeployedSha != putSha)
+                {
+                    plan.Notes.Add($"{player.Entry.Shown} was changed since a mod put it there (by you, or by the mod itself when it ran), so it stays as it is: the file that {putBy!.Manifest.Name} {putBy.Manifest.Version} brings for it was not put in.");
+                    if (state.Applied.Any(a => a.Id == putBy.Id && a.ContentId != putBy.Package.ContentId)) plan.NotUpdated.Add(player.Entry.Shown);
+                }
+                if (player.Entry.Key != key) plan.Notes.Add($"{player.Entry.Shown} was changed outside GDIMM. {putBy!.Manifest.Name} has another number in the order now, and the file goes along as it is, to {newEntry.Shown}.");
+            }
             // the game saved the file, and every value and line of the mods' is still in it: nothing is to do, and the record is as good as it was
             if (diskSha == wantedSha && recorded is not null && diskSha != recorded.DeployedSha && (recorded.IniKeys is not null || recorded.Bytes is not null) && newEntry.SameModsPart(recorded))
             {
@@ -1356,14 +1504,19 @@ public static class Planner
                 continue;
             }
             var names = string.Join(", ", owners.Select(o => byId[o].Manifest.Name));
-            plan.Actions.Add(new FileAction(key, abs, target, current, newEntry, original is OnDisk ? originalInfo : null));
+            PutAside();
+            plan.Actions.Add(new FileAction(key, abs, target, current, newEntry, original is OnDisk ? originalInfo : null)
+                { From = changed is { } moving && moving.Entry.Key != key ? (moving.Entry.Key, moving.File.Path) : null, Instead = changed is null ? null : instead });
             plan.Changes.Add(new Change(
-                current is Absent ? ChangeKind.Delete : recorded is not null && diskSha == recorded.DeployedSha ? ChangeKind.Update :
+                current is Absent ? ChangeKind.Delete : recorded is not null && (diskSha == recorded.DeployedSha || aside) ? ChangeKind.Update :
                 disk is null ? ChangeKind.Add : patched && putBy is null ? ChangeKind.Patch : ChangeKind.Replace,
                 newEntry.Shown, names));
         }
 
-        CheckFolders(ctx, state, plan, chains, finals, ownerOf);
+        if (CheckFolders(ctx, state, plan, chains, finals, ownerOf)) FindRenames(plan, state, hashes);
+        else for (var i = 0; i < plan.Actions.Count; i++) plan.Actions[i] = NotAlong(plan, state, plan.Actions[i]);      // the old names go first then
+        FindAlong(ctx, state, plan, chains, mods);
+        SayWhatStays(ctx, state, plan, chains, mods);
         // two mods that say themselves that they can't be on together: no choice makes them, and what else they don't agree about is no news
         bool Declared(Problem p) => p.ModIds.Any(a => p.ModIds.Any(b => declared.Contains((a, b))));
         plan.Problems.RemoveAll(p => p is { Kind: ProblemKind.Conflict, Files: not null, ModIds.Count: 2 } && Declared(p));
@@ -1371,7 +1524,16 @@ public static class Planner
         plan.Settled = [.. Contest.Pairs(plan.Wins, plan.OwnStays)];
         plan.Ranked = [.. Contest.ByThing(plan.Wins, plan.OwnStays)];
         plan.Notes.AddRange(plan.Settled.Select(s => s.Note));
-        plan.Notes.AddRange(Libraries.SameName([.. chains.Values.SelectMany(c => c.Steps.OfType<Put>().GroupBy(p => p.Mod.Id).Select(g => (c.Target, g.Last().Mod, g.Last().File)))]));
+        List<(TargetPath, EnabledMod, PayloadFile)> copied = [.. chains.Values.SelectMany(c => c.Steps.OfType<Put>().GroupBy(p => p.Mod.Id).Select(g => (c.Target, g.Last().Mod, g.Last().File)))];
+        plan.Notes.AddRange(Libraries.SameName(copied));
+        bool Used(string modId, TargetPath archive, string part) => !plan.LeftOut.Contains((modId, part)) && !plan.Wins.Any(w => w.Slot == Slot.Entry && w.Loser.Id == modId && w.Place == archive.Key && w.Part == part);
+        plan.Notes.AddRange(Containers.SameInside(copied,
+            chains.Values.SelectMany(c => c.Steps.OfType<Xform>().Where(x => x.Op is ArchiveOp).Select(x => (c.Target, x.Mod, ((ArchiveOp)x.Op).Replace.Concat(((ArchiveOp)x.Op).Add).Where(e => Used(x.Mod.Id, c.Target, PartName((ArchiveOp)x.Op, e)))))),
+            (at, sha) =>
+            {
+                try { return state.Files.GetValueOrDefault(at.Key)?.DeployedSha == sha && ctx.Resolve(at) is var path && hashes.Of(path)?.Sha == sha ? File.OpenRead(path) : null; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or GdimmException) { return null; }
+            }));
         PlanOverrides(ctx, state, plan, overrides, byId);
         if (Launch.Of(ctx, mods, plan.OffLimits, (file, path) => finals.TryGetValue(file.Key, out var final) ? final.Content is not Absent : File.Exists(path)) is { Any: true } launch)
         {
@@ -1379,11 +1541,12 @@ public static class Planner
             plan.Problems.AddRange(launch.Problems);
         }
         Describe(plan, mods, chains, gifts, plugins);
-        DescribeOrder(plan, state, chains, finals, byId);
+        DescribeOrder(plan, state, chains, finals, order, mods);
         static (string, string, string, string, string) Known(AppliedMod a) =>
             (a.Version, Fingerprint.LineOf(a), string.Join(' ', a.ChangesFilesOf), string.Join(' ', a.WonThrough.OrderBy(w => w.Key, StringComparer.Ordinal).Select(w => w.Key + "=" + w.Value)), string.Join(' ', a.ListOrder));
         if (!plan.NewApplied.Select(Known).SequenceEqual(state.Applied.Select(Known))) plan.AppliedChanged = true;
         PlanExecutables(ctx, state, plan, mods);
+        Moved.Plan(ctx, state, plan, hashes);
         PlanPrefix(ctx, state, plan);
         return plan;
     }
@@ -1392,7 +1555,8 @@ public static class Planner
     /// A file where somebody else has a folder of the same name, or the other way round: both can't be there. Files that go out
     /// with this plan are no reason, and then they have to go first.
     /// </summary>
-    static void CheckFolders(GameContext ctx, GameState state, Plan plan, Dictionary<string, Chain> chains, Dictionary<string, (Content Content, string OriginalSha)> finals, Dictionary<string, EnabledMod?> ownerOf)
+    /// <returns>Whether the order of the actions is free.</returns>
+    static bool CheckFolders(GameContext ctx, GameState state, Plan plan, Dictionary<string, Chain> chains, Dictionary<string, (Content Content, string OriginalSha)> finals, Dictionary<string, EnabledMod?> ownerOf)
     {
         bool There(string key) => finals.TryGetValue(key, out var final) && final.Content is not Absent;
         string Shown(string key) => (chains.GetValueOrDefault(key)?.Target.ToString() ?? state.Files.GetValueOrDefault(key)?.Shown)!;
@@ -1434,11 +1598,227 @@ public static class Planner
                 var (one, other) when file!.Id == folder!.Id => $"{one} puts both a file and a folder of the same name into the game",
                 var (one, other) => $"{one} puts a file where {other} has a folder of the same name",
             }, [.. new[] { file?.Id, folder?.Id }.OfType<string>().Distinct()], file is not null && folder is not null ? ProblemKind.Conflict : ProblemKind.Other, [.. paths]));
-        if (!goingFirst) return;
+        if (!goingFirst) return true;
         var inOrder = plan.Actions.OrderBy(a => a.Source is Absent ? 0 : 1).ToList();
         plan.Actions.Clear();
         plan.Actions.AddRange(inOrder);
+        return false;
     }
+
+    static string NumberedAside(FileEntry file, string setAside) =>
+        $"{file.Shown} was changed outside GDIMM. Its name has a mod's number in the order, which can be another mod's later, so it doesn't stay there: Apply moves it to {setAside}";
+
+    /// <summary>A changed file that can't go along to its mod's next number after all: it is set aside, and the mod's own goes in.</summary>
+    static FileAction NotAlong(Plan plan, GameState state, FileAction action)
+    {
+        if (action is not { Instead: { } own, From: { } from, Source: OnDisk file }) return action;
+        var old = state.Files[from.Key];
+        plan.Aside.Add((from.Path, old with { Original = new OriginalInfo(file.Sha, file.Size) }));
+        plan.Notes.RemoveAll(n => n.StartsWith(old.Shown + " was changed", StringComparison.Ordinal));
+        plan.NotUpdated.Remove(old.Shown);
+        plan.Notes.Add(NumberedAside(old, plan.SetAsideDir));
+        return action with { Source = own, From = null, Instead = null, NewEntry = action.NewEntry! with { DeployedSha = own.File.Sha256, DeployedSize = own.File.Size, Customized = false } };
+    }
+
+    /// <summary>
+    /// Files that only get another number are renamed. The one that takes a file has to come before whatever happens at that file's
+    /// old name; where they wait for each other in a circle, one of them is copied out of its package as ever.
+    /// </summary>
+    static void FindRenames(Plan plan, GameState state, HashCache hashes)
+    {
+        var there = new Dictionary<string, Queue<(string Key, string Path)>>(StringComparer.Ordinal);      // by contents
+        foreach (var action in plan.Actions)
+            if (state.Files.GetValueOrDefault(action.Key) is { Numbered: true, Original: null, DeployedSha.Length: > 0 } old && ShaOf(action.Source) != old.DeployedSha && hashes.Of(action.AbsPath)?.Sha == old.DeployedSha)
+            {
+                if (!there.TryGetValue(old.DeployedSha, out var all)) there[old.DeployedSha] = all = new();
+                all.Enqueue((action.Key, action.AbsPath));
+            }
+        // those the player changed are only where they are, and nowhere to be copied from
+        var from = plan.Actions.Where(a => a.From is not null).ToDictionary(a => a.Key, a => a.From!.Value, StringComparer.Ordinal);
+        if (there.Count + from.Count == 0) return;
+        foreach (var action in plan.Actions)
+            if (action is { Source: InPackage, NewEntry: { Numbered: true, Original: null } } && there.GetValueOrDefault(ShaOf(action.Source)) is { Count: > 0 } all) from[action.Key] = all.Dequeue();
+        var taker = from.ToDictionary(f => f.Value.Key, f => f.Key, StringComparer.Ordinal);
+        var byKey = plan.Actions.ToDictionary(a => a.Key, StringComparer.Ordinal);
+        var seen = new Dictionary<string, bool>(StringComparer.Ordinal);      // true: it is in the row
+        var row = new List<string>();
+        foreach (var action in plan.Actions)
+        {
+            var waiting = new Stack<string>();
+            for (var key = action.Key; key is not null && !seen.ContainsKey(key); key = taker.GetValueOrDefault(key))
+            {
+                seen[key] = false;
+                waiting.Push(key);
+            }
+            // whoever takes the last one's file is waiting itself: one of them has to be first, and best one that can be copied
+            if (waiting.TryPeek(out var last) && taker.GetValueOrDefault(last) is { } first && !seen[first])
+            {
+                var circle = waiting.Reverse().ToList();      // each takes the file of the one before it
+                var copied = Math.Max(0, circle.FindIndex(k => byKey[k].Instead is null));
+                from.Remove(circle[copied]);
+                byKey[circle[copied]] = NotAlong(plan, state, byKey[circle[copied]]);
+                waiting = new(circle.Skip(copied).Concat(circle.Take(copied)));
+            }
+            while (waiting.TryPop(out var next))
+            {
+                seen[next] = true;
+                row.Add(next);
+            }
+        }
+        plan.Actions.Clear();
+        plan.Actions.AddRange(row.Select(k => from.TryGetValue(k, out var source) ? byKey[k] with { From = source } : byKey[k]));
+    }
+
+    /// <summary>
+    /// A folder whose name has the mod's number in it gets another name with another number, by its files being put into a new one.
+    /// What no mod brought and lies in the old one (a save, the mod's own settings) goes along, where that place is free.
+    /// </summary>
+    static void FindAlong(GameContext ctx, GameState state, Plan plan, Dictionary<string, Chain> chains, List<EnabledMod> mods)
+    {
+        var folders = new List<(EnabledMod Mod, string Root, string Rel, Regex Old)>();
+        foreach (var mod in mods)
+            foreach (var copy in mod.Manifest.Install.OfType<CopyOp>().Where(c => c.Order is not null && mod.Numbers.ContainsKey(c.Order) && Holds(c.When, ctx, mod)))
+            {
+                var parts = copy.To.Rel.Split('/');
+                var at = Array.FindIndex(parts, p => p.Contains(LoadOrder.Token));
+                if (at == parts.Length - 1 && mod.Package.Expand(copy.From).All(f => f.Relative.Length == 0)) continue;      // a file has the number, and no folder
+                var rel = string.Join('/', mod.To(copy).Rel.Split('/').Take(at + 1));
+                if (folders.Any(f => f.Mod.Id == mod.Id && f.Root == copy.To.Root && f.Rel == rel)) continue;
+                folders.Add((mod, copy.To.Root, rel, new Regex("^" + string.Join("[0-9]+", string.Join('/', parts.Take(at + 1)).Split(LoadOrder.Token).Select(Regex.Escape)) + "\\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)));
+            }
+        foreach (var its in folders.GroupBy(f => f.Root + ":" + f.Rel.ToLowerInvariant(), StringComparer.Ordinal))
+            if (its.Select(f => f.Mod.Id).Distinct().Count() == 1) plan.NumberedDirs[its.Key] = its.First().Mod.Id;
+        // an Apply that stopped has left it half done: the records have to be put right, whatever else there is to do
+        if (state.WentAlong.Count > 0 || plan.NumberedDirs.Any(d => state.NumberedDirs.TryGetValue(d.Key, out var before) && before != d.Value)) plan.AppliedChanged = true;
+        if (folders.Count == 0) return;
+        static bool Under(IEnumerable<string> keys, string key) => keys.Any(k => k.StartsWith(key + "/", StringComparison.Ordinal));
+        // the folder a mod has now instead of this one; null when it isn't on, or has none like it
+        (EnabledMod Mod, string Now)? FolderOf(string modId, string root, string rel) =>
+            folders.Where(f => f.Mod.Id == modId && f.Root == root && f.Old.IsMatch(rel)).ToList() is [var one] ? (one.Mod, one.Rel) : null;
+        var made = state.CreatedDirs.Select(d => d.ToLowerInvariant()).ToHashSet(StringComparer.Ordinal);
+        var found = new List<(int Folder, string Name, EnabledMod Mod, TargetPath From, TargetPath To, string Path, string There)>();
+        var goals = new HashSet<string>(StringComparer.Ordinal);
+        var said = new List<(EnabledMod Mod, string Place, string Now, bool SayStays, List<string> Along, List<string> Stays)>();
+        foreach (var created in state.CreatedDirs)
+        {
+            var (root, rel) = (created[..created.IndexOf(':')], created[(created.IndexOf(':') + 1)..]);
+            var old = created.ToLowerInvariant();
+            if (!folders.Any(f => f.Root == root && f.Old.IsMatch(rel))) continue;
+            // whose it was: that is on record. Else the files in it say it, or there has to be only one mod that it can have been
+            var owners = state.Files.Values.Where(f => f.Key.StartsWith(old + "/", StringComparison.Ordinal)).SelectMany(f => f.Owners).ToHashSet(StringComparer.Ordinal);
+            (EnabledMod Mod, string Now)? whose = null;
+            if (state.NumberedDirs.TryGetValue(old, out var known)) whose = FolderOf(known, root, rel);
+            else if (folders.Where(f => f.Root == root && f.Old.IsMatch(rel) && (owners.Count == 0 || owners.Contains(f.Mod.Id))).ToList() is [var one] &&
+                     !folders.Any(f => f.Root == root && f.Rel.Equals(rel, StringComparison.OrdinalIgnoreCase) && (owners.Count == 0 || f.Mod.Id == one.Mod.Id))) whose = (one.Mod, one.Rel);
+            void Look(string folder, string below, (EnabledMod Mod, string Now)? whose)
+            {
+                foreach (var path in Directory.EnumerateFileSystemEntries(folder).Order(StringComparer.Ordinal))
+                {
+                    var name = below + Path.GetFileName(path);
+                    var from = new TargetPath(root, rel + "/" + name);
+                    if (state.Files.ContainsKey(from.Key) || chains.ContainsKey(from.Key)) continue;
+                    // something that had gone along already when an Apply was stopped
+                    var its = state.WentAlong.TryGetValue(from.Key, out var modId) ? FolderOf(modId, root, rel) : whose;
+                    var real = modId is not null && name.EndsWith(OnItsWay, StringComparison.Ordinal) ? name[..^OnItsWay.Length] : name;
+                    var isFolder = Directory.Exists(path) && new FileInfo(path).LinkTarget is null;
+                    if (its is not { } to || to.Now.Equals(rel, StringComparison.OrdinalIgnoreCase) && real == name)
+                    {
+                        if (isFolder && Under(state.WentAlong.Keys, from.Key)) Look(path, name + "/", its);
+                        continue;
+                    }
+                    var goal = new TargetPath(root, to.Now + "/" + real);
+                    var there = ctx.Resolve(goal);
+                    if (isFolder && (made.Contains(from.Key) || Under(state.Files.Keys, from.Key) || Under(chains.Keys, from.Key) || Under(chains.Keys, goal.Key) || Under(state.WentAlong.Keys, from.Key) || Directory.Exists(there)))
+                    {
+                        Look(path, name + "/", its);
+                        continue;
+                    }
+                    var place = $"{{{root}}}/{rel}";
+                    var at = said.FindIndex(s => s.Mod.Id == to.Mod.Id && s.Place == place);
+                    if (at < 0)
+                    {
+                        at = said.Count;
+                        said.Add((to.Mod, place, $"{{{root}}}/{to.Now}", owners.Count > 0, [], []));
+                    }
+                    if (chains.ContainsKey(goal.Key) || new FileInfo(path).LinkTarget is not null || plan.OffLimits.Why(there) is not null || !goals.Add(goal.Key)) said[at].Stays.Add(real);
+                    else found.Add((at, real, to.Mod, from, goal, path, there));
+                }
+            }
+            try { if (ctx.Resolve(new TargetPath(root, rel)) is var at && Directory.Exists(at)) Look(at, "", whose); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or GdimmException) { }      // then it stays where it is, and nothing is lost
+        }
+
+        // where something is in the way that goes along itself, that one goes first. In a circle one of them gets another name until the others are through
+        var byKey = Enumerable.Range(0, found.Count).ToDictionary(i => found[i].From.Key, StringComparer.Ordinal);
+        int InTheWay(int of)
+        {
+            for (var key = found[of].To.Key; key.Contains('/'); key = key[..key.LastIndexOf('/')])
+                if (byKey.TryGetValue(key, out var other)) return other;
+            return -1;
+        }
+        var can = new bool?[found.Count];
+        for (var start = 0; start < found.Count; start++)
+        {
+            var row = new List<int>();
+            var (next, free) = (start, true);
+            while (can[next] is null && !row.Contains(next))
+            {
+                row.Add(next);
+                if (!Path.Exists(found[next].There)) break;
+                if (InTheWay(next) is not (>= 0 and var other))
+                {
+                    free = false;
+                    break;
+                }
+                next = other;
+            }
+            if (can[next] is { } before) free = before;
+            var circle = free && can[next] is null && Path.Exists(found[row[^1]].There) ? next : -1;      // the one that the last in the row waits for, and that waits for it
+            (TargetPath At, string Path)? waiting = null;
+            if (circle >= 0)
+            {
+                var (_, _, mod, its, _, path, _) = found[circle];
+                waiting = (its with { Rel = its.Rel + OnItsWay }, path + OnItsWay);
+                if (Path.Exists(waiting.Value.Path)) (free, circle) = (false, -1);
+                else plan.Along.Add((its, waiting.Value.At, path, mod.Id));
+            }
+            for (var i = row.Count - 1; i >= 0; i--)
+            {
+                var (folder, name, mod, from, to, path, _) = found[row[i]];
+                can[row[i]] = free;
+                (free ? said[folder].Along : said[folder].Stays).Add(name);
+                if (free) plan.Along.Add(row[i] == circle ? (waiting!.Value.At, to, waiting.Value.Path, mod.Id) : (from, to, path, mod.Id));
+            }
+        }
+        static string Some(List<string> names) => string.Join(", ", names.Order(StringComparer.Ordinal).Take(4)) + (names.Count > 4 ? $" and {names.Count - 4} more" : "");
+        foreach (var (mod, place, now, sayStays, along, stays) in said)
+        {
+            if (along.Count > 0) plan.Notes.Add($"{mod.Manifest.Name} has another number in the order now. What no mod brought and is in {place} ({Some(along)}) goes along to {now}.");
+            if (stays.Count > 0 && sayStays) plan.Notes.Add($"{mod.Manifest.Name} has another number in the order now, and its files go to {now}. What no mod brought stays in {place} where something of the same name is there already: {Some(stays)}.");
+        }
+    }
+
+    /// <summary>What no mod brought and lies in a numbered folder of a mod that goes out with this plan: it stays there, and that is said once.</summary>
+    static void SayWhatStays(GameContext ctx, GameState state, Plan plan, Dictionary<string, Chain> chains, List<EnabledMod> mods)
+    {
+        foreach (var gone in state.Applied.Where(a => mods.All(m => m.Id != a.Id)))
+            foreach (var dir in state.CreatedDirs.Where(d => state.NumberedDirs.GetValueOrDefault(d.ToLowerInvariant()) == gone.Id).Order(StringComparer.Ordinal))
+            {
+                var folder = new TargetPath(dir[..dir.IndexOf(':')], dir[(dir.IndexOf(':') + 1)..]);
+                try
+                {
+                    var at = ctx.Resolve(folder);
+                    var own = SafeFile.FilesIn(at).Select(f => Path.GetRelativePath(at, f).Replace('\\', '/'))
+                        .Where(f => folder.Combine(f).Key is var key && !state.Files.ContainsKey(key) && !chains.ContainsKey(key)).Order(StringComparer.Ordinal).ToList();
+                    if (own.Count > 0)
+                        plan.Notes.Add($"{gone.Name} goes out. What no mod brought and is in {folder} ({string.Join(", ", own.Take(4))}{(own.Count > 4 ? $" and {own.Count - 4} more" : "")}) is yours, and stays there.");
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or GdimmException) { }      // nothing is done there either way
+            }
+    }
+
+    /// <summary>At the end of a name for as long as the thing waits for its place.</summary>
+    internal const string OnItsWay = ".gdimm-along";
 
     /// <summary>Something is wrong with one file. The message says it without the file's name, so that all files with the same trouble become one problem.</summary>
     class FileTrouble(ProblemKind kind, string message) : GdimmException(message)
@@ -1470,12 +1850,32 @@ public static class Planner
         catch (GdimmException) { return target.ToString(); }
     }
 
-    static string? ProgramIn(TargetPath target, Content content) => content switch
+    /// <summary>What kind of program a file is that is to be written there, or null.</summary>
+    internal static string? ProgramIn(TargetPath target, Content content, GameContext ctx) => content switch
     {
+        InBackup b => OffLimits.Program(target.Rel, () => SafeFile.OpenRead(GameState.BackupFile(ctx, b.Sha))),
         InPackage p => OffLimits.Program(target.Rel, () => p.Package.OpenFile(p.File.Path)),
         InMemory m => OffLimits.Program(target.Rel, () => new MemoryStream(m.Data, writable: false)),
-        _ => null,      // it is taken away, or it is the player's own
+        _ => null,      // it is taken away, or it is the player's own and stays
     };
+
+    /// <summary>
+    /// Whether the rules for what lies outside the game's folder count for a file: no program is written there, and nothing gets the permission to
+    /// run. A folder in the game's folder that is a link leading out of it has no say in that: it can be the player's own, and it can
+    /// have come with a folder from somebody else, and then a mod's library would land in another game's folder, able to run. So what
+    /// is written behind such a link is outside, whichever root it is named by: data goes there, programs don't. Taking a file away
+    /// and leaving one as it is are not writing.
+    /// </summary>
+    internal static bool Outside(TargetPath target, string path, Content content, GameState state, GameContext ctx) =>
+        target.Root != "game" || content is not (Absent or OnDisk) && !ReallyInGame(path, ctx);
+
+    /// <summary>Whether a file lies in the game's folder when the links on the way to it are followed.</summary>
+    internal static bool ReallyInGame(string path, GameContext ctx) =>
+        OffLimits.Inside(OffLimits.Real(Path.GetDirectoryName(path)!), OffLimits.Real(ctx.GameDir), exact: !OperatingSystem.IsWindows());
+
+    /// <summary>For the refusal of a program that a target in {game} would put behind a link out of the game's folder: what the player can do.</summary>
+    internal static string BehindLink(TargetPath target) => target.Root != "game" ? "" :
+        " A folder on the way there is a link that leads out of the game's folder. If it is your own, put a real folder in its place; if the game's folder came from somebody else, delete the link.";
 
     static FileTrouble Unreadable() => new(ProblemKind.NotReady, "GDIMM can't read these files. The game may be running, or another program is using them: close it and try again");
 
@@ -1684,13 +2084,14 @@ public static class Planner
         var written = plan.Actions.Select(a => a.Key).ToHashSet();
         var lost = plan.Wins.Where(w => w.Slot == Slot.File).Select(w => (w.Loser.Id, w.Place)).ToHashSet();
         foreach (var mod in mods)
-            foreach (var copy in mod.Manifest.Install.OfType<CopyOp>().Where(c => c.Executable && Holds(c.When, ctx, mod)))
+            foreach (var copy in mod.Manifest.Install.OfType<CopyOp>().Where(c => c.Executable && c.To.Root == "game" && Holds(c.When, ctx, mod)))
                 foreach (var (_, relative) in mod.Package.Expand(copy.From))
                 {
-                    var key = (relative.Length == 0 ? copy.To : copy.To.Combine(relative)).Key;
+                    var key = (relative.Length == 0 ? mod.To(copy) : mod.To(copy).Combine(relative)).Key;
                     if (lost.Contains((mod.Id, key)) || !plan.Executables.Add(key) || written.Contains(key)) continue;
                     if ((plan.EntryUpdates.TryGetValue(key, out var updated) ? updated : state.Files.GetValueOrDefault(key)) is not { CantRun: false } entry) continue;
-                    if (AtomicFile.ModeOf(ctx.Resolve(new TargetPath(entry.Root, entry.Rel))) is { } mode && AtomicFile.Runnable(mode) != mode) plan.AppliedChanged = true;
+                    var there = ctx.Resolve(new TargetPath(entry.Root, entry.Rel));
+                    if (ReallyInGame(there, ctx) && AtomicFile.ModeOf(there) is { } mode && AtomicFile.Runnable(mode) != mode) plan.AppliedChanged = true;
                 }
     }
 
@@ -1735,6 +2136,14 @@ public static class Planner
         }
     }
 
+    static byte[] ReadSaved(GameContext ctx, InBackup saved)
+    {
+        try { return GameState.ReadSaved(ctx, saved.Sha) ?? throw Damaged(null); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw Unreadable(); }
+    }
+
+    static FileTrouble Damaged(TargetPath? file) => new(ProblemKind.NotReady, $"The saved original of {(file is null ? "these files" : file.ToString())} is damaged. Use Steam's \"Verify integrity of game files\", then Apply again");
+
     static bool OnlyIni(List<Contribution> steps) => steps.All(s => s is Xform { Op: IniOp or LinesOp });
 
     /// <summary>The steps without the "config" copies: what is done to a file that is the player's to edit.</summary>
@@ -1756,7 +2165,7 @@ public static class Planner
     internal static byte[] Materialize(Content content, GameContext ctx) => content switch
     {
         OnDisk d => ReadGameFile(d.Path, d.Size),
-        InBackup b => ReadGameFile(GameState.BackupFile(ctx, b.Sha), b.Size),
+        InBackup b => b.Size > Array.MaxLength ? throw TooBig(b.Size) : ReadSaved(ctx, b),
         InPackage p => p.File.Size > Array.MaxLength ? throw TooBig(p.File.Size) : p.Package.ReadFile(p.File.Path),
         InMemory m => m.Data,
         Made m => throw new GdimmException($"{m.Output} is built by the plugin '{m.Group.PluginId}' when the mods are applied, so nothing else can be made from it."),

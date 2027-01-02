@@ -47,9 +47,10 @@ public static class ZipEdit
         return table;
     }
 
-    public static uint Crc32(ReadOnlySpan<byte> data)
+    /// <param name="before">the checksum of what came before this piece</param>
+    public static uint Crc32(ReadOnlySpan<byte> data, uint before = 0)
     {
-        var crc = 0xFFFFFFFFu;
+        var crc = before ^ 0xFFFFFFFFu;
         foreach (var b in data) crc = CrcTable[(crc ^ b) & 0xFF] ^ (crc >> 8);
         return crc ^ 0xFFFFFFFFu;
     }

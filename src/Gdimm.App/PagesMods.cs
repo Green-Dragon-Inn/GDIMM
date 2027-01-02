@@ -21,7 +21,7 @@ public partial class MainWindow
 {
     // the parts of the page that change while the player works in it, so the rest (the search box, the box for a friend's code) stays as it is
     ContentControl _heroTitle = new(), _heroMeta = new(), _heroActions = new(), _heroCodes = new(), _fpResult = new(),
-        _filterHost = new(), _headHost = new(), _rowsHost = new(), _paneHost = new(), _pluginsHost = new(), _underHost = new();
+        _filterHost = new(), _headHost = new(), _rowsHost = new(), _paneHost = new(), _pluginsHost = new(), _underHost = new(), _recordHost = new();
     Border _fpHint = new();
     Border? _pane;
     Grid? _split;
@@ -42,7 +42,7 @@ public partial class MainWindow
     {
         // a page that is drawn again gets holders of its own: the old page still has the old ones
         (_heroTitle, _heroMeta, _heroActions, _heroCodes, _fpResult) = (new(), new(), new(), new(), new());
-        (_filterHost, _headHost, _rowsHost, _paneHost, _pluginsHost, _underHost) = (new(), new(), new(), new(), new(), new());
+        (_filterHost, _headHost, _rowsHost, _paneHost, _pluginsHost, _underHost, _recordHost) = (new(), new(), new(), new(), new(), new(), new());
         (_pane, _split, _paneScroll, _paneMod) = (null, null, null, null);
         if (_game is null)
         {
@@ -93,7 +93,7 @@ public partial class MainWindow
         _fpHint = new Border { Width = 340, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 16, 0), ZIndex = 5, IsVisible = false, BoxShadow = BoxShadows.Parse("0 10 30 0 #59000000") };
         _fpHint.Classes.Add("popover");
 
-        var page = Ui.Column(0, back, hero, new Panel { Children = { split, _fpHint } });
+        var page = Ui.Column(0, back, hero, _recordHost, new Panel { Children = { split, _fpHint } });
 
         // the details stand beside the list and get wider with the window; when there is no room for both, they go below it
         _fit = width =>
@@ -132,6 +132,7 @@ public partial class MainWindow
         _heroMeta.Content = HeroMeta(game);
         _heroActions.Content = HeroActions(game);
         _heroCodes.Content = HeroCodes(game);
+        (_recordHost.Content, _recordHost.IsVisible) = (RecordNote(game), _record is not null);
         ShowCompare();
         _filterHost.Content = FilterBox();
         _headHost.Content = ListHead();
@@ -172,6 +173,55 @@ public partial class MainWindow
         pane.MaxHeight = Math.Max(160, room - 24);
         var top = split.TranslatePoint(default, MainHost) is { } at ? at.Y + MainHost.Margin.Top : 0;
         move.Y = Math.Round(Math.Clamp(MainScroll.Offset.Y + 12 - top, 0, Math.Max(0, split.Bounds.Height - pane.Bounds.Height)));
+    }
+
+    // ---- a record of mods that isn't this manager's
+
+    /// <summary>Above the list: what was found in the game's folder, and the two answers. Nothing is done with the game before one is given.</summary>
+    Control? RecordNote(GameInfo game)
+    {
+        if (_record is not { } record) return null;
+        var away = Ui.Btn("Put it away…", classes: record.CanUse ? null : "accent", click: () => DecideRecord(game, use: false), tip: "Moves the record out of the game's folder. The game is taken as it is now");
+        var note = Ui.Info(record.CanUse ? null : "warn", "info", Ui.Column(2,
+                Ui.Text(record.Changed ? "The record of mods in this game's folder was changed" : record.CanUse ? "This game's folder has a record from another GDIMM" : "The record of mods in this game's folder can't be used", "b"),
+                Ui.Text(record.Changed ? "It isn't as GDIMM left it, or a folder of the game is a link to another place now. If you did that, use it. If the folder was with somebody else meanwhile, put the record away. Until then your mods wait, and Play starts the game as it is."
+                    : record.CanUse ? "It is from another PC, another account, or a manager whose folder was deleted. If it is yours, use it. If the folder came from somebody else, put the record away. Until then your mods wait, and Play starts the game as it is."
+                    : record.Message, "cap")),
+            record.CanUse ? [away, Ui.Btn("Use it…", click: () => DecideRecord(game, use: true), tip: "Shows first what the record says")] : [away]);
+        note.Margin = new Thickness(0, 12, 0, 0);
+        return note;
+    }
+
+    void DecideRecord(GameInfo game, bool use)
+    {
+        if (_record is not { } record) return;
+        var words = Ui.Text(!use ? $"The record is moved out of the game's folder, and the game is taken as it is now. {Manager.AwayMeansFor(game)} You can look at the record afterwards: nothing of it is deleted."
+            : record.NamesOutside ? "With this record your GDIMM knows what was there before the mods, and “All off” puts it back. That also goes for what it names outside the game's folder, listed below: using the record lets GDIMM write or delete those. If you don't know them, cancel and put the record away."
+            : "With this record your GDIMM knows what was there before the mods, and “All off” puts it back. It names nothing outside the game's folder.", "t2");
+        var text = RawText(PlanReport.Tidy(record.Text()).TrimEnd());
+        var cancel = Ui.Btn("Cancel");
+        // where it lets GDIMM write outside the game's folder, that isn't the button that is offered first
+        var go = Ui.Btn(use ? "Use the record" : "Put it away", classes: use && record.NamesOutside ? null : "accent");
+        var window = TextWindow(use ? $"Use the record: {game.Game.Name}" : $"Put the record away: {game.Game.Name}", words, text, [CopyAll(() => text.Text ?? "")], cancel, go);
+        (window.Width, window.Height) = (680, 460);
+        cancel.Click += (_, _) => window.Close();
+        go.Click += (_, _) =>
+        {
+            window.Close();
+            try
+            {
+                if (use)
+                {
+                    _manager.UseRecord(game, record);
+                    _notice = new("The record is this manager's own now.", false, "Done");
+                }
+                else _notice = new($"The record is in {_manager.PutRecordAway(game)}. {Manager.AwayMeansFor(game)}", false, "Put away");
+            }
+            catch (GdimmException e) { _notice = new(e.Message, true); }
+            LoadGame();
+            RefreshMods();
+        };
+        window.ShowDialog(this);
     }
 
     // ---- the game's head
@@ -240,6 +290,7 @@ public partial class MainWindow
     {
         if (_game?.Context is null) return "notfound";
         if (_applying) return "applying";
+        if (_record is not null) return "record";
         if (_plan is not { CanApply: true }) return "blocked";
         return Pending ? "pending" : "applied";
     }
@@ -247,10 +298,10 @@ public partial class MainWindow
     /// <summary>For a game without mods in it that isn't quite the normal game: what mods that are out have left, and files that the game loads and no mod brought.</summary>
     Border? LeftPill(GameInfo game)
     {
-        var (left, loose) = (_manager.LeftIn(game), _manager.LooseIn(game));
+        var ((left, why), loose) = (_manager.LeftWords(game), _manager.LooseIn(game));
         if (left.Count == 0 && loose is null) return null;
         var still = left.Count == 0 ? "" : "of mods that are out there is still\n" + string.Join("\n", left.Take(10)) + (left.Count > 10 ? $"\nand {left.Count - 10} more" : "");
-        return Ui.Pill("No mods in the game", null, "info", "Not quite the normal game: " + string.Join("\n", new[] { still, loose?.Text ?? "" }.Where(t => t.Length > 0)));
+        return Ui.Pill("No mods in the game", null, "info", "Not quite the normal game: " + string.Join("\n", new[] { still, why, loose?.Text ?? "" }.Where(t => t.Length > 0)));
     }
 
     Control HeroTitle(GameInfo game)
@@ -260,6 +311,7 @@ public partial class MainWindow
         {
             "notfound" => Ui.Pill("Not found on this PC", "crit", "warn", game.WhyNot),
             "applying" => Ui.Pill("Applying…"),
+            "record" => Ui.Pill("Needs a decision", "warn", "info", _record!.Message),
             "blocked" => Ui.Pill("Needs attention", "warn", "warn", _plan is null ? null : PlanReport.Brief(_plan)),
             "pending" => Ui.Pill("Changes not applied", "warn", tip: "The game still has your previous setup"),
             _ => AppliedNow.Count > 0 ? Ui.Pill("Applied", "ok", "check", "The game matches your choices")
@@ -352,6 +404,7 @@ public partial class MainWindow
         var counted = applied.Count(a => a.Counts);
         ToolTip.SetTip(label, $"A code for the mods in the game: SHA-256 over each mod's id, build and changed settings, the builds of the plugins that make its files, and the parts that were left out. All: {applied.Count} mod{(applied.Count == 1 ? "" : "s")}. Multiplayer: the {counted} that everyone needs, or that change{(counted == 1 ? "s" : "")} files of those.");
         if (game.Context is null) return Ui.Row(18, label, Ui.Text("Known once the game is found.", "small t3", wrap: false).With(t => t.VerticalAlignment = VerticalAlignment.Center));
+        if (_record is not null) return Ui.Row(18, label, Ui.Text("Known once you have decided about the record.", "small t3", wrap: false).With(t => t.VerticalAlignment = VerticalAlignment.Center));
         Control One(string shown, string name, string code, string tip)
         {
             var row = Ui.Row(7, Ui.Text(shown, "cap", wrap: false).With(t => t.VerticalAlignment = VerticalAlignment.Center), FingerprintLabel(name, code));
@@ -487,8 +540,8 @@ public partial class MainWindow
     string WaitingWords(List<(ModInfo Mod, string Kind)> waiting)
     {
         if (waiting.Count == 0) return _plan?.Summary() ?? "";
-        if (_mods.All(m => !m.Enabled) && waiting.All(w => w.Kind == "off")) return _plan is { Stays.Count: > 0 } keeps
-            ? $"Every mod comes out. {(keeps.Stays.Count == 1 ? "1 file that was changed since stays." : $"{keeps.Stays.Count} files that were changed since stay.")}" : _plan is { Loose: not null } ? "Every mod comes out. Files that no mod brought stay." : "Every mod comes out: Apply makes it the normal game again.";
+        if (_mods.All(m => !m.Enabled) && waiting.All(w => w.Kind == "off")) return _plan?.StaysWords is { } stays
+            ? "Every mod comes out. " + stays : _plan is { Loose: not null } ? "Every mod comes out. Files that no mod brought stay." : "Every mod comes out: Apply makes it the normal game again.";
         if (waiting.Count <= 3) return string.Join(" · ", waiting.Select(w => $"{w.Mod.Manifest.Name} {w.Kind}"));
         var (on, off) = (waiting.Count(w => w.Kind == "on"), waiting.Count(w => w.Kind == "off"));
         var held = waiting.Count(w => w.Kind == "held");
@@ -545,6 +598,10 @@ public partial class MainWindow
             else if (game.Context is null)
             {
                 // the head says that the game wasn't found, and has the button to find it
+            }
+            else if (_record is not null)
+            {
+                // the page asks, above the list (RecordNote)
             }
             else if (_plan is { CanApply: false } blocked)
             {
@@ -696,7 +753,7 @@ public partial class MainWindow
         }
         if (_plan?.Loose is { } loose) all.Children.Add(Ui.Fact("info", Ui.Text(loose.Text, "cap")).Margin(2, 0, 0, _adv ? 8 : 0));
         if (!_adv) return all;
-        if (_plan is not null && _manager.State(game.Context) is var state)
+        if (_plan is not null && _record is null && _manager.State(game.Context) is var state)
         {
             var kept = state.Files.Values.Count(f => f.Original is not null);
             all.Children.Add(Ui.Fact("info", Ui.Text($"In the game: {state.Files.Count} file{(state.Files.Count == 1 ? "" : "s")} changed, {kept} original{(kept == 1 ? "" : "s")} kept in .gdimm", "cap", wrap: false)).Margin(2, 0, 0, 0));
@@ -1066,7 +1123,7 @@ public partial class MainWindow
         PickGame(game.Game.Key);
         LoadGame();
         RefreshMods();
-        if (game.Context is not null && AppliedNow.Count > 0) Say($"Every mod is switched off. Apply {(_plan is { Stays.Count: > 0 } or { Loose: not null } ? "takes them out" : "makes it the normal game again")}; Cancel puts the switches back.");
+        if (game.Context is not null && AppliedNow.Count > 0) Say($"Every mod is switched off. Apply {(_plan is { StaysWords: not null } or { Loose: not null } ? "takes them out" : "makes it the normal game again")}; Cancel puts the switches back.");
         else Say("Every mod is switched off.");
     }
 

@@ -10,6 +10,8 @@ public sealed record Available(string Kind, string Id, string Name, ModVersion V
 {
     /// <summary>Set when it was found by asking the address it was once installed from (FromAddress): then it is fetched by those rules.</summary>
     internal Offered? Pasted { get; init; }
+    /// <summary>Set for a mod that was imported: the address to import the new version from. It is no package, so it can't just be fetched and added.</summary>
+    public string? ImportFrom => Pasted?.Package?.Page;
 
     public string FileName
     {
@@ -97,7 +99,8 @@ public static class Updates
 
     /// <summary>Asks every feed that the installed mods and plugins name, once each. Feeds that can't be read are reported, not fatal.</summary>
     /// <param name="source">for one that names no feed: the address it was installed from (Manager.SourceOf), which is asked instead</param>
-    public static async Task<(List<Available> Found, List<string> Problems)> Check(IEnumerable<Package> mods, IEnumerable<PluginInfo> plugins, Func<string, string, string, string?>? source = null, CancellationToken cancel = default)
+    /// <param name="thunderstore">Manager.AsksThunderstore: without it, what was imported from a page there isn't asked about</param>
+    public static async Task<(List<Available> Found, List<string> Problems)> Check(IEnumerable<Package> mods, IEnumerable<PluginInfo> plugins, Func<string, string, string, string?>? source = null, bool thunderstore = false, CancellationToken cancel = default)
     {
         var wanted = new List<(string Kind, string Id, string Name, ModVersion Current, string Feed, GameRef Game)>();
         foreach (var mod in mods)
@@ -113,9 +116,10 @@ public static class Updates
         var problems = new List<string>();
         foreach (var group in pasted.GroupBy(p => p.From))
         {
+            if (!thunderstore && Uri.TryCreate(group.Key, UriKind.Absolute, out var page) && FromAddress.IsThunderstorePage(page)) continue;
             try
             {
-                var there = await FromAddress.Look(group.Key, cancel);
+                var there = await FromAddress.Look(group.Key, cancel, thunderstore);
                 foreach (var have in group)
                 {
                     var newest = there.Files.Select(f => (File: f, Version: f.VersionOf(have.Kind, have.Id, have.Name))).Where(f => f.Version is { Label: null }).OrderByDescending(f => f.Version).FirstOrDefault();
@@ -162,6 +166,7 @@ public static class Updates
             if (kind != item.Kind || id != item.Id || !version.Equals(item.Version) || canon(game) != canon(item.GameKey))
                 throw new GdimmException($"What was downloaded as {item.Name} {item.Version} is {name} {version}{(id == item.Id && version.Equals(item.Version) ? " for another game" : "")} instead. It was deleted.");
         }
+        if (item.ImportFrom is { } again) throw new GdimmException($"{item.Name} was imported. Import the new version the same way: {again}");
         Directory.CreateDirectory(folder);
         var target = Path.Combine(folder, item.FileName);
         if (item.Pasted is { } pasted)
@@ -170,14 +175,14 @@ public static class Updates
             var (here, problems) = await FromAddress.Get([pasted], place, progress is null ? null : (_, done, total) => progress(done, total), cancel);
             if (problems.Count > 0) throw new GdimmException(problems[0]);
             Expect(here[0].Kind, here[0].Id!, here[0].Name, here[0].Version!, here[0].GameKey!);
-            File.Move(here[0].File!, target, overwrite: true);
+            SafeFile.MoveOver(here[0].File!, target);
             return target;
         }
         var partial = target + ".part";
         try
         {
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            await using (var output = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None))
+            await using (var output = SafeFile.Create(partial))
             {
                 Stream input;
                 long total = item.Size;
@@ -226,7 +231,7 @@ public static class Updates
         }
         finally
         {
-            if (File.Exists(partial)) File.Delete(partial);
+            SafeFile.Clear(partial);
         }
     }
 

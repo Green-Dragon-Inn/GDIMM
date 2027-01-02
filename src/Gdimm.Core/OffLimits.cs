@@ -93,7 +93,7 @@ public sealed class OffLimits
     ];
 
     /// <summary>What the manager has in its home. Named one by one only when a game lies in that folder, too.</summary>
-    static readonly string[] InHome = ["mods", "plugins", "plugin-data", "downloads", "set-aside", "config.json", "config.json.lock", "errors.log"];
+    static readonly string[] InHome = ["mods", "plugins", "plugin-data", "downloads", "set-aside", "config.json", "config.json.lock", "config.json.unreadable", "record.key", "record.key.lock", "errors.log"];
 
     /// <summary>Where things are on this PC. The tests put their own in.</summary>
     internal sealed record Pc
@@ -211,9 +211,16 @@ public sealed class OffLimits
     /// <summary>Why a mod may not touch a file, as the end of a sentence; null when it may.</summary>
     public string? Why(string path)
     {
-        string real;
-        try { real = Real(path); }
+        try
+        {
+            // a link under the file's own name leads to one place and is itself in another: what is written takes the link's place
+            return WhyReal(Real(path)) ?? (LinkTarget(path) is null || Path.GetDirectoryName(Path.GetFullPath(path)) is not { } dir ? null : WhyReal(Path.Combine(Real(dir), Path.GetFileName(path))));
+        }
         catch (GdimmException e) { return e.Message; }
+    }
+
+    string? WhyReal(string real)
+    {
         var own = _own.Any(dir => Inside(real, dir));
         foreach (var (dir, why, notGames) in _places)
             if (Inside(real, dir) && !(notGames && _own.Any(mine => Inside(real, mine) && Inside(mine, dir)))) return why;
@@ -241,6 +248,12 @@ public sealed class OffLimits
     static readonly string[] Scripts = [".bat", ".cmd", ".com", ".ps1", ".psm1", ".psd1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".hta", ".lnk", ".pif", ".reg", ".sh", ".desktop",
         ".scr", ".cpl", ".msi", ".msc", ".url", ".scf", ".library-ms", ".appref-ms", ".jar", ".py", ".pyw", ".pl", ".rb", ".lua", ".php", ".tcl", ".service", ".timer", ".socket", ".path", ".bash", ".zsh", ".fish", ".csh", ".ksh", ".command", ".app", ".workflow", ".applescript", ".scpt"];
 
+    /// <summary>
+    /// What a game's loader or engine may run besides those. Only for telling the player what is in a zip (Import.cs): they are ordinary data
+    /// of mods in saves and settings, so unlike Scripts they are refused nowhere.
+    /// </summary>
+    static readonly string[] Loaded = [".pyc", ".pyo", ".rpy", ".rpyc", ".mjs", ".cjs", ".cs", ".csx", ".luac", ".wasm", ".class", ".psc", ".pex", ".nut", ".gd", ".gdc", ".as", ".sq"];
+
     /// <summary>How much of a file's beginning Program needs to see.</summary>
     internal const int Head = 64;
 
@@ -248,13 +261,19 @@ public sealed class OffLimits
     /// What kind of program a file is, or null. Mods bring programs into {game} all the time. Outside it they have saves, settings and
     /// data, and a program there is one that something else than the game could run: a library beside another program's .exe is enough.
     /// </summary>
-    internal static string? Program(string name, ReadOnlySpan<byte> head)
+    internal static string? Program(string name, ReadOnlySpan<byte> head) => Native(head) ?? (head.StartsWith("#!"u8) ? "a script"
+        : Scripts.Contains(Path.GetExtension(name).ToLowerInvariant()) ? $"a {Path.GetExtension(name).ToLowerInvariant()} file" : null);
+
+    /// <summary>It is no program by itself, but a script or the like, which the game or its loader may run.</summary>
+    internal static bool MayBeRun(string name, ReadOnlySpan<byte> head) =>
+        Native(head) is null && (Program(name, head) is not null || Loaded.Contains(Path.GetExtension(name).ToLowerInvariant()));
+
+    static string? Native(ReadOnlySpan<byte> head)
     {
         if (head.StartsWith("MZ"u8) && head.Length >= Head) return "a program or library for Windows";
         if (head.StartsWith("\u007fELF"u8)) return "a program or library for Linux";
         if (head.Length >= 4 && Convert.ToHexString(head[..4]) is "FEEDFACE" or "FEEDFACF" or "CEFAEDFE" or "CFFAEDFE" or "CAFEBABE") return "a program or library for macOS";
-        if (head.StartsWith("#!"u8)) return "a script";
-        return Scripts.Contains(Path.GetExtension(name).ToLowerInvariant()) ? $"a {Path.GetExtension(name).ToLowerInvariant()} file" : null;
+        return null;
     }
 
     internal static string? Program(string name, Func<Stream> open)
@@ -268,7 +287,7 @@ public sealed class OffLimits
 
     static bool Same(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);
 
-    static bool Inside(string path, string dir, bool exact = false)
+    internal static bool Inside(string path, string dir, bool exact = false)
     {
         var compare = exact ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         return path.StartsWith(dir, compare) && (path.Length == dir.Length || Path.EndsInDirectorySeparator(dir) || path[dir.Length] == Path.DirectorySeparatorChar);

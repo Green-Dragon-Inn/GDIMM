@@ -165,24 +165,36 @@ public static class Markdown
                 i += 2;
                 var table = new StackPanel();
                 var group = "t" + tables++;
+                // The first and the last column are as wide as their longest cell, up to a limit: 320, and in a narrow window or with many
+                // columns a little more than an even share, or nothing is left for what is between. The limit is on the texts: one on the
+                // column cut a long cell off, for a text in such a column is asked how wide it would like to be, says "one long line", and
+                // is then shown in less. With a limit of its own it goes on in the next line
+                const double Around = 10;
+                var limited = new List<Control>();
+                void Limit(double width)
+                {
+                    var most = Math.Max(40, Math.Min(320, Math.Floor(width / head.Length * 1.2)) - 2 * Around);
+                    foreach (var cell in limited) cell.MaxWidth = most;
+                }
                 Grid MakeRow(string[] cells, bool isHead)
                 {
                     var grid = new Grid();
                     for (var c = 0; c < head.Length; c++)
                     {
-                        // the first and the last column are as wide as their longest cell; what is between shares the rest
-                        var definition = c == 0 || (c == head.Length - 1 && head.Length > 2)
-                            ? new ColumnDefinition(GridLength.Auto) { SharedSizeGroup = group + "c" + c, MaxWidth = 260 }
+                        var own = c == 0 || (c == head.Length - 1 && head.Length > 2);
+                        var definition = own
+                            ? new ColumnDefinition(GridLength.Auto) { SharedSizeGroup = group + "c" + c }
                             : new ColumnDefinition(1, GridUnitType.Star);
                         grid.ColumnDefinitions.Add(definition);
                         var cell = Inline(c < cells.Length ? cells[c] : "");
+                        if (own) limited.Add(cell);
                         if (isHead)
                         {
                             cell.FontSize = 12;
                             cell.Opacity = 0.7;
                         }
                         else if (c == 0) cell.FontWeight = SystemText.Bold;
-                        cell.Margin = new Thickness(10, isHead ? 6 : 7);
+                        cell.Margin = new Thickness(Around, isHead ? 6 : 7);
                         Grid.SetColumn(cell, c);
                         grid.Children.Add(cell);
                     }
@@ -205,6 +217,11 @@ public static class Markdown
                 }
                 var frame = new Border { Child = table, Margin = new Thickness(0, 8, 0, 12), ClipToBounds = true };
                 frame.Classes.Add("card");
+                Limit(double.PositiveInfinity);
+                table.SizeChanged += (_, e) =>
+                {
+                    if (e.WidthChanged) Limit(e.NewSize.Width);
+                };
                 Add(frame, "", 0, parts);
                 continue;
             }

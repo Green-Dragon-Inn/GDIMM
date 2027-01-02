@@ -251,7 +251,7 @@ public class RevertTests
         box.Manager.SetEnabledIds("steam:4242", ["my.mod"]);
         box.Manager.Apply(box.Manager.Plan(box.Game));
         box.Write(".gdimm/state.json", "{ not json");
-        Assert.Throws<GdimmException>(() => box.Manager.Plan(box.Game));
+        Assert.ThrowsAny<GdimmException>(() => box.Manager.Plan(box.Game));
         Assert.Contains("can't be read", box.Manager.Describe(box.Game, null));
         box.Manager.Revert(box.Game);
         Assert.Equal(box.Original.Keys.Order(StringComparer.Ordinal), box.Snapshot().Keys);

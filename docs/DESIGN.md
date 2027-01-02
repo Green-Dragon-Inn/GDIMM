@@ -318,7 +318,11 @@ The decisions in it:
   this one is a program. Plugins from before are taken over at the first start of 0.9.1, except a folder
   that a game's record has as a mod's files, which is how one that was planted gives itself away (the
   review replayed it with the released 0.9.0: the planted one waits under Settings for a yes, the real
-  one beside it is loaded). The list of places can't be complete: a program whose own settings name a
+  one beside it is loaded). What is put back obeys the
+  same rules (0.9.5): a saved original is not written to a place that is off limits, and no program is put
+  back outside `{game}`, at plan and again at Apply. It goes to `set-aside` with a note. What a mod put in
+  such a place is taken out only while it is still the file on record. Outside `{game}` nothing gets the
+  permission to run. The list of places can't be complete: a program whose own settings name a
   command to run is reachable where it isn't on it.
 - **A plugin can be switched off** (0.9.2, `plugins_off` in config.json, by id). Its code runs without
   being asked: when its game is opened, and whenever a plan is worked out for a mod that uses it. So the
@@ -390,6 +394,26 @@ program for Linux beside them. And there was nothing a plugin could call, so eac
 Wine, Proton and prefixes: `IPluginHost.Start` does it (`GameStart` in the engine). A prefix that Proton made is run
 by that Proton, any other by wine; without a prefix it doesn't guess (wine's own default would be somebody else's
 prefix), it says where to choose one.
+
+### Ordinary zips (0.9.5, Import.cs)
+
+Importing converts: the result is a `.gdimod` with copy steps, and everything after that is what it
+was, so a zip can do nothing a package couldn't. Where files go is the whole question, and it is never
+guessed in silence: the loader mod's rules, a zip that mirrors the game's folder, or the player, and
+always shown first, with the programs, the scripts and the archives in it that the manager recognises.
+It never says that a zip is harmless: a game or its loader can treat any file as code. The rules are data in the loader mod,
+because that is who knows, and the manager needs no list of games to keep up. What a zip needs is taken
+from the zip alone, never from what this PC has, or friends would get different builds of one file. Ids
+begin with `imported.`. `pack` refuses them, and adding takes one only from a file that importing could
+have made: the `imported` note, plain copy steps, no signature, and no key that importing doesn't write
+(`updates`, `imports`, `orders`, `settings`, `overrides` and so on). So friends can send each other
+imports. It doesn't prove who made the file: somebody can still build a plain copy-only mod with such an
+id. Pages on thunderstore.io are only looked up, also for updates, after `gdimm-cli thunderstore on`; it
+is off by default, until Thunderstore has been asked. Imports count as needed by everyone unless the player
+says otherwise: a needless difference costs a question, a missed one costs a game. A zip with a
+dangerous or ambiguous name in it is refused whole, not cleaned. Zip only: a reader for 7z or rar would
+be a large new thing that takes files from strangers. A newer version of an import is announced but
+never fetched and added by itself, because what is in it has to be looked at again.
 
 ### Starting a game the way its mods need it (0.9.3)
 
@@ -838,6 +862,16 @@ a win counts only between mods that count there: a friend without the losing loc
 files. What a ranking can't say is "A wins this file and B that one": that is a small mod of its own
 that declares `overrides`.
 
+**Two mods that each add a container never meet as files** (0.9.5, Containers.cs), and the game still
+uses only one version of each file inside. The plan compares the lists inside (a zip's checksums; for
+`.big` the sizes, then up to 64 MB of contents) and says so in one note per pair of mods. Which one
+wins is said only for `.big` in one folder, where the first name wins (Generals from its source, Battle
+for Middle-earth from what its modders write); for zips we don't know it well enough. It is a note and
+never a refusal: overriding by name is often meant. Formats the manager can't read (Unreal's own
+`.pak`) would need a plugin that lists what is inside; that is designed and not built. One plan unpacks at
+most 512 MB to get at such lists. A container beyond that is looked into once it is in the game, and a
+note says so.
+
 **A choice is about the thing, not about two mods** (0.9.1). "Use C's" puts C above every mod that is on
 and brings another value for what was asked about. It used to go above the one mod named in the message
 only, and then a third one's could be used. Which answers are offered is tried out with the ranking as it
@@ -853,6 +887,33 @@ Two versions of one .NET library in two mods' folders are two files and no confl
 use only one of them. The plan has a note and blocks nothing. It is given for libraries with the same
 file name and the same internal name, in different folders that share at least their first folder.
 Native ones are left out: they are loaded by their place.
+
+### One order that reaches the game (0.9.5, LoadOrder.cs)
+
+The ranking settled who wins a file that two mods bring. Many games decide something else from an order
+they read themselves: the alphabet of a folder, the lines of a list. There is one order for each game
+now, and its first mod is the weakest: loaded first, and overridden by every later one. The ranking has
+the highest first, so it is read from its end. Where a game uses the first file it finds, the writer
+turns the order round and nobody else thinks of it. `requires` counts most, then `load_after` and
+`load_before`, then the ranking, pair by pair, leaving out a pair the mods have the other way round.
+What is left is a tie, and each place breaks ties its own way: lists as they always did, so no existing
+list changed, unless the player had already ranked two mods that add to one list: those lines follow the
+ranking from the next Apply. Numbers in names are dense and depend on nothing but the mods that are on
+and the ranking. Stepped ones would save renames only by remembering what was there before, and then the
+same choices give two players different names. The order is in the code by its effect, in `list_order`,
+and only where it isn't the one the mods have by themselves. A local mod can shift the numbers of the
+others, not who comes before whom, so the multiplayer code leaves numbers out. The new keys are in the
+build id but not in the hash that signatures name: an older manager would call the file forged instead
+of asking for an update. Not built: writers for counted or marked lists, XML and JSON lists, numbered
+keys and file times, and handing the order to a plugin's builder; `LoadOrder.Sort` is made for them.
+
+A file with a number in its name is the manager's own making. When the player or the mod changed it, it stays
+changed as long as the mod is on, and goes along to the mod's next number. It never becomes the game's
+own: when the mod goes, or it can't go along, Apply moves it to `set-aside` (the first version adopted
+it, and the game then loaded it beside the others, after all off too; the second set it aside at every
+Apply, and a player's settings with it). Files that only get another number are renamed, and what no mod
+brought in a numbered folder goes along, where the name is free or becomes free in the same Apply;
+state.json has whose each numbered folder was (`numbered_dirs`), so a cut Apply can be finished. A list that is written anew because of the ranking says so in a note.
 
 ### Lists that several mods write to, and mods for several versions of a game (0.8.0)
 
@@ -901,6 +962,37 @@ allowed: that is how a setting swaps a file). What may be meant, a setting or a 
 uses, is only noted. And "Revert to the original game" refuses while the mods are in another Wine
 prefix, and while another manager is applying: the records are good then, but Revert took "can't be
 planned" for "can't be read" and moved them out with the saved originals.
+
+state.json also says where `{documents}` and the other folders outside the game were at the last Apply
+(Moved.cs). A game's folder can come from somebody else, and its `.gdimm` with it, so a record is used
+only when it is this home's (0.9.5, Records.cs). The home has a secret (`record.key`); a record carries
+an HMAC made with it for this one game, over everything in it that leads outside the game's folder:
+files, folders, old places, Wine settings, the prefix, and what looks as if it were in `{game}` and is
+behind a link. Changes to entries inside `{game}` don't break it: whoever can make them can change those
+files too. Each line of a journal has a code that includes the line before it. A record without the
+right mark is not read into anything, and nothing is written, not even by looking, until the player has
+answered: use it, after seeing which places outside the game's folder it names, or put it away, which
+moves the whole `.gdimm` to `set-aside`. Before this, such a record was believed, at first wholly and
+then about `{game}` only, and four reviews in a row found a way from a handed-over folder to a file in
+the system's autostart. A record made of anything but ordinary files and folders, or naming a path no
+manager writes, can only be put away. What a used record puts back obeys the rules for mods, and behind
+a link it counts as outside the game. Records from before 0.9.5 get the mark at the first start, if the
+game is there then and this home had choices for it. An older manager that applies in between leaves no
+mark, so the player is asked. An old place is followed only in the player's own home folder or the
+game's Wine prefix; what the mods had put there is taken out if it is unchanged, and what can't be taken
+out stays, is named with the reason, and stops nothing. Another Wine prefix is not this case: the rule
+above decides it.
+
+Nothing is written, given permissions or deleted through a link (SafeFile.cs): a temporary name is
+cleared by its name and made anew with CreateNew, and a saved original is compared by its hash before it
+is used. The reviews' way in was not the place a file was going to but the name beside it
+(`file.gdimm-new`), which the manager opened and a planted link answered. A folder in the game's folder that is a link leading out of it
+has no say in what may be written: behind it data goes in and comes out again, but no program and no
+permission to run (the fourth review had an honest mod's library land, able to run, in a folder beside
+the game through a link that came with the game's folder; a player whose own link it is has to put a
+real folder there for mods that bring programs). What stays open is a program
+that runs at the same moment and swaps a folder between the look and the opening. The journal's lines
+are on the disk before what they describe is done, up to 256 actions at a time.
 
 ### Sixty mods made to collide, and a real pack (0.9.1)
 

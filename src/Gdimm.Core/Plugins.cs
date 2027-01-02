@@ -185,7 +185,7 @@ public sealed class PluginInfo
         }
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputFile))!);
         var tmp = outputFile + ".gdimm-new";
-        using (var stream = new FileStream(tmp, FileMode.Create))
+        using (var stream = SafeFile.Create(tmp, access: FileAccess.ReadWrite))
         using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
         {
             void Add(string name, byte[] data)
@@ -213,7 +213,7 @@ public sealed class PluginInfo
         var (staging, old) = (target + ".gdimm-new", target + ".gdimm-old");
         try
         {
-            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+            Remove(staging);
             Directory.CreateDirectory(staging);
             using (var zip = IsFolder ? null : ZipFile.OpenRead(Location))
                 foreach (var path in Files.Keys.Prepend("plugin.json"))
@@ -221,11 +221,11 @@ public sealed class PluginInfo
                     // the names were checked when the plugin was opened: none of them leaves the folder
                     var to = Path.Combine(staging, path.Replace('/', Path.DirectorySeparatorChar));
                     Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                    if (zip is null) File.Copy(Path.Combine(Location, path.Replace('/', Path.DirectorySeparatorChar)), to);
+                    if (zip is null) SafeFile.Copy(Path.Combine(Location, path.Replace('/', Path.DirectorySeparatorChar)), to);
                     else zip.GetEntry(path)!.ExtractToFile(to);
                 }
             if (Open(staging).About != About) throw new GdimmException($"{Label} is damaged: what is unpacked from it is not what is in it. Download it again.");
-            if (Directory.Exists(old)) Directory.Delete(old, recursive: true);
+            Remove(old);
             if (Directory.Exists(target)) Directory.Move(target, old);
             try { Directory.Move(staging, target); }
             catch when (Directory.Exists(old) && !Directory.Exists(target))
@@ -242,9 +242,16 @@ public sealed class PluginInfo
         return Open(target);
     }
 
+    /// <summary>A folder with all that is in it, or whatever else stands under the name; of a link, the link.</summary>
+    static void Remove(string folder)
+    {
+        if (SafeFile.Look(folder) == Thing.Folder) AtomicFile.DeleteFolder(folder);
+        else SafeFile.Clear(folder);
+    }
+
     static void Discard(string folder)
     {
-        try { if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true); }
+        try { Remove(folder); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }      // the next time
     }
 }

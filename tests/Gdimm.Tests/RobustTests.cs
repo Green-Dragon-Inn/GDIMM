@@ -78,6 +78,7 @@ public class RobustTests
         File.WriteAllText(sb.PathOf(".gdimm/building/0.built"), "half of a big file");
         File.WriteAllText(sb.PathOf(".gdimm/originals/abc.gdimm-new"), "half of an original");
         File.WriteAllLines(sb.PathOf(".gdimm/journal.jsonl"), lines);
+        sb.MarkRecord();
     }
 
     static string Line(string root, string rel, string text) =>
@@ -307,6 +308,7 @@ public class RobustTests
         Assert.Equal(sb.Prefix, state["prefix"]!.GetValue<string>());
         state.Remove("prefix");
         File.WriteAllText(file, state.ToJsonString());
+        sb.MarkRecord();
         Assert.True(sb.PlanFor("a.mod").NothingToDo);
         sb.Apply();
         Assert.False(Directory.Exists(sb.PathOf(".gdimm")));
@@ -319,7 +321,7 @@ public class RobustTests
         using var sb = new Sandbox();
         sb.AddMod("a.mod", "1.0.0", InPrefix, Sandbox.Files(("files/a.ini", "x"), ("files/a.dll", "a")));
         _ = sb.Game;
-        CutShort(sb, new JsonObject { ["prefix"] = sb.Prefix }.ToJsonString(), """{"created_dir":"documents:Game"}""", Line("documents", "Game/a.ini", "x"));
+        CutShort(sb, new JsonObject { ["prefix"] = sb.Prefix }.ToJsonString(), new JsonObject { ["roots"] = new JsonObject() }.ToJsonString(), """{"created_dir":"documents:Game"}""", Line("documents", "Game/a.ini", "x"));
         var documents = Path.Combine(sb.Prefix, "drive_c", "users", "steamuser", "Documents", "Game");
         Directory.CreateDirectory(documents);
         File.WriteAllText(Path.Combine(documents, "a.ini"), "x");

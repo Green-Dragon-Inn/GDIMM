@@ -1,5 +1,7 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Win32.SafeHandles;
 
 namespace Gdimm.Core;
 
@@ -21,7 +23,7 @@ sealed class OverrideBook
     public static OverrideBook Load(string prefix)
     {
         var book = new OverrideBook();
-        if (!File.Exists(FileIn(prefix))) return book;
+        if (SafeFile.Look(FileIn(prefix)) != Thing.File) return book;
         try
         {
             foreach (var (dll, node) in JsonNode.Parse(File.ReadAllText(FileIn(prefix)))!["dlls"]!.AsObject())
@@ -32,14 +34,23 @@ sealed class OverrideBook
         {
             book.Dlls.Clear();
         }
+        // as in a game's record: these go into Wine's registry as they are
+        foreach (var (dll, entry) in book.Dlls.Where(d => new[] { d.Key, d.Value.Value, d.Value.Previous }.Any(t => t?.Any(c => c == '"' || char.IsControl(c)) == true)).ToList()) book.Dlls.Remove(dll);
         return book;
+    }
+
+    /// <summary>A game's record is put away: it wants nothing any more. What is set in Wine stays as it is, like everything else of those mods.</summary>
+    public static void Forget(string prefix, GameContext ctx)
+    {
+        var none = new Dictionary<string, OverrideEntry>();
+        Load(prefix).Settle(prefix, ctx, none, none);
     }
 
     void Save(string prefix)
     {
         if (Dlls.Count == 0)
         {
-            File.Delete(FileIn(prefix));
+            SafeFile.Clear(FileIn(prefix));
             return;
         }
         var dlls = new JsonObject(Dlls.OrderBy(d => d.Key, StringComparer.OrdinalIgnoreCase).Select(d => new KeyValuePair<string, JsonNode?>(d.Key, new JsonObject
@@ -80,7 +91,33 @@ sealed class OverrideBook
 static class Folders
 {
     /// <summary>Whether two paths lead to one folder, also through links (Steam's ~/.steam/steam is one).</summary>
-    public static bool Same(string? a, string? b) => a is null || b is null ? a == b : Real(a) == Real(b);
+    public static bool Same(string? a, string? b)
+    {
+        if (a is null || b is null) return a == b;
+        if (!OperatingSystem.IsWindows()) return Real(a) == Real(b);
+        // one folder can have a drive's letter in front or a server's name, and Windows itself says that it is one
+        return string.Equals(Real(a), Real(b), StringComparison.OrdinalIgnoreCase) || WindowsId(a) is { } one && WindowsId(b) is { } other && one == other;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct FileFacts
+    {
+        public uint Attributes, CreatedLow, CreatedHigh, ReadLow, ReadHigh, WrittenLow, WrittenHigh, Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+
+    [DllImport("kernel32", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle WindowsOpen(string name, uint access, uint share, IntPtr security, uint how, uint flags, IntPtr template);
+    [DllImport("kernel32", EntryPoint = "GetFileInformationByHandle", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool WindowsFacts(SafeFileHandle file, out FileFacts facts);
+
+    /// <summary>What Windows tells one folder from another by, whatever way leads to it; null when it isn't there or can't be looked at.</summary>
+    static (uint Volume, uint High, uint Low)? WindowsId(string folder)
+    {
+        const uint shareAll = 7, openExisting = 3, folders = 0x02000000;
+        using var handle = WindowsOpen(OneDrive.Long(folder), 0, shareAll, IntPtr.Zero, openExisting, folders, IntPtr.Zero);
+        return !handle.IsInvalid && WindowsFacts(handle, out var facts) && (facts.IndexHigh | facts.IndexLow) != 0 ? (facts.Volume, facts.IndexHigh, facts.IndexLow) : null;
+    }
 
     /// <summary>The path without any link in it.</summary>
     public static string Real(string path)

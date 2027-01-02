@@ -189,7 +189,12 @@ public static class SelfUpdate
 
     static string WorkDir(string program) => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(program))!, ".gdimm-update");
     static string Aside(string program) => program + ".gdimm-old";
-    static FileStream Lock(string dir) => new(Path.Combine(dir, "lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    static FileStream Lock(string dir)
+    {
+        var file = Path.Combine(dir, "lock");
+        if (SafeFile.Look(file) is Thing.Link or Thing.Other) SafeFile.Clear(file);
+        return new(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
 
     /// <summary>
     /// The folder beside the program where the new one is made ready: on the same drive, so that putting it in place is
@@ -205,7 +210,7 @@ public static class SelfUpdate
         /// <summary>Just before the new program takes the old one's place: it has to be the file that was checked, still.</summary>
         public void StillChecked(string fresh)
         {
-            if (FreshSha is null || new FileInfo(fresh).LinkTarget is not null || Hashing.Sha256File(fresh) != FreshSha)
+            if (FreshSha is null || SafeFile.Look(fresh) != Thing.File || Hashing.Sha256File(fresh) != FreshSha)
                 throw new GdimmException("The new program was changed after it was checked, so it was not installed. Nothing was changed. Something on this PC is interfering with the manager's folder.");
         }
         readonly FileStream _lock;
@@ -218,17 +223,17 @@ public static class SelfUpdate
             {
                 // whatever stands there was not put there by this update: a folder somebody else made, or a link to
                 // somewhere else, would be a place where the new program can be swapped before it is started
-                var there = new DirectoryInfo(Dir);
-                if (there.LinkTarget is not null || File.Exists(Dir)) File.Delete(Dir);
-                else if (there.Exists)
+                var there = SafeFile.Look(Dir);
+                if (there is not (Thing.Folder or Thing.Nothing)) SafeFile.Clear(Dir);
+                else if (there == Thing.Folder)
                 {
                     try { using (Lock(Dir)) { } }
                     catch (IOException) { throw new GdimmException("Another window of the manager is updating it right now. Nothing was changed by this one."); }
-                    Directory.Delete(Dir, recursive: true);
+                    AtomicFile.DeleteFolder(Dir);
                 }
                 if (OperatingSystem.IsWindows()) Directory.CreateDirectory(Dir);
                 else Directory.CreateDirectory(Dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-                if (new DirectoryInfo(Dir).LinkTarget is not null) throw new GdimmException(cant);
+                if (SafeFile.Look(Dir) != Thing.Folder) throw new GdimmException(cant);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw new GdimmException(cant); }
             try { _lock = Lock(Dir); }
@@ -239,7 +244,7 @@ public static class SelfUpdate
         public void Dispose()
         {
             _lock.Dispose();
-            try { Directory.Delete(Dir, recursive: true); }
+            try { AtomicFile.DeleteFolder(Dir); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }      // CleanUp takes it at the next start
         }
     }
@@ -250,11 +255,16 @@ public static class SelfUpdate
         try
         {
             var (old, work) = (Aside(program), WorkDir(program));
-            if (File.Exists(old) && File.Exists(program)) Discard(old);
-            if (!Directory.Exists(work)) return true;
-            using (Lock(work)) { }      // an update that is going on in another window keeps it
-            Directory.Delete(work, recursive: true);
-            return true;
+            if (SafeFile.Look(old) != Thing.Nothing && File.Exists(program)) Discard(old);
+            switch (SafeFile.Look(work))
+            {
+                case Thing.Nothing: return true;
+                case Thing.Folder:
+                    using (Lock(work)) { }      // an update that is going on in another window keeps it
+                    AtomicFile.DeleteFolder(work);
+                    return true;
+                default: SafeFile.Clear(work); return true;      // a link, and not what it leads to
+            }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -262,11 +272,10 @@ public static class SelfUpdate
         }
     }
 
+    /// <summary>Of a link, the link.</summary>
     static void Discard(string file)
     {
-        if (new FileInfo(file).LinkTarget is not null) return;
-        AtomicFile.MakeWritable(file);
-        File.Delete(file);
+        if (SafeFile.Look(file) != Thing.Folder) AtomicFile.Delete(file);
     }
 
     /// <summary>
@@ -466,10 +475,10 @@ public static class SelfUpdate
         {
             if (moveAside)
             {
-                if (File.Exists(old)) Discard(old);
+                if (SafeFile.Look(old) != Thing.Nothing) Discard(old);
                 File.Move(program, old);
             }
-            else File.Copy(program, old, overwrite: true);
+            else SafeFile.Copy(program, old);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

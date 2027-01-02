@@ -265,6 +265,7 @@ public class SafeTests
         Directory.Move(own.At("config/harmless"), own.At("config/autostart"));
         var state = own.Box.PathOf(".gdimm/state.json");
         File.WriteAllText(state, File.ReadAllText(state).Replace("harmless", "autostart"));
+        own.Manager.MarkRecord(own.Manager.Game(Sandbox.Key).Context!);
         own.Manager.Apply(own.Manager.Plan(own.Manager.Game(Sandbox.Key), allOff: true));
         Assert.False(Directory.Exists(own.At("config/autostart")));
     }

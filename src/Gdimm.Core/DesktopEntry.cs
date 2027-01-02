@@ -70,7 +70,7 @@ public static class DesktopEntry
     public static IReadOnlyList<string> Remove(string dataHome)
     {
         var there = new[] { EntryFile(dataHome), IconFile(dataHome) }.Where(File.Exists).ToList();
-        foreach (var file in there) File.Delete(file);
+        foreach (var file in there) AtomicFile.Delete(file);
         return there;
     }
 }

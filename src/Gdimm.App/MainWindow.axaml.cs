@@ -57,6 +57,8 @@ public partial class MainWindow : Window
     GameInfo? _game;
     IReadOnlyList<ModInfo> _mods = [];
     Plan? _plan;
+    /// <summary>The game's folder has a record that the player has to decide on first: then there is no plan.</summary>
+    RecordClaims? _record;
     bool _applying;
     Notice? _notice;
     readonly DispatcherTimer _noticeTimer = new();
@@ -210,6 +212,7 @@ public partial class MainWindow : Window
         _game = null;
         _mods = [];
         _plan = null;
+        _record = null;
         var games = _manager.Games();
         if (games.Count == 0)
         {
@@ -229,8 +232,9 @@ public partial class MainWindow : Window
             _mods = _manager.Mods(_game);
             if (_game.Context is not null)
             {
-                _plan = _manager.Plan(_game);
-                _manager.NoteUpdate(_plan);
+                _record = _manager.RecordToDecide(_game);
+                _plan = _record is null ? _manager.Plan(_game) : null;
+                if (_plan is not null) _manager.NoteUpdate(_plan);
             }
         }
         catch (GdimmException e)
@@ -511,8 +515,8 @@ public partial class MainWindow : Window
         else
         {
             var on = _mods.Count(m => m.Enabled);
-            var state = _game.Context is null ? "Game not found" : _applying ? "Applying…" : _plan is not { CanApply: true } ? "Can't be applied yet" : Pending ? "Changes not applied" : "Applied";
-            StatusLeft.Text = $"{_game.Game.Name}: {on} of {_mods.Count} mods on · {state} · {Fingerprint.MultiplayerLabel} {Fingerprint.Of(AppliedNow)}";
+            var state = _game.Context is null ? "Game not found" : _applying ? "Applying…" : _record is not null ? "Waits for your decision about the record" : _plan is not { CanApply: true } ? "Can't be applied yet" : Pending ? "Changes not applied" : "Applied";
+            StatusLeft.Text = $"{_game.Game.Name}: {on} of {_mods.Count} mods on · {state}" + (_record is not null ? "" : $" · {Fingerprint.MultiplayerLabel} {Fingerprint.Of(AppliedNow)}");
         }
     }
 
@@ -624,7 +628,8 @@ public partial class MainWindow : Window
 
     /// <param name="from">where the files were downloaded from, when they came from an address</param>
     /// <param name="agreed">ids of plugins the player has already said yes to</param>
-    internal async Task AddFiles(IEnumerable<string> paths, Found? from = null, IReadOnlySet<string>? agreed = null)
+    /// <param name="items">the same files, as the address told of them</param>
+    internal async Task AddFiles(IEnumerable<string> paths, Found? from = null, IReadOnlySet<string>? agreed = null, IReadOnlyList<Offered>? items = null)
     {
         var messages = new List<string>();
         var bad = false;
@@ -633,10 +638,17 @@ public partial class MainWindow : Window
         var pluginAdded = false;
         var plugins = new List<string>();
         var declined = new HashSet<string>();
-        foreach (var path in paths)
+        FromAddress.Landing? place = null;      // where a zip is made into a mod
+        foreach (var given in paths)
         {
+            var path = given;
             try
             {
+                if (ForeignZip.Is(path))
+                {
+                    if (await ImportZip(path, items?.FirstOrDefault(i => i.File == given), place ??= new(_manager.DownloadsDir)) is not { } imported) continue;
+                    path = imported;
+                }
                 // a plugin is a program: it is asked about, also when it comes in a zip between mods
                 async Task<bool> AskPlugin(PluginInfo plugin)
                 {
@@ -678,6 +690,7 @@ public partial class MainWindow : Window
                 bad = true;
             }
         }
+        place?.Dispose();
         if (messages.Count == 0) return;
         _manager.Refresh();
         foreach (var id in plugins) ReloadPlugin(id, say: false);
@@ -717,7 +730,7 @@ public partial class MainWindow : Window
         {
             Title = "Add mods",
             AllowMultiple = true,
-            FileTypeFilter = [new FilePickerFileType("Mods and plugins (.gdimod, .gdiplugin, or a zip of them)") { Patterns = ["*.gdimod", "*.gdiplugin", "*.zip"] }, FilePickerFileTypes.All],
+            FileTypeFilter = [new FilePickerFileType("Mods and plugins (.gdimod, .gdiplugin, .zip)") { Patterns = ["*.gdimod", "*.gdiplugin", "*.zip"] }, FilePickerFileTypes.All],
         });
         var paths = files.Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
         if (paths.Count > 0) await AddFiles(paths);
@@ -777,6 +790,7 @@ public partial class MainWindow : Window
             // what a mod has to say once it is in the game stays longer than a plain "done"
             var hints = _manager.FirstWords(_manager.Game(key), before).ToList();
             if (plan.NotUpdated.Count > 0) hints.Add($"Not put in, because the one in the game was changed since: {string.Join(", ", plan.NotUpdated.Select(f => f.Replace("{game}/", "", StringComparison.Ordinal)))}. The newer version of a file like that stays out.");
+            hints.AddRange(plan.NotTakenOut.Select(s => s + "."));
             _notice = new(hints.Count > 0 ? string.Join("\n", hints)
                 : applied.Count == 0 ? without : $"{applied.Count} mod{(applied.Count == 1 ? " is" : "s are")} in the game. The game matches your choices.", false, "Applied");
             _noticeTimer.Stop();
@@ -897,7 +911,7 @@ public partial class MainWindow : Window
     internal async Task CheckUpdates(bool quiet = false)
     {
         if (!quiet) Say("Looking for newer versions…");
-        var (found, problems) = await Updates.Check(_manager.NewestOfEach(), _manager.Plugins(), _manager.SourceOf);
+        var (found, problems) = await Updates.Check(_manager.NewestOfEach(), _manager.Plugins(), _manager.SourceOf, _manager.AsksThunderstore);
         _downloads.RemoveAll(d => d.State is "available" or "failed");
         foreach (var announced in found)
         {
@@ -915,6 +929,14 @@ public partial class MainWindow : Window
     internal async Task Download(DownloadItem download)
     {
         if (download.Item is not { } item || download.State == "running") return;
+        if (item.ImportFrom is { } address)
+        {
+            // it is no package yet: it is looked at again, as the first time
+            if (_fromStop is not null) return;
+            _fromText = address;
+            await AddFromAddress();
+            return;
+        }
         download.State = "running";
         download.Error = null;
         download.Cancel = new CancellationTokenSource();

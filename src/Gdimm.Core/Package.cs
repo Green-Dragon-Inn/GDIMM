@@ -25,8 +25,12 @@ public sealed class Package
     /// The name, description, pictures and version number are not part of it, so two builds that say "1.5.0" but differ are told apart,
     /// and a re-release with only a new description is the same build.
     /// </summary>
-    public string ContentId => ContentHash[..8];
-    /// <summary>The whole of what the build id is the beginning of.</summary>
+    public string ContentId { get; }
+    /// <summary>
+    /// The whole of what the build id is the beginning of. Only for a mod that has something to say about the order of mods, the build id is
+    /// made from this and that: signatures name this hash, and an older manager would take a file with another one for a forged one
+    /// instead of saying that the mod needs a newer GDIMM.
+    /// </summary>
     internal string ContentHash { get; }
 
     /// <summary>What the maker signed, when this file is signed (never a folder).</summary>
@@ -63,6 +67,9 @@ public sealed class Package
         }
         var docs = manifest.Docs.Select(d => d.File).ToHashSet(StringComparer.Ordinal);
         ContentHash = ComputeContentHash(manifest, files.Values.Where(f => used.Contains(f.Path) || !docs.Contains(f.Path)));
+        var order = string.Concat(new[] { ("load_after", manifest.LoadAfter.Count), ("load_before", manifest.LoadBefore.Count), ("orders", manifest.Orders.Count) }
+            .Where(k => k.Item2 > 0).Select(k => $"{k.Item1}={CanonicalJson.Of(manifest.Json[k.Item1])}\n"));
+        ContentId = (order.Length == 0 ? ContentHash : Hashing.Sha256Text($"gdimm-order-1\ncontent={ContentHash}\n{order}"))[..8];
         InstalledSize = files.Values.Where(f => used.Contains(f.Path)).Sum(f => f.Size);
         InstalledFiles = files.Values.Count(f => used.Contains(f.Path));
     }
@@ -261,6 +268,19 @@ public sealed class Package
             if (id == Manifest.Id) yield return "overrides names the mod itself";
             if (Manifest.Conflicts.Contains(id)) yield return $"'{id}' is in overrides and in conflicts: two mods that can't be on together have nothing to override";
         }
+        foreach (var (key, ids) in new[] { ("load_after", Manifest.LoadAfter), ("load_before", Manifest.LoadBefore) })
+            foreach (var id in ids)
+            {
+                if (!Manifest.IdPattern.IsMatch(id)) yield return $"{key} names '{id}', which can't be the id of a mod (2-64 of a-z 0-9 . _ -)";
+                if (id == Manifest.Id) yield return $"{key} names the mod itself";
+            }
+        foreach (var id in Manifest.LoadBefore.Distinct())
+        {
+            if (Manifest.LoadAfter.Contains(id)) yield return $"'{id}' is in load_after and in load_before: it can only be one of them";
+            if (Manifest.Requires.Any(r => r.Id == id)) yield return $"'{id}' is in requires and in load_before: what a mod requires is always loaded before it";
+        }
+        if (Manifest.Install.OfType<CopyOp>().FirstOrDefault(c => c.Order is null && c.To.Rel.Contains(LoadOrder.Token, StringComparison.OrdinalIgnoreCase)) is { } unnumbered)
+            yield return $"the copy to {unnumbered.To} would put a file with '{LoadOrder.Token}' in its name into the game: say which order the number is from, like \"order\": \"~mods\"";
         if (Manifest.Conflicts.Contains(Manifest.Id)) yield return "conflicts names the mod itself, so it could never be switched on";
     }
 
@@ -502,9 +522,12 @@ public sealed class Package
     /// <summary>
     /// Makes the .gdimod from a folder with mod.json. The same folder always gives the same file, byte for byte.
     /// </summary>
-    public static Package Pack(string folder, string outputFile, Func<JsonObject, bool>? stamp = null)
+    /// <param name="imported">made by the manager itself from a player's zip: only such a package has an id that begins with "imported."</param>
+    public static Package Pack(string folder, string outputFile, Func<JsonObject, bool>? stamp = null, bool imported = false)
     {
         var source = Open(folder);
+        if (!imported && source.Manifest.Id.StartsWith(Import.IdPrefix, StringComparison.Ordinal))
+            throw new GdimmException($"{source.Label}: '{source.Manifest.Id}' begins with '{Import.IdPrefix}', which is for zips that players import themselves. Give the mod an id of its own (game.mod).");
         ArtRules.CheckForPacking(source.Label, source.Manifest.Game, path => source.Find(path) is null ? null : source.ReadFile(path));
         source.CheckContents();
         MakerKey.NotAmong(source.Label, source.Files.Values.Concat(source.Art.Values).Select(f => (f.Path, (Func<Stream>)(() => source.OpenFile(f.Path)))));
@@ -529,7 +552,7 @@ public sealed class Package
         }
         var tmp = outputFile + ".gdimm-new";
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputFile))!);
-        using (var stream = new FileStream(tmp, FileMode.Create))
+        using (var stream = SafeFile.Create(tmp, access: FileAccess.ReadWrite))
         using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
         {
             void Add(string name, byte[] data)

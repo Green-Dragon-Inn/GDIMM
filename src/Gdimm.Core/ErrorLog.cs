@@ -23,7 +23,8 @@ public static class ErrorLog
         {
             lock (Writing)
             {
-                if (File.Exists(LogFile) && new FileInfo(LogFile).Length > 1_000_000) File.Delete(LogFile);
+                // without a home yet it is in the temporary folder, where others can have put a link under its name
+                if (SafeFile.Look(LogFile) is Thing.Link or Thing.Other || File.Exists(LogFile) && new FileInfo(LogFile).Length > 1_000_000) SafeFile.Clear(LogFile);
                 File.AppendAllText(LogFile, Entry(where, text, note) + Environment.NewLine);
                 Written = true;
             }

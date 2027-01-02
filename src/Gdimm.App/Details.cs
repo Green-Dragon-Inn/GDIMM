@@ -105,10 +105,10 @@ public partial class MainWindow
         void Change(Action choice)
         {
             choice();
-            Draw();
             if (_gameKey == key) _notice = null;
             LoadGame();
             Render();
+            Draw();      // last: it shows what the new plan says
         }
 
         void Draw()
@@ -124,6 +124,8 @@ public partial class MainWindow
             {
                 all.Children.Add(Ui.Column(8, Ui.Text("No mod is in the list yet.", "b"),
                     Ui.Text("When mods that are on bring the same file or setting differently, the bar under the mods asks whose to use. The ones you choose between are put in here.", "t2")));
+                AddOne();
+                GivenOrder();
                 return;
             }
             var rows = new StackPanel();
@@ -158,10 +160,37 @@ public partial class MainWindow
             }
             all.Children.Add(Ui.Text("Where mods in this list bring the same thing differently, the highest that is on is used.", "t2"));
             all.Children.Add(Ui.Card(rows, padding: default(Thickness)));
+            AddOne();
             if (plan is null) return;
             all.Children.Add(Ui.Sec("What it decides now"));
             if (plan.Ranked.Count == 0) all.Children.Add(Ui.Text(plan.Blocking.Any(p => p.Choices.Count > 0) ? "Nothing yet: the question above is open." : "Nothing: no two of these that are on bring the same thing differently.", "t2"));
             else all.Children.Add(Ui.Bullets(plan.Ranked.Select(r => (Decided(r), false)), small: true));
+            GivenOrder();
+
+            // mods that only meet in an order never come up in a question: they are put in here by hand
+            void AddOne()
+            {
+                var more = _manager.Rankable(game);
+                if (more.Count == 0) return;
+                var pick = new ComboBox { PlaceholderText = "Add a mod…", ItemsSource = more.Select(m => m.Manifest.Name).ToList(), MinWidth = 200, MaxDropDownHeight = 320 };
+                Avalonia.Automation.AutomationProperties.SetName(pick, "Add a mod to the priority");
+                ToolTip.SetTip(pick, "Mods that are on, that the game loads in an order, and that aren't in the priority yet");
+                pick.SelectionChanged += (_, _) =>
+                {
+                    // after the list has closed: the drawing takes this control away
+                    if (pick.SelectedIndex is >= 0 and var at) Dispatcher.UIThread.Post(() => Change(() => _manager.Rank(game, more[at].Id)));
+                };
+                all.Children.Add(pick);
+            }
+
+            void GivenOrder()
+            {
+                if (plan is null || plan.Order.Written.Count == 0) return;
+                all.Children.Add(Ui.Sec("The order the game is given"));
+                all.Children.Add(Ui.Text("First to last. A mod that is higher in the priority is loaded later and goes over the others, unless the mods themselves want it otherwise.", "t2"));
+                all.Children.Add(Ui.Bullets(plan.Order.Written.Select(w => ($"{w.What.Replace("{game}/", "", StringComparison.Ordinal)}: {string.Join(", ", w.Mods.Select(m => (m.Number + " " + m.Name).Trim()))}" +
+                    (w.Arranged ? ". You or the game have put this list into another order, and it stays like that." : w.LastWins == false ? " (here the first one wins)" : ""), false)), small: true));
+            }
         }
 
         static string Decided(SettledThing r)

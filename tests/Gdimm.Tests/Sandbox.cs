@@ -26,6 +26,7 @@ public sealed class Sandbox : IDisposable
         Write("game.exe", "the game");
         Environment.SetEnvironmentVariable("GDIMM_STEAM_ROOTS", Path.Combine(Root, "no-steam"));
         Environment.SetEnvironmentVariable("GDIMM_PREFIX", Prefix);
+        Moved.Profile = () => Root;        // the player's own folders are in here, and not in the real home
         GameHints.EvenPretend = true;      // the Steam of the tests is always a pretend one
         Manager = new Manager(Path.Combine(Root, "home"));
     }
@@ -47,6 +48,9 @@ public sealed class Sandbox : IDisposable
         Manager.Refresh();
         Manager.RecordPluginsThere();
     }
+
+    /// <summary>The record as a test has written or changed it counts as this manager's own.</summary>
+    public void MarkRecord() => Manager.MarkRecord(Game.Context!);
 
     public string PathOf(string rel) => Path.Combine(GameDir, rel.Replace('/', Path.DirectorySeparatorChar));
     public void Write(string rel, string text) => WriteBytes(rel, Encoding.UTF8.GetBytes(text));

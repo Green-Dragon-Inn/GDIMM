@@ -391,7 +391,7 @@ public sealed class KeyPicker : Button
         _code = code;
         _chosen = chosen;
         Classes.Add("key");
-        ToolTip.SetTip(this, "Click, then press the new key. Esc keeps the old one.");
+        ToolTip.SetTip(this, "Click, then press the new key. Shift, Ctrl and Alt are keys too. Esc keeps the old one.");
         Show();
         Click += (_, _) =>
         {
@@ -418,7 +418,6 @@ public sealed class KeyPicker : Button
     {
         if (!_listening) return;
         e.Handled = true;
-        if (e.Key is Key.LeftShift or Key.RightShift or Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin) return;
         _listening = false;
         if (e.Key != Key.Escape && WindowsCode(e.Key) is { } code && code != _code)
         {
@@ -437,6 +436,8 @@ public sealed class KeyPicker : Button
         >= Key.D0 and <= Key.D9 => 48 + (key - Key.D0),
         >= Key.NumPad0 and <= Key.NumPad9 => 96 + (key - Key.NumPad0),
         >= Key.F1 and <= Key.F24 => 112 + (key - Key.F1),
+        // Shift, Ctrl and Alt by themselves: mods use them for "hold this and click". Either side's gives the one code games ask for
+        Key.LeftShift or Key.RightShift => 16, Key.LeftCtrl or Key.RightCtrl => 17, Key.LeftAlt or Key.RightAlt => 18,
         Key.Back => 8, Key.Tab => 9, Key.Enter => 13, Key.Pause => 19, Key.CapsLock => 20, Key.Space => 32,
         Key.PageUp => 33, Key.PageDown => 34, Key.End => 35, Key.Home => 36, Key.Left => 37, Key.Up => 38, Key.Right => 39, Key.Down => 40,
         Key.PrintScreen => 44, Key.Insert => 45, Key.Delete => 46,

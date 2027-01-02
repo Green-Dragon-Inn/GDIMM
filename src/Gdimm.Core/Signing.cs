@@ -108,7 +108,7 @@ public sealed record Signatures(IReadOnlyList<string> Keys, bool Wrong)
         var tmp = file + ".gdimm-new";
         try
         {
-            File.Copy(file, tmp, overwrite: true);
+            SafeFile.Copy(file, tmp);
             SetComment(tmp, Encoding.UTF8.GetBytes(comment));
             var after = Look(tmp).Signatures;
             if (after.Wrong || after.Keys.Count != keys.Count) throw new GdimmException($"{label} couldn't be signed: the signature doesn't fit when it is read back.");
@@ -117,7 +117,7 @@ public sealed record Signatures(IReadOnlyList<string> Keys, bool Wrong)
         }
         finally
         {
-            File.Delete(tmp);
+            AtomicFile.Delete(tmp);
         }
     }
 

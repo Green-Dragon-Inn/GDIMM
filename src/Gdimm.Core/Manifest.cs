@@ -181,6 +181,8 @@ public sealed record CopyOp(string From, TargetPath To, CopyMode Mode, Condition
     public bool Executable { get; init; }
     /// <summary>Hashes of the versions of the game's own file that this one may replace, and "absent" when the game may have none; empty: any.</summary>
     public IReadOnlyList<string> Expect { get; init; } = [];
+    /// <summary>The named order whose number takes the place of {order} in To, where the game goes by the names of the files. null: To is as it is.</summary>
+    public string? Order { get; init; }
 }
 public sealed record RemoveOp(TargetPath File, Condition? When) : Op(When)
 {
@@ -248,10 +250,17 @@ public sealed class Manifest
     public required IReadOnlyList<string> Conflicts { get; init; }
     /// <summary>The mods whose files, archive entries and settings this one's are used over, when both bring them (a patch that makes mods fit together).</summary>
     public IReadOnlyList<string> Overrides { get; init; } = [];
+    /// <summary>The mods that are loaded before this one when they are on, and those that are loaded after it. Unlike Requires it switches nothing on (LoadOrder).</summary>
+    public IReadOnlyList<string> LoadAfter { get; init; } = [];
+    public IReadOnlyList<string> LoadBefore { get; init; } = [];
+    /// <summary>What it says about named orders, by their names.</summary>
+    public IReadOnlyDictionary<string, OrderRules> Orders { get; init; } = new Dictionary<string, OrderRules>();
     public ModVersion? MinManager { get; init; }
     /// <summary>The version of the game it was made for, as people say it: "0.219.14 (Ashlands)". It decides nothing.</summary>
     public string? MadeFor { get; init; }
     public IReadOnlyList<LoadsFrom> LoadsFrom { get; init; } = [];
+    /// <summary>For a loader: where the files of ordinary zips made for it go (Import.cs). Nothing for the mod itself.</summary>
+    public IReadOnlyList<ImportRules> Imports { get; init; } = [];
     public required IReadOnlyList<SettingDef> Settings { get; init; }
     public required IReadOnlyList<Op> Install { get; init; }
     public IReadOnlyList<DocRef> Docs { get; init; } = [];
@@ -274,7 +283,7 @@ public sealed class Manifest
             throw new GdimmException($"{shownAs} is not valid JSON: {e.Message}");
         }
         if (node is not JsonObject root) throw new GdimmException($"{shownAs}: expected a JSON object");
-        var reader = new Reader();
+        var reader = new Reader { Making = making };
         var manifest = reader.Read(root);
         if (making && reader.FormatIs(root, ManagerInfo.Format))
         {
@@ -298,6 +307,10 @@ public sealed class Manifest
             Uses(manifest.Overrides.Count > 0, "\"overrides\"", "0.8.0");
             Uses(manifest.Settings.Any(s => s.Personal), "\"personal\" in a setting", "0.9.3");
             Uses(manifest.Install.Any(op => op is LaunchOp), "a \"launch\" step", Launch.Since);
+            Uses(manifest.LoadAfter.Count > 0, "\"load_after\"", LoadOrder.Since);
+            Uses(manifest.LoadBefore.Count > 0, "\"load_before\"", LoadOrder.Since);
+            Uses(manifest.Orders.Count > 0, "\"orders\"", LoadOrder.Since);
+            Uses(manifest.Install.OfType<CopyOp>().Any(c => c.Order is not null), "\"order\" in a copy step", LoadOrder.Since);
             if (newest is var (what, since) && (manifest.MinManager is null || manifest.MinManager < ModVersion.Parse(since)))
                 reader.Error("min_manager", $"the mod uses {what}, which GDIMM has since {since}. Say so: \"min_manager\": \"{since}\"");
         }
@@ -310,12 +323,12 @@ public sealed class Manifest
     /// A name as it can be shown and printed: no control characters, none that turn the direction of the text round, and
     /// not endless. It comes from whoever made the file, and since 0.8.5 that can be whoever is behind a pasted address.
     /// </summary>
-    public static string Clean(string text)
+    public static string Clean(string text, int most = 100)
     {
         var clean = new System.Text.StringBuilder();
         foreach (var rune in text.Trim().EnumerateRunes())
         {
-            if (clean.Length >= 100) return clean + "…";
+            if (clean.Length >= most) return clean + "…";
             if (System.Text.Rune.GetUnicodeCategory(rune) is System.Globalization.UnicodeCategory.Control or System.Globalization.UnicodeCategory.Format
                 or System.Globalization.UnicodeCategory.LineSeparator or System.Globalization.UnicodeCategory.ParagraphSeparator) continue;
             clean.Append(rune);
@@ -326,6 +339,7 @@ public sealed class Manifest
     internal sealed class Reader
     {
         public readonly List<string> Errors = [];
+        public bool Making { get; init; }
 
         public void Error(string where, string what) => Errors.Add($"{where}: {what}");
 
@@ -447,6 +461,7 @@ public sealed class Manifest
 
             var madeFor = Str(root, "made_for", "") is { } said && Clean(said) is { Length: > 0 } words ? words : null;
             var loadsFrom = ReadLoadsFrom(root);
+            var imports = ReadImports(root);
 
             if (Errors.Count > 0 || version is null || game is null) return null;
             string? commit = null;
@@ -462,7 +477,8 @@ public sealed class Manifest
                 SourceCommit = commit,
                 Game = game, Multiplayer = multiplayer, Requires = requires, RequiresPlugins = requiresPlugins,
                 Conflicts = StrList(root, "conflicts", ""), Overrides = StrList(root, "overrides", ""),
-                MinManager = minManager, MadeFor = madeFor, LoadsFrom = loadsFrom, Settings = settings, Install = install, Docs = docs, Updates = updates, Json = root,
+                LoadAfter = StrList(root, "load_after", ""), LoadBefore = StrList(root, "load_before", ""), Orders = ReadOrders(root),
+                MinManager = minManager, MadeFor = madeFor, LoadsFrom = loadsFrom, Imports = imports, Settings = settings, Install = install, Docs = docs, Updates = updates, Json = root,
             };
         }
 
@@ -537,6 +553,119 @@ public sealed class Manifest
                 if (folder is not null && Try(where, () => TargetPath.Parse(folder)) is { } target) list.Add(new LoadsFrom(target, only));
             }
             return list;
+        }
+
+        /// <summary>
+        /// The mod itself does without these, so in a finished package one that can't be read is passed over whole: a newer
+        /// manager's rules are not half followed. Whoever makes the mod is told.
+        /// </summary>
+        List<ImportRules> ReadImports(JsonObject root)
+        {
+            // every pattern is tried on every file of a zip, and a zip can have tens of thousands
+            const int mostBlocks = 16, most = 64, mostPatterns = 256;
+            var patternsInAll = 0;
+            var list = new List<ImportRules>();
+            if (root["imports"] is null) return list;
+            var before = Errors.Count;
+            void Done(int errors) { if (!Making) Errors.RemoveRange(errors, Errors.Count - errors); }
+            if (root["imports"] is not JsonArray arr)
+            {
+                Error("imports", "must be a list");
+                Done(before);
+                return list;
+            }
+            if (arr.Count > mostBlocks)
+            {
+                Error("imports", $"has {arr.Count} entries, and can have {mostBlocks} at most");
+                Done(before);
+                return list;
+            }
+            for (var i = 0; i < arr.Count; i++)
+            {
+                var (where, errors) = ($"imports[{i}].", Errors.Count);
+                List<string> Patterns(JsonObject o, string key, string at)
+                {
+                    var patterns = StrList(o, key, at);
+                    if (patterns.Count > most)
+                    {
+                        Error(at + key, $"has {patterns.Count} patterns, and can have {most} at most");
+                        return [];
+                    }
+                    if ((patternsInAll += patterns.Count) > mostPatterns) Error(at + key, $"is where the patterns become more than {mostPatterns}, which is the most that all entries of imports can have together");
+                    foreach (var pattern in patterns) if (ImportPattern.Check(pattern) is { } wrong) Error(at + key, $"'{pattern}' {wrong}");
+                    return patterns;
+                }
+                if (arr[i] is not JsonObject block) Error($"imports[{i}]", "must be an object");
+                else
+                {
+                    var kind = Str(block, "kind", where, required: true) ?? "";
+                    if (kind.Length > 0 && (!Regex.IsMatch(kind, @"^[a-z0-9][a-z0-9_-]{0,31}\z") || kind is "mirror" or "into")) Error(where + "kind", $"'{kind}' must be up to 32 of a-z 0-9 _ -, and not mirror or into");
+                    var rules = new List<ImportRule>();
+                    if (block["rules"] is not JsonArray { Count: > 0 } ruleList) Error(where + "rules", "must be a list with at least one rule: { \"from\": ..., \"to\": ... }");
+                    else if (ruleList.Count > most) Error(where + "rules", $"has {ruleList.Count} rules, and can have {most} at most");
+                    else
+                        for (var n = 0; n < ruleList.Count; n++)
+                        {
+                            var at = $"{where}rules[{n}].";
+                            if (ruleList[n] is not JsonObject rule)
+                            {
+                                Error($"{where}rules[{n}]", "must be an object");
+                                continue;
+                            }
+                            var from = Patterns(rule, "from", at);
+                            if (from.Count == 0) Error(at + "from", "is missing: say which files, like \"plugins/**\"");
+                            var mode = Str(rule, "mode", at) switch { null or "replace" => CopyMode.Replace, "config" => CopyMode.Config, "new" => CopyMode.New, _ => (CopyMode?)null };
+                            if (mode is null) Error(at + "mode", "must be \"replace\", \"config\" or \"new\"");
+                            if (Str(rule, "to", at, required: true) is not { } text || Try(at + "to", () => TargetPath.Parse(text, allowRootItself: true)) is not { } to) continue;
+                            if (to.Rel.Replace("{name}", "").IndexOfAny(['{', '}']) >= 0) Error(at + "to", $"'{text}': only {{name}} can stand in it, for the imported mod's own folder");
+                            if (OffLimits.Why(to) is { } why) Error(at + "to", $"{to} is off limits to mods: {why}");
+                            rules.Add(new ImportRule(from, to, mode ?? CopyMode.Replace));
+                        }
+                    var read = new ImportRules(kind, Str(block, "community", where), Patterns(block, "when_has", where), Patterns(block, "stands_for", where), rules, Patterns(block, "ignore", where));
+                    if (Errors.Count == errors) list.Add(read);
+                }
+                Done(errors);
+            }
+            return list;
+        }
+
+        /// <summary>The name of an order. Capitals make no difference, as in the folder it often has its name from.</summary>
+        string? OrderName(string text, string where)
+        {
+            if (Regex.IsMatch(text, @"^[A-Za-z0-9~_.+/-]{1,64}\z")) return text.ToLowerInvariant();
+            Error(where, $"'{text}' must be a name of letters, digits and ~ _ . + / -, like the folder that the files go to: \"~mods\"");
+            return null;
+        }
+
+        Dictionary<string, OrderRules> ReadOrders(JsonObject root)
+        {
+            var orders = new Dictionary<string, OrderRules>(StringComparer.Ordinal);
+            if (root["orders"] is null) return orders;
+            if (root["orders"] is not JsonObject all)
+            {
+                Error("orders", "must be an object like { \"~mods\": { \"wins\": \"last\" } }");
+                return orders;
+            }
+            foreach (var (key, value) in all)
+            {
+                if (OrderName(key, "orders") is not { } name) continue;
+                var where = $"orders.{key}.";
+                if (value is not JsonObject o)
+                {
+                    Error("orders." + key, "must be an object like { \"wins\": \"last\", \"width\": 3 }");
+                    continue;
+                }
+                var wins = Str(o, "wins", where);
+                if (wins is not (null or "last" or "first")) Error(where + "wins", "must be \"last\" (of two files with the same thing in them, the game uses the one whose name comes later) or \"first\"");
+                int? width = null;
+                if (o["width"] is { } digits)
+                {
+                    if (digits is JsonValue v && v.TryGetValue<int>(out var n) && n is >= 1 and <= OrderRules.MostWidth) width = n;
+                    else Error(where + "width", $"must be how many digits the number has, 1 to {OrderRules.MostWidth}");
+                }
+                if (!orders.TryAdd(name, new OrderRules(wins is null ? null : wins == "last", width))) Error("orders." + key, "is there twice");
+            }
+            return orders;
         }
 
         List<Requirement> ReadRequires(JsonObject root, string key, string what)
@@ -710,7 +839,14 @@ public sealed class Manifest
                     case "copy":
                     {
                         var from = Str(o, "from", where, required: true);
+                        // the number is put in when the mods are: as far as a path's rules go, any digit stands for it
+                        var order = Str(o, "order", where) is { } named ? OrderName(named, where + "order") : null;
                         var to = Target("to", rootOk: true);
+                        if (order is not null && to is not null)
+                        {
+                            if (to.Rel.Split(LoadOrder.Token).Length != 2) Error(where + "to", $"needs {LoadOrder.Token} once, where the mod's number in the order goes: {{game}}/Mods/{LoadOrder.Token}_MyMod.pak");
+                            else Try(where + "to", () => TargetPath.Parse("{" + to.Root + "}/" + to.Rel.Replace(LoadOrder.Token, "1")));
+                        }
                         var mode = Str(o, "mode", where) switch
                         {
                             null or "replace" => CopyMode.Replace,
@@ -724,7 +860,9 @@ public sealed class Manifest
                         if (cleanFrom is { Length: 0 }) Error(where + "from", "name a file or folder inside the package");
                         var expect = Expect(absentOk: true);
                         if (expect.Count > 0 && mode == CopyMode.Config) Error(where + "expect", "doesn't go with \"mode\": \"config\", which never replaces a file that is there");
-                        if (cleanFrom is { Length: > 0 } && to is not null) ops.Add(new CopyOp(cleanFrom, to, mode, when) { Executable = executable, Expect = expect });
+                        if (order is not null && mode == CopyMode.Config) Error(where + "order", "doesn't go with \"mode\": \"config\", and doesn't need it: what the player changes in a file with a number of the order stays, and goes along to the mod's next number. Only when the mod goes, the file can't stay there");
+                        if (order is not null && expect.Count > 0) Error(where + "order", "doesn't go with \"expect\": a file with a number of the order never takes the place of one of the game's");
+                        if (cleanFrom is { Length: > 0 } && to is not null) ops.Add(new CopyOp(cleanFrom, to, mode, when) { Executable = executable, Expect = expect, Order = order });
                         break;
                     }
                     case "remove":

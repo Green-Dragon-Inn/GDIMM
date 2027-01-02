@@ -312,6 +312,21 @@ public sealed class FromAddressTests : IDisposable
     // ---- what a server could try
 
     [Fact]
+    public async Task AnImportsIdAndAnEndlessListOfFilesAreRefusedFromAnAddressToo()
+    {
+        var file = OutFile(".gdimod");
+        Package.Pack(_sb.ModFolder("imported.testgame.cool", "1.0", "[]"), file, imported: true);
+        _files["/a.gdimod"] = File.ReadAllBytes(file);
+        Assert.Contains("for zips a manager imported", await NotKept(_address + "/a.gdimod"));
+
+        file = OutFile(".zip");
+        using (var zip = System.IO.Compression.ZipFile.Open(file, System.IO.Compression.ZipArchiveMode.Create))
+            for (var i = 0; i < 50_001; i++) zip.CreateEntry("f" + i);
+        _files["/b.zip"] = File.ReadAllBytes(file);
+        Assert.Contains("more than 50000 files", await NotKept(_address + "/b.zip"));
+    }
+
+    [Fact]
     public async Task A_wrong_hash_a_file_that_is_no_package_and_another_kind_are_not_kept()
     {
         var a = Mod("a.mod", "1.0.0");

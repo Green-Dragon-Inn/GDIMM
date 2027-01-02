@@ -61,8 +61,10 @@ public static class Fingerprint
             [.. here.Keys.Union(there.Keys).Where(k => here.GetValueOrDefault(k) != there.GetValueOrDefault(k))];
         var among = Differing(Orders([.. mine.Where(m => m.Counts)]), Orders([.. theirs.Where(m => m.Counts)]));
         var lists = counting ? among : Differing(Orders(mine), Orders(theirs)).Except(among);
-        return [.. lists.Order(StringComparer.Ordinal).Select(list => $"The mods' lines in {list.Replace("{game}/", "")} are in another order here than there, and in such a list the order often says what is loaded first. " +
-            "Put them in the same order on both sides, then Apply. (Without an order of your own: switch the mods off, Apply, and switch them on again.)")];
+        return [.. lists.Order(StringComparer.Ordinal).Select(list => list.StartsWith(ListPlace.OfNames, StringComparison.Ordinal)
+            ? $"The mods in the order '{list[ListPlace.OfNames.Length..]}' are loaded in another order here than there. Set the same mod priority on both sides, then Apply."
+            : $"The mods' lines in {list.Replace("{game}/", "")} are in another order here than there, and in such a list the order often says what is loaded first. " +
+            "Set the same mod priority and put them in the same order on both sides, then Apply. (Without an order of your own: switch the mods off, Apply, and switch them on again.)")];
     }
 
     /// <summary>For two players who can play together: the lists that only differ in the order of lines of mods that not everyone needs.</summary>
@@ -91,7 +93,7 @@ public static class Fingerprint
         .. mod.Plugins.Select(p => $"files made by the plugin {p.Id} {p.Version} [{p.Build}] ({p.Name})"),
         .. mod.LeftOut.Select(p => $"left out, the game's own file is another version: {Packed(p)}"),
         .. mod.ChangesFilesOf.Count == 0 ? [] : (string[])[$"counts for everyone, it changes files of: {string.Join(',', mod.ChangesFilesOf)}"],
-        .. mod.ListOrder.GroupBy(p => p.List).Select(g => $"the list {Packed(g.Key)} was put into another order; its lines: {string.Join(',', g.Select(p => $"{p.Should}@{p.Stands}"))}"),
+        .. mod.ListOrder.GroupBy(p => p.List).Select(g => g.Key.StartsWith(ListPlace.OfNames, StringComparison.Ordinal) ? $"its place in the order {Packed(g.Key[ListPlace.OfNames.Length..])} is another one than by itself: {string.Join(',', g.Select(p => $"{p.Should}@{p.Stands}"))}" : $"the list {Packed(g.Key)} was put into another order; its lines: {string.Join(',', g.Select(p => $"{p.Should}@{p.Stands}"))}"),
         .. mod.WinsOver.Count == 0 ? [] : (string[])[$"{mod.Name}'s files are used over those of: {string.Join(',', mod.WinsOver)}" +
             (mod.WonThrough.Count == 0 ? "" : $" ({string.Join("; ", mod.WonThrough.OrderBy(w => w.Key, StringComparer.Ordinal).Select(w => $"over {w.Key} only because {w.Value} brings the same and goes over it"))})")],
     ];
@@ -163,7 +165,9 @@ public static class Fingerprint
                 WinsOver = Regex.Match(about, @"used\s+over\s+those\s+of:\s+([a-z0-9._,-]+)") is { Success: true } losers ? losers.Groups[1].Value.Split(',') : [],
                 WonThrough = Regex.Matches(about, @"over\s+([a-z0-9._-]+)\s+only\s+because\s+([a-z0-9._-]+)\s+brings\s+the\s+same").DistinctBy(w => w.Groups[1].Value).ToDictionary(w => w.Groups[1].Value, w => w.Groups[2].Value),
                 ListOrder = [.. Regex.Matches(about, @"the\s+list\s+(\S+)\s+was\s+put\s+into\s+another\s+order;\s+its\s+lines:\s+(\d{1,6}@\d{1,6}(?:,\d{1,6}@\d{1,6})*)").SelectMany(p => p.Groups[2].Value.Split(',')
-                    .Select(at => at.Split('@')).Select(at => new ListPlace(Uri.UnescapeDataString(p.Groups[1].Value), int.Parse(at[0]), int.Parse(at[1]))))],
+                    .Select(at => at.Split('@')).Select(at => new ListPlace(Uri.UnescapeDataString(p.Groups[1].Value), int.Parse(at[0]), int.Parse(at[1])))),
+                    .. Regex.Matches(about, @"its\s+place\s+in\s+the\s+order\s+(\S+)\s+is\s+another\s+one\s+than\s+by\s+itself:\s+(\d{1,6})@(\d{1,6})")
+                        .Select(p => new ListPlace(ListPlace.OfNames + Uri.UnescapeDataString(p.Groups[1].Value), int.Parse(p.Groups[2].Value), int.Parse(p.Groups[3].Value)))],
             });
         }
         var all = Regex.Match(text, @"all\s+mods\s+([0-9A-F]{4}-[0-9A-F]{4}|VANILLA)");
@@ -202,7 +206,8 @@ public static class Fingerprint
             else if (a is null) differences.Add($"They have {b.Name} {b.Version}{Which(b, theirs.Mods)}; you don't.");
             else if (a.Version != b.Version && a.ContentId != b.ContentId) differences.Add($"{a.Name}: you have {a.Version}, they have {b.Version}.");
             else if (a.ContentId != b.ContentId)
-                differences.Add($"{a.Name} {a.Version}: same version number, but different files (yours is build {a.ContentId}, theirs {b.ContentId}). One of you has an older download; get the same file.");
+                differences.Add($"{a.Name} {a.Version}: same version number, but different files (yours is build {a.ContentId}, theirs {b.ContentId}). {(id.StartsWith(Import.IdPrefix, StringComparison.Ordinal)
+                    ? "One of you imported another zip, or imported it differently (into another folder, with another loader mod, or with other answers). Import the same zip in the same way, or send your friend the .gdimod file that importing made" : "One of you has an older download; get the same file")}.");
             else if (a.SettingsText != b.SettingsText)
                 differences.Add($"{a.Name}: different settings (yours: {Settings(a)}; theirs: {Settings(b)}).");
         }
@@ -360,7 +365,15 @@ public sealed class Manager
         _configFile = Path.Combine(Home, "config.json");
         _config = new JsonObject();
         using (LockConfig()) TakeIn();
-        RecordPluginsOnce();
+        // one that starts at the same moment waits until the first has put the mark into the records
+        using (SafeFile.Look(KeyFile) == Thing.File && _config.ContainsKey(RecordsMarked) ? null : LockOn(KeyFile + ".lock", 500))
+        {
+            LookAgain();
+            var (first, old) = (MakeKeyOnce(out var before), _config["record_mark"]?.ToString());
+            if (first) AdoptThere(before, old);
+            RecordPluginsOnce();
+            if (first) AdoptThere(before, old);      // a game that only a plugin names is known from here on
+        }
         _news = false;
     }
 
@@ -630,6 +643,150 @@ public sealed class Manager
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }      // a home that can't be written to: it is so for this run
     }
 
+    /// <summary>The secret that this home marks the records of its games with (RecordKey). Without it the records are as good as somebody else's: the player is asked.</summary>
+    string KeyFile => Path.Combine(Home, "record.key");
+    /// <summary>In config.json: the records that were there before they had a mark have been looked at. It is done once.</summary>
+    const string RecordsMarked = "records_marked";
+
+    RecordKey? _key;
+    /// <summary>The secret isn't on the disk: the records it would mark were nobody's at the next start.</summary>
+    bool _keyIsLost;
+    /// <summary>There is a file with one, and it can't be read now: it isn't written over.</summary>
+    bool _keyIsShut;
+    RecordKey Key => _key ??= ReadKey();
+
+    RecordKey ReadKey()
+    {
+        string? secret = null;
+        _keyIsShut = false;
+        try
+        {
+            using var reader = new StreamReader(SafeFile.OpenRead(KeyFile, FileShare.ReadWrite | FileShare.Delete));
+            if (reader.ReadToEnd().Trim() is var text && RecordKey.IsSecret(text)) secret = text;
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _keyIsShut = SafeFile.Look(KeyFile) == Thing.File; }
+        _keyIsLost = secret is null;
+        return new RecordKey(secret ?? RecordKey.NewSecret(), Canon);
+    }
+
+    /// <param name="before">the games this home had choices for already: one of their records can be its own and have no mark</param>
+    /// <returns>whether this is the first start of a manager that marks records. Only then are old ones looked at, and only those that are there</returns>
+    bool MakeKeyOnce(out IReadOnlySet<string> before)
+    {
+        before = (_config["games"] as JsonObject ?? []).Select(g => Canon(g.Key)).ToHashSet();
+        var first = !_unreadable && !_config.ContainsKey(RecordsMarked) && SafeFile.Look(KeyFile) == Thing.Nothing;
+        try
+        {
+            if (Key is not null && _keyIsLost && !_keyIsShut)
+            {
+                // it isn't there, or is no such key: a new one
+                using (var file = SafeFile.Create(KeyFile))
+                {
+                    if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(file.SafeFileHandle, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    file.Write(System.Text.Encoding.ASCII.GetBytes(RecordKey.NewSecret() + "\n"));
+                    file.Flush(true);
+                }
+                _key = null;
+                _ = Key;
+            }
+            if (_unreadable || _config.ContainsKey(RecordsMarked)) return false;
+            SaveConfig(() => _config[RecordsMarked] = true);
+            return first && !_keyIsLost;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }      // a home that can't be written to: Apply says so (KeepsKey)
+    }
+
+    /// <summary>
+    /// At the first start: every game that can be found now and that this home had choices for. Its record gets the mark when it has none, or the one
+    /// that the test builds of 0.9.5 gave it. A game that isn't there now has to be decided on when it is back: who knows from where its folder comes then.
+    /// </summary>
+    void AdoptThere(IReadOnlySet<string> before, string? old)
+    {
+        try
+        {
+            foreach (var game in Games())
+            {
+                if (game.Context is not { } ctx || !before.Any(b => Canon(b) == game.Game.Key)) continue;
+                var found = Records.Look(ctx, Key);
+                if (found.Problem is not { CanUse: true } || found.Busy) continue;
+                // a test build has marked what was this home's already. What has no mark now isn't
+                static string? By(JsonObject? o) => (o?["written_by"] as JsonValue)?.ToString();
+                if (found.Root is not null && By(found.Root) != old || found.Lines.Any(l => l.ContainsKey("mark") || By(l) is { } by && by != old)) continue;
+                if (old is not null && found.Lines.Count > 0 && found.Lines.All(l => By(l) != old)) continue;
+                var stamp = GameState.StampOf(ctx);
+                try { Records.Mark(ctx, Key, found, takenOver: false); }
+                catch (GdimmException) { continue; }      // it can't be written now: the player is asked, and says "use it"
+                // what is remembered of these records is remembered by what they are known by
+                if (GameConfig(game.Game.Key)["seen_build"] is JsonObject seen && seen["records"]?.ToString() == stamp) seen["records"] = GameState.StampOf(ctx);
+            }
+            SaveConfig(() =>
+            {
+                foreach (var name in new[] { "record_mark", "unmarked_records" }) _config.Remove(name);
+            });
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or GdimmException or JsonException or InvalidOperationException) { }      // each is asked about then
+    }
+
+    // ---- a record that isn't this home's (Records)
+
+    /// <summary>
+    /// What has to be decided before anything is done with a game: its folder has a record that isn't this home's, or that isn't as it should be.
+    /// Null when there is nothing to decide. Only reads.
+    /// </summary>
+    public RecordClaims? RecordToDecide(GameInfo game)
+    {
+        if (game.Context is not { } ctx) return null;
+        var found = Records.Look(ctx, Key);
+        return found.Problem is null ? null : Records.Claims(ctx, found);
+    }
+
+    /// <summary>"Use it": the record is this home's from here on, with all it says, and what it says is done by the same rules as ever.</summary>
+    /// <param name="shown">what the player was shown (RecordToDecide): when it isn't that any more, nothing is used</param>
+    public void UseRecord(GameInfo game, RecordClaims shown)
+    {
+        var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
+        KeepsKey();
+        var found = Records.Look(ctx, Key);
+        if (found.Problem is not { } problem) throw new GdimmException($"The record in {game.Game.Name}'s folder is this manager's own: there is nothing to decide.");
+        if (!problem.CanUse) throw problem;
+        if (found.Busy) throw new GdimmException($"Another GDIMM is applying mods to {game.Game.Name} right now. Wait until it is done, then try again.");
+        if (found.Stamp != shown.Stamp) throw new GdimmException($"The record in {game.Game.Name}'s folder has changed since it was shown. It wasn't used: look at it again.");
+        Records.Mark(ctx, Key, found, takenOver: true);
+    }
+
+    /// <summary>For the tests: a record that a test has written or changed by hand counts as this home's own.</summary>
+    internal void MarkRecord(GameContext ctx) => Records.Mark(ctx, Key, Records.Look(ctx, Key), takenOver: false);
+
+    /// <summary>What happens to the mods' files when the record is put away, as the player is told before and after.</summary>
+    public const string AwayMeans = "Files that the other manager's mods put in stay where they are, as part of the game as it is now.";
+    public static string AwayMeansFor(GameInfo game) => AwayMeans + (RunBySteam(game) ? " Steam's \"Verify integrity of game files\" gives back Steam's own." : " Repairing or reinstalling the game gives back its own.");
+
+    /// <summary>A record that has to be decided on, and one that the player took over: who said "use it" by mistake can still say the other.</summary>
+    public bool CanPutRecordAway(GameInfo game) => game.Context is { } ctx && Records.Look(ctx, Key) is var found && (found.Problem is not null || found.State is { TakenOver: true });
+
+    /// <summary>"Put it away": the whole .gdimm goes into the set-aside folder, and the game is taken as it is now.</summary>
+    /// <returns>the folder it is in now</returns>
+    public string PutRecordAway(GameInfo game)
+    {
+        var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
+        if (!CanPutRecordAway(game)) throw new GdimmException($"The record in {game.Game.Name}'s folder is this manager's own. To take its mods out, switch them off and apply.");
+        var place = Records.PutAway(ctx, SetAsideOf(game.Game.Key));
+        try { if (ctx.PrefixDir is { } prefix) OverrideBook.Forget(prefix, ctx); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }      // the prefix's list still names the game: then All off sets those back
+        return place;
+    }
+
+    /// <summary>Before a record is written: the secret it is marked with has to last, or the next start finds it somebody else's.</summary>
+    void KeepsKey()
+    {
+        _ = Key;
+        if (!_keyIsLost) return;
+        _key = null;
+        MakeKeyOnce(out _);
+        if (_keyIsLost) throw new GdimmException($"GDIMM can't write to its own folder, {Home}, or can't read what it keeps there, so it couldn't tell later that this game's mods are its own. Nothing was changed.");
+    }
+
     /// <summary>Takes every plugin folder there is for one that was added. Only for the above, and for tests that put a plugin there by hand.</summary>
     internal void RecordPluginsThere((HashSet<string> Folders, bool Sure)? planted = null)
     {
@@ -657,7 +814,8 @@ public sealed class Manager
             foreach (var game in Games())
             {
                 if (game.Context is not { } ctx) continue;
-                foreach (var entry in State(ctx).Files.Values)
+                var state = State(ctx);
+                foreach (var entry in state.Files.Values)
                 {
                     if (entry.Root == "game" || ctx.RootDir(entry.Root, out _) is not { } root) continue;
                     var abs = Path.GetFullPath(Path.Combine(root, entry.Rel));
@@ -768,12 +926,12 @@ public sealed class Manager
         var plugin = Plugins().FirstOrDefault(p => p.Id == id) ?? throw new GdimmException($"There is no plugin '{id}'.");
         try
         {
-            Directory.Delete(plugin.Location, recursive: true);
+            AtomicFile.DeleteFolder(plugin.Location);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             // on Windows a loaded library can't be deleted: it goes when the manager is closed
-            File.WriteAllText(Path.Combine(plugin.Location, "plugin.json"), "");
+            SafeFile.WriteText(Path.Combine(plugin.Location, "plugin.json"), "");
             (_config[AddedPlugins] as JsonObject)?.Remove(id);
             (_config[PluginsOff] as JsonObject)?.Remove(id);
             ForgetKeys("plugin", id, "");
@@ -1027,6 +1185,9 @@ public sealed class Manager
 
     public string Option(string key, string fallback) => (_config["options"] as JsonObject)?[key]?.GetValue<string>() ?? fallback;
 
+    /// <summary>Whether pages on thunderstore.io are looked up, when one is pasted and for newer versions of what came from one. Off unless it was switched on.</summary>
+    public bool AsksThunderstore => Option("thunderstore", "false") == "true";
+
     public void SetOption(string key, string value)
     {
         if (_config["options"] is not JsonObject options) _config["options"] = options = new JsonObject();
@@ -1041,7 +1202,7 @@ public sealed class Manager
     static bool IsZip(string path) => path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && File.Exists(path);
 
     /// <summary>What a hostile or damaged file makes the reading of it throw is a sentence for the player, whatever it was.</summary>
-    static T Reading<T>(string path, Func<T> read)
+    internal static T Reading<T>(string path, Func<T> read)
     {
         try
         {
@@ -1060,6 +1221,7 @@ public sealed class Manager
     /// <summary>The mods and plugins inside a zip, unpacked into the folder.</summary>
     static List<string> Unpack(string path, string folder)
     {
+        if (ZipList.TooLong(path) is { } tooLong) throw new GdimmException($"{Path.GetFileName(path)} can't be added: {tooLong}.");
         using var zip = ZipFile.OpenRead(path);
         var files = new List<string>();
         foreach (var entry in zip.Entries.Where(e => e.Name.EndsWith(ManagerInfo.PackageExtension, StringComparison.OrdinalIgnoreCase) || e.Name.EndsWith(ManagerInfo.PluginExtension, StringComparison.OrdinalIgnoreCase)))
@@ -1067,7 +1229,7 @@ public sealed class Manager
             files.Add(Path.Combine(folder, Guid.NewGuid().ToString("N") + Path.GetExtension(entry.Name).ToLowerInvariant()));
             entry.ExtractToFile(files[^1]);
         }
-        return files.Count > 0 ? files : throw new GdimmException($"{Path.GetFileName(path)} has no {ManagerInfo.PackageExtension} file in it. If it is a mod made for something else, it can't be added as it is.");
+        return files.Count > 0 ? files : throw new GdimmException($"{Path.GetFileName(path)} has no {ManagerInfo.PackageExtension} file in it. If it is a mod made for something else, import it: gdimm-cli import FILE --game GAME, or drop it on the window.");
     }
 
     static string TemporaryFolder() => Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "gdimm-" + Guid.NewGuid().ToString("N"))).FullName;
@@ -1124,6 +1286,7 @@ public sealed class Manager
         }
         var package = Package.Open(file);
         package.Signatures.Check(package.Label);
+        Import.CheckAdded(package);
         return (package.Signatures.Contents(package.About), null, OtherSignerOf(package));
     }
 
@@ -1148,6 +1311,7 @@ public sealed class Manager
         var package = Package.Open(path);
         if (package.IsFolder) throw new GdimmException($"{path} is a folder: build it into a mod file first (gdimm-cli pack \"{path}\").");
         package.Signatures.Check(package.Label);
+        Import.CheckAdded(package);
         var m = package.Manifest;
         var key = Canon(m.Game.Key);
         var known = KnownKeys("mod", m.Id, key);
@@ -1183,7 +1347,7 @@ public sealed class Manager
         try
         {
             // checked is what was copied: the file it came from could be another one by now
-            File.Copy(path, copy, overwrite: true);
+            SafeFile.Copy(path, copy);
             var copied = Package.Open(copy);
             copied.VerifyAll();
             if (copied.Signatures.Contents(copied.About) != package.Signatures.Contents(package.About)) throw new GdimmException($"{package.Label} was changed while it was being added. Try again.");
@@ -1192,7 +1356,7 @@ public sealed class Manager
         }
         finally
         {
-            File.Delete(copy);
+            AtomicFile.Delete(copy);
         }
         Remember("mod", m.Id, m.Game.Key, known, package.Signatures, m.Version);
         Refresh();
@@ -1215,7 +1379,8 @@ public sealed class Manager
         var going = version is null ? versions : [.. versions.Where(p => p.Manifest.Version.ToString() == version)];
         if (going.Count == 0) throw new GdimmException($"There is no version {version} of {versions[0].Manifest.Name} in the list. It has: {string.Join(", ", versions.Select(p => p.Manifest.Version))}.");
         var ctx = Locate(Game(gameKey).Game, out _);
-        var applied = ctx is null ? null : GameState.Load(ctx, Hashes).Applied.FirstOrDefault(a => a.Id == modId);
+        // a record that has to be decided on has no mods of this manager's in the game
+        var applied = ctx is null || RecordToDecide(Game(gameKey)) is { CanUse: true } ? null : State(ctx).Applied.FirstOrDefault(a => a.Id == modId);
         if (applied is not null && going.Any(p => p.ContentId == applied.ContentId))
             throw new GdimmException(version is null || versions.Count == 1
                 ? $"{versions[0].Manifest.Name} is still in the game. Switch it off and press Apply first."
@@ -1268,10 +1433,12 @@ public sealed class Manager
     /// Writes the choices down, together with what another GDIMM (the command line beside the window) changed in the file since
     /// this one last looked. When there was something, _config is another object afterwards: ask GameConfig again.
     /// </summary>
-    void SaveConfig()
+    /// <param name="last">a change that depends on what the file has by now</param>
+    void SaveConfig(Action? last = null)
     {
         using var alone = LockConfig();
         TakeIn();
+        last?.Invoke();
         var text = _config.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
         AtomicFile.WriteAllText(_configFile, text);
         (_known, _knownText) = ((JsonObject)_config.DeepClone(), text);
@@ -1313,7 +1480,7 @@ public sealed class Manager
         }
         catch (JsonException)
         {
-            File.Copy(_configFile, _configFile + ".unreadable", overwrite: true);
+            SafeFile.Copy(_configFile, _configFile + ".unreadable");
             _knownText = text;
             _unreadable = true;
             return false;
@@ -1326,13 +1493,19 @@ public sealed class Manager
     }
 
     /// <summary>One GDIMM at a time reads and writes config.json. It is held for moments; one that can't be had is done without.</summary>
-    FileStream? LockConfig()
+    FileStream? LockConfig() => LockOn(_configFile + ".lock", 50);
+
+    static FileStream? LockOn(string file, int attempts)
     {
-        for (var attempt = 0; attempt < 50; attempt++)
+        for (var attempt = 0; attempt < attempts; attempt++)
         {
-            try { return new FileStream(_configFile + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-            catch (IOException) { Thread.Sleep(20); }
-            catch (UnauthorizedAccessException) { break; }
+            try
+            {
+                if (SafeFile.Look(file) is Thing.Link or Thing.Other) SafeFile.Clear(file);
+                return new FileStream(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException e) when (Records.IsInUse(e)) { Thread.Sleep(20); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { break; }
         }
         return null;
     }
@@ -1418,7 +1591,7 @@ public sealed class Manager
     {
         if (game.Context is null) return;
         var key = game.Game.Key;
-        var applied = Applied(game);
+        var applied = State(game.Context).Applied;      // and not Applied: what isn't known isn't "nothing"
         foreach (var mod in applied)
         {
             // the file that is in the game may have left the list since: then there is nothing to go back to
@@ -1561,10 +1734,15 @@ public sealed class Manager
     {
         var (ctx, key) = (plan.Context, plan.Context.Game.Key);
         var left = (GameConfig(key)["left"] as JsonArray ?? []).OfType<JsonObject>().Where(o => StillLeft(ctx, o)).Select(o => (JsonObject)o.DeepClone()).ToList();
-        foreach (var (path, sha, folder) in plan.Stays.Select(s => (s.File.ToString(), s.Sha, false)).Concat(plan.StaysFolders.Select(d => ("{" + d.Replace(":", "}/"), (string?)null, true))))
+        foreach (var (path, sha, folder, why) in plan.Stays.Select(s => (s.File.ToString(), s.Sha, false, s.Why)).Concat(plan.StaysFolders.Select(d => ("{" + d.Replace(":", "}/"), (string?)null, true, (string?)null))))
         {
             left.RemoveAll(o => o["mod"] is null && o["path"]?.ToString() == path);
-            left.Add(new JsonObject { ["path"] = path, ["sha256"] = sha, ["folder"] = folder });
+            left.Add(new JsonObject { ["path"] = path, ["sha256"] = sha, ["folder"] = folder, ["why"] = why });
+        }
+        foreach (var (path, why) in plan.StaysElsewhere)
+        {
+            left.RemoveAll(o => o["mod"] is null && o["path"]?.ToString() == path);
+            left.Add(new JsonObject { ["path"] = path, ["elsewhere"] = true, ["folder"] = Directory.Exists(path), ["why"] = why });
         }
         // the folders the game loads everything from, for when the mod that names them is off the list
         left.RemoveAll(o => plan.NewApplied.Any(a => a.Id == o["mod"]?.ToString()));
@@ -1581,27 +1759,45 @@ public sealed class Manager
     {
         try
         {
-            var path = ctx.Resolve(TargetPath.Parse(left["path"]!.ToString()));
+            var path = left["elsewhere"] is not null ? left["path"]!.ToString() : ctx.Resolve(TargetPath.Parse(left["path"]!.ToString()));
             if (left["mod"] is not null) return Directory.Exists(path);
+            if (left["elsewhere"] is not null) return SafeFile.Look(path) != Thing.Nothing;
             return left["folder"]?.GetValue<bool>() == true ? Directory.Exists(path) && Directory.EnumerateFileSystemEntries(path).Any()
                 : Hashes.Of(path) is { } now && (left["sha256"]?.ToString() ?? now.Sha) == now.Sha;
         }
-        catch (Exception e) when (e is GdimmException or IOException or UnauthorizedAccessException or InvalidOperationException or NullReferenceException) { return false; }
+        catch (UnauthorizedAccessException) { return left["mod"] is null; }      // it stayed, and nothing says that it is gone
+        catch (Exception e) when (e is GdimmException or IOException or InvalidOperationException or NullReferenceException) { return false; }
     }
 
     /// <summary>What mods that are out of the game have left in it: files that something else wrote to, and folders with other files in them (with a / at the end).</summary>
-    public IReadOnlyList<string> LeftIn(GameInfo game) => LeftIn(game, LooseIn(game));
+    public IReadOnlyList<string> LeftIn(GameInfo game) => [.. LeftIn(game, LooseIn(game)).Select(l => l.Name)];
 
-    IReadOnlyList<string> LeftIn(GameInfo game, LooseFiles? loose)
+    /// <summary>The same, each with its own reason where it has one, and for the others in a sentence why such things stay ("" when there are none).</summary>
+    public (IReadOnlyList<string> Named, string Why) LeftWords(GameInfo game) => LeftWords(LeftIn(game, LooseIn(game)));
+
+    static (IReadOnlyList<string> Named, string Why) LeftWords(IReadOnlyList<Leftover> left)
+    {
+        var (file, folder) = (left.Any(l => l is { Why: null, Folder: false }), left.Any(l => l is { Why: null, Folder: true }));
+        return ([.. left.Select(l => l.Why is { Length: > 0 } why ? $"{l.Name} ({why})" : l.Name)],
+            file ? "A file stays when it was changed after a mod had put it there" + (folder ? ", and a folder when there are other files in it." : ".") : folder ? "A folder stays when there are other files in it." : "");
+    }
+
+    /// <param name="Why">null: a file was changed since, or a folder has other files in it. "": an older manager didn't write it down</param>
+    sealed record Leftover(string Name, bool Folder, string? Why);
+
+    IReadOnlyList<Leftover> LeftIn(GameInfo game, LooseFiles? loose)
     {
         if (game.Context is not { } ctx) return [];
-        var all = (GameConfig(game.Game.Key)["left"] as JsonArray ?? []).OfType<JsonObject>().Where(o => o["mod"] is null && StillLeft(ctx, o)).ToList();
-        string[] Paths(bool folders) => [.. all.Where(o => o["folder"]?.GetValue<bool>() == true == folders).Select(o => o["path"]!.ToString()).Order(StringComparer.Ordinal)];
-        var (files, dirs) = (Paths(false), Paths(true).Select(d => d + "/").ToList());
+        var all = (GameConfig(game.Game.Key)["left"] as JsonArray ?? []).OfType<JsonObject>().Where(o => o["mod"] is null && StillLeft(ctx, o)).Select(o =>
+        {
+            var (folder, elsewhere, why) = (o["folder"]?.GetValue<bool>() == true, o["elsewhere"] is not null, o["why"]?.ToString());
+            return new Leftover(o["path"]!.ToString() + (!folder ? "" : elsewhere ? Path.DirectorySeparatorChar : "/"), folder, why == Moved.ChangedSince ? null : why ?? (elsewhere ? "" : null));
+        }).OrderBy(l => l.Name, StringComparer.Ordinal).ToList();
+        var (files, dirs) = (all.Where(l => !l.Folder).ToList(), all.Where(l => l.Folder).ToList());
         // a folder is named when it says something that isn't said yet
-        dirs.RemoveAll(d => dirs.Any(o => o != d && d.StartsWith(o, StringComparison.OrdinalIgnoreCase)) || files.Any(f => f.StartsWith(d, StringComparison.OrdinalIgnoreCase)) ||
-            loose?.Files.Any(f => f.Folder.Combine(f.Name).ToString().StartsWith(d, StringComparison.OrdinalIgnoreCase)) == true);
-        return [.. files.Concat(dirs).Select(p => p.Replace("{game}/", "", StringComparison.Ordinal))];
+        dirs.RemoveAll(d => dirs.Any(o => o != d && d.Name.StartsWith(o.Name, StringComparison.OrdinalIgnoreCase)) || files.Any(f => f.Name.StartsWith(d.Name, StringComparison.OrdinalIgnoreCase)) ||
+            loose?.Files.Any(f => f.Folder.Combine(f.Name).ToString().StartsWith(d.Name, StringComparison.OrdinalIgnoreCase)) == true);
+        return [.. files.Concat(dirs).Select(l => l with { Name = l.Name.Replace("{game}/", "", StringComparison.Ordinal) })];
     }
 
     /// <summary>For when no mod is in the game: whether it is the normal game, and if not, what stays of the mods.</summary>
@@ -1612,8 +1808,9 @@ public sealed class Manager
         if (left.Count == 0 && loose is not null) return $"No mods are in {game.Game.Name} now, but it isn't quite the normal game: {loose.Text}";
         if (left.Count == 0) return held ? $"No mods are in {game.Game.Name} now." : $"{game.Game.Name} is the normal game again.";
         const int named = 4;
-        return $"No mods are in {game.Game.Name} now, but {(left.Count == 1 ? "1 thing" : $"{left.Count} things")} of theirs {(left.Count == 1 ? "stays" : "stay")}: {string.Join(", ", left.Take(named))}{(left.Count > named ? $" and {left.Count - named} more" : "")}. " +
-               "A file stays when it was changed after a mod had put it there, and a folder when there are other files in it." + (loose is null ? "" : " " + loose.Text);
+        var (names, why) = LeftWords(left);
+        return $"No mods are in {game.Game.Name} now, but {(left.Count == 1 ? "1 thing" : $"{left.Count} things")} of theirs {(left.Count == 1 ? "stays" : "stay")}: {string.Join(", ", names.Take(named))}{(left.Count > named ? $" and {left.Count - named} more" : "")}." +
+               (why.Length > 0 ? " " + why : "") + (loose is null ? "" : " " + loose.Text);
     }
 
     /// <summary>Files in the folders the game loads everything from that no mod here brought; null when there are none, or no mod names such a folder.</summary>
@@ -1746,6 +1943,29 @@ public sealed class Manager
     /// <summary>The mods that RankOver would put this one above besides those named, with their names: see Ranking.Passed.</summary>
     public IReadOnlyList<string> AlsoAbove(string gameKey, string winner, IReadOnlyList<string> losers) =>
         [.. Core.Ranking.Passed(Ranking(gameKey), winner, losers).Select(id => ModsFor(gameKey).FirstOrDefault(p => p.Manifest.Id == id)?.Manifest.Name ?? id)];
+
+    /// <summary>The mods that are on, aren't ranked, and that the game loads in an order: they can be ranked though they never bring the same thing as another.</summary>
+    public IReadOnlyList<ModInfo> Rankable(GameInfo game)
+    {
+        if (game.Context is not { } ctx) return [];
+        var ranked = Ranking(game.Game.Key);
+        return [.. Mods(game).Where(m => m.Enabled && m.Held is null && !ranked.Contains(m.Id) &&
+            m.Manifest.Install.Any(op => op is LinesOp or CopyOp { Order: not null } && Planner.Holds(op.When, ctx, EnabledMod.Of(m.Package, m.Settings))))
+            .OrderBy(m => m.Manifest.Name, StringComparer.OrdinalIgnoreCase)];
+    }
+
+    /// <summary>Puts a mod into the ranking where it stands now in the order of the mods that are on, so that this alone changes nothing.</summary>
+    public void Rank(GameInfo game, string modId)
+    {
+        var key = game.Game.Key;
+        if (ModsFor(key).All(p => p.Manifest.Id != modId)) throw new GdimmException($"There is no mod '{modId}' in the list.");
+        var ids = Ranking(key).ToList();
+        if (ids.Contains(modId)) return;
+        var on = new LoadOrder(EnabledMods(key), ids).Show([]).Mods.Select(m => m.ModId).ToList();      // the last one is the strongest
+        var at = ids.FindIndex(id => on.IndexOf(id) is >= 0 and var its && its < on.IndexOf(modId));
+        ids.Insert(at < 0 ? ids.Count : at, modId);
+        SetRanking(key, ids);
+    }
 
     /// <summary>Moves a ranked mod one place up or down. At the end of the list it stays where it is.</summary>
     public void MoveRanked(string gameKey, string modId, bool up)
@@ -2115,6 +2335,7 @@ public sealed class Manager
             state = State(ctx);
             allOff = Plan(game, allOff: true);
         }
+        catch (RecordUndecided e) when (!e.Unreadable) { throw; }      // whose it is, and what it is, comes first
         catch (GdimmException) { }
         // the records are good, and what they say about the other prefix is nowhere else: they can't go out with the rest
         if (state is not null && Planner.InOtherPrefix(ctx, state) is { } elsewhere) throw new GdimmException(elsewhere);
@@ -2203,7 +2424,8 @@ public sealed class Manager
         };
     }
 
-    public GameState State(GameContext ctx) => GameState.Load(ctx, Hashes);
+    /// <summary>What is in a game. Throws RecordUndecided when that isn't this home's to say before the player has decided (RecordToDecide).</summary>
+    public GameState State(GameContext ctx) => GameState.Load(ctx, Hashes, Key);
 
     /// <summary>The mods in the game, to show. None when the game's records can't be read; Plan says so then.</summary>
     public IReadOnlyList<AppliedMod> Applied(GameInfo game)
@@ -2244,7 +2466,14 @@ public sealed class Manager
     {
         var ctx = game.Context ?? throw new GdimmException(game.WhyNot);
         LookAgain();      // a plugin that the command line has switched off meanwhile must not be asked for anything
-        var state = State(ctx);
+        GameState state;
+        try { state = State(ctx); }
+        catch (RecordUndecided e) when (!e.Unreadable)
+        {
+            var undecided = new Plan { Context = ctx, SetAsideDir = SetAsideOf(game.Game.Key) };
+            undecided.Problems.Add(new Problem(Severity.Blocking, e.Message, [], ProblemKind.Record));
+            return undecided;
+        }
         // a held mod counts as not in the game. With allOff that is worked out too: the switches stay on, and Apply takes the records away that show it
         var held = FindHeld(ctx, state, out var leftAlone);
         List<EnabledMod> enabled = allOff ? [] : [.. EnabledMods(game.Game.Key).Where(m => held.All(h => h.Id != m.Id))];
@@ -2272,6 +2501,7 @@ public sealed class Manager
     /// another thread than the one its settings are changed on</param>
     public void Apply(Plan plan, Action<string>? progress = null, bool holdsLater = false)
     {
+        KeepsKey();
         var state = State(plan.Context);
         // made from other records than the game has now: another GDIMM has applied in between, and what this plan takes
         // for the game's own files and for its saved originals isn't true any more
@@ -2283,10 +2513,11 @@ public sealed class Manager
             Applier.Execute(plan, state, Hashes, progress);
             if (!plan.NothingToDo && !holdsLater) KeepHeld(plan, whole: true);
         }
-        catch (GdimmException) when (!holdsLater && plan.Held.Count + plan.HeldOff.Count > 0 && RecordsChanged(plan))
+        catch (GdimmException) when (!holdsLater && plan.Held.Count + plan.HeldOff.Count > 0)
         {
-            // it stopped halfway, and what showed that the update changed a file can be off the record already
-            KeepHeld(plan, whole: false);
+            // it stopped halfway, and what showed that the update changed a file can be off the record already.
+            // (Asked in here and not in the "when": that is worked out while the Apply still has its journal open)
+            if (RecordsChanged(plan)) KeepHeld(plan, whole: false);
             throw;
         }
         finally { _applying = false; }
@@ -2306,12 +2537,23 @@ public sealed class Manager
     /// <summary>In a pretend setup: what is pretend and what isn't, in one line (Pretend.Line). Else null.</summary>
     public string? PretendLine() => Pretend.Steam is null ? null : Pretend.Line([.. Games().Where(g => ChosenDir(g.Game.Key) is not null).Select(g => (g.Game.Name, ChosenDir(g.Game.Key)!))]);
 
-    /// <summary>The originals of a game that were kept for the player because nothing put them back, and the folders they are in.</summary>
+    /// <summary>The files of a game that were kept for the player (originals that nothing put back, and files of mods that were changed), and the folders they are in.</summary>
     public (IReadOnlyList<string> Files, IReadOnlyList<string> Folders) KeptFor(string gameKey)
     {
         // a game that was joined with another has what was kept under its old id, too
         var found = JoinedTo(gameKey).Prepend(Canon(gameKey)).Select(SetAsideOf).Distinct().Select(folder => (Folder: folder, Files: SetAside.In(folder))).Where(f => f.Files.Count > 0).ToList();
         return ([.. found.SelectMany(f => f.Files)], [.. found.Select(f => f.Folder)]);
+    }
+
+    /// <summary>What is kept for the player, how much of it and where: a sentence for each of the two kinds, without its full stop.</summary>
+    public IEnumerable<string> KeptWords(string gameKey)
+    {
+        var all = KeptFor(gameKey).Folders.SelectMany(folder => SetAside.In(folder).Select(file => (Folder: folder, Changed: SetAside.IsChanged(folder, file)))).ToList();
+        string In(bool changed) => string.Join(" and ", all.Where(f => f.Changed == changed).Select(f => f.Folder).Distinct());
+        if (all.Count(f => !f.Changed) is > 0 and var before)
+            yield return $"{(before == 1 ? "1 file that was" : $"{before} files that were")} in the game before the mods, and that nothing put back, {(before == 1 ? "is" : "are")} kept for you in {In(false)}";
+        if (all.Count(f => f.Changed) is > 0 and var changed)
+            yield return $"{(changed == 1 ? "1 file of a mod that was changed after it went in is" : $"{changed} files of mods that were changed after they went in are")} kept for you in {In(true)}";
     }
 
     public string Report(GameInfo game)

@@ -19,6 +19,15 @@ static class Program
                                                --yes it adds mods; a plugin is a program, and needs --trust-plugins as well
                                                A file that isn't signed as the version you have is asked about too, and so is
                                                one with the same id from somebody else; with --yes it needs --trust-key-change
+          gdimm-cli import FILE|URL --game GAME   add an ordinary .zip that was made for something else. Shows where its files would
+                                               go and what is in it, and asks first. URL: a link to a .zip. With --dry-run it
+                                               only shows it, and the mod.json it would get
+          gdimm-cli import FILE --into FOLDER  the zip's files go into this folder, like "{game}/Mods"; with --without-outer not the
+                                               one folder that they are all in. --rule KIND: as the loader mod for that kind says,
+                                               or "mirror", like the game's own folder
+          gdimm-cli import FILE --name NAME --version VERSION --id ID   when the zip doesn't say it, or wrongly
+          gdimm-cli import FILE --only-me      friends needn't have it. --without-needs: don't ask for the mods it names.
+                                               --large: take a zip that is over the limits
           gdimm-cli updates [--install]        look for newer versions of your mods and plugins; with --install, get them
                                                (mods only: a plugin's newer version needs --trust-plugins as well, and one
                                                that isn't signed as the version you have needs --trust-key-change)
@@ -40,6 +49,12 @@ static class Program
           gdimm-cli play GAME                  start the game, the way its mods need it. With --dry-run it only shows what would
                                                be started: the program, each argument and each variable on a line of its own
           gdimm-cli status GAME                what is in the game now, and its fingerprint
+          gdimm-cli record GAME                when a game's folder has a record of mods from another GDIMM: what that record says.
+                                               It only reads, and nothing is done with the game before you have chosen
+          gdimm-cli record GAME use            the record is yours: use it. Shows first which files outside the game's folder that
+                                               lets GDIMM write, and asks
+          gdimm-cli record GAME put-away       it came from somebody else, or can't be used: move it out of the game's folder.
+                                               The game is taken as it is then
           gdimm-cli compare GAME [FILE]        compare with a friend's status (pasted, or from a file). With only their
                                                fingerprint it says whether it is the same, and not what differs
           gdimm-cli option GAME ID [NAME [VALUE]]   a mod's settings; VALUE "default" resets one
@@ -47,12 +62,15 @@ static class Program
                                                ones differently, and what it decides now
           gdimm-cli rank GAME ID over ID...    the first one wins over the second, and over any more that are named
           gdimm-cli rank GAME ID up|down|off   move a mod in the priority, or take it out of it
+          gdimm-cli order GAME                 the order in which the game is given the mods that are on, and why
           gdimm-cli anyway GAME ID             put a mod back in that is held since a game update changed files it replaces
           gdimm-cli versions GAME ID           the versions of a mod you have, their size, and which are kept and why
           gdimm-cli use GAME ID VERSION        go back (or forward) to another version of a mod, and apply
           gdimm-cli keep GAME ID VERSION [off]   pin a version: it is kept whatever the limit for older versions; "off" unpins it
           gdimm-cli limit [none|250MB|500MB|1GB|5GB|all]   how much room each mod's older versions may take. The version in
                                                use, the newest, the one before it and pinned ones are always kept
+          gdimm-cli thunderstore [on|off]      whether "import" takes the address of a mod's page on thunderstore.io, and "updates"
+                                               asks there for newer versions of what came from one. Off unless you switch it on
           gdimm-cli cleanup [GAME]             delete the older versions that are over the limit now. Shows them and asks first
           gdimm-cli remove GAME ID [VERSION]   take a mod out of the list: all of it, or one version
           gdimm-cli plugins                    the plugins that are added, and which are switched off
@@ -102,6 +120,7 @@ static class Program
     static readonly Dictionary<string, string> Options = new()
     {
         ["add"] = "--trust-plugins --trust-key-change",
+        ["import"] = "--game= --into= --rule= --name= --version= --id= --without-outer --only-me --without-needs --large --trust-key-change",
         ["updates"] = "--install --trust-plugins --trust-key-change",
         ["off"] = "--with-dependants",
         ["revert"] = "--put-back --verify",
@@ -223,6 +242,12 @@ static class Program
                     }
                     return _leftOut ? Math.Max(code, 1) : code;
                 }
+                case "thunderstore":
+                    if (args is not ([] or ["on" or "off"])) throw new GdimmException("usage: gdimm-cli thunderstore [on|off]");
+                    if (args.Count > 0 && !_dryRun) manager.SetOption("thunderstore", args[0] == "on" ? "true" : "false");
+                    Console.WriteLine($"Pages on thunderstore.io are {(manager.AsksThunderstore ? "" : "not ")}looked up.");
+                    return 0;
+                case "import": return ImportZip(manager, args).GetAwaiter().GetResult();
                 case "list": return List(manager, args);
                 case "plugins":
                     if (args.Count > 0) return SwitchPlugins(manager, args);
@@ -236,10 +261,12 @@ static class Program
                 case "on" or "off" or "set" or "alloff" or "apply": return Switch(manager, command, args);
                 case "revert": return RevertGame(manager, args, Flag(args, "--put-back"), Flag(args, "--verify"));
                 case "status": return Status(manager, args);
+                case "record": return Record(manager, args);
                 case "play": return Play(manager, args);
                 case "compare": return Compare(manager, args);
                 case "option": return Option(manager, args);
                 case "rank": return Rank(manager, args);
+                case "order": return Order(manager, args);
                 case "anyway": return Anyway(manager, args);
                 case "remove":
                     Need(args, 2, "remove GAME ID [VERSION]");
@@ -479,7 +506,7 @@ static class Program
         if (!plan.CanApply)
         {
             Console.Error.WriteLine("Can't apply. Nothing was changed.\n");
-            Console.Error.Write(PlanReport.Problems(plan) + HowToSettle(game, plan) + HowToLift(game, plan));
+            Console.Error.Write(PlanReport.Problems(plan) + HowToSettle(game, plan) + HowToLift(game, plan) + (manager.RecordToDecide(game) is { } record ? HowToDecide(game, record) : ""));
             return 2;
         }
         if (!_dryRun) manager.NoteUpdate(plan);
@@ -505,7 +532,8 @@ static class Program
         var applied = manager.State(plan.Context).Applied;
         Console.WriteLine(applied.Count == 0 ? "Done. " + manager.WithoutMods(game, held: plan.Held.Count > 0) : "Done.");
         foreach (var line in Fingerprints(applied)) Console.WriteLine(line);
-        foreach (var file in plan.Kept) Console.WriteLine("Kept what was there before the mods: " + file);
+        foreach (var file in plan.KeptWords) Console.WriteLine("Kept for you: " + file);
+        foreach (var stays in plan.NotTakenOut) Console.WriteLine(stays + ".");
         foreach (var words in manager.FirstWords(manager.Game(game.Game.Key), before)) Console.WriteLine(words);
         Console.Write(HowToLift(game, plan));
         return 0;
@@ -574,7 +602,7 @@ static class Program
             return chosen;
         }
 
-        var found = await FromAddress.Look(address);
+        var found = await FromAddress.Look(address, thunderstore: manager.AsksThunderstore);
         var asked = found.Files.Count > 1 || found.Files[0].Described;
         var chosen = asked ? Choose(found.Files) : found.Files;
         if (_dryRun && chosen.All(c => c.Described) || chosen.Count == 0)
@@ -597,15 +625,103 @@ static class Program
         return code;
     }
 
+    /// <summary>Makes a mod of an ordinary zip and adds it, after showing what it is and where it goes.</summary>
+    static async Task<int> ImportZip(Manager manager, List<string> args)
+    {
+        var (gameName, into, rule, trustKeys) = (Take(args, "--game"), Take(args, "--into"), Take(args, "--rule"), Flag(args, "--trust-key-change"));
+        if (into is not null && rule is not null) throw new GdimmException("--into names a folder and --rule a layout: say one of them.");
+        if (into is not null && !into.StartsWith('{')) throw new GdimmException($"--into {into}: begin with the folder it is in, like \"{{game}}/Mods\"");
+        var choices = new ImportChoices
+        {
+            Way = into ?? rule, Name = Take(args, "--name"), Version = Take(args, "--version"), Id = Take(args, "--id"),
+            WithoutOuter = Flag(args, "--without-outer"), OnlyMe = Flag(args, "--only-me"), WithoutNeeds = Flag(args, "--without-needs"),
+        };
+        var large = Flag(args, "--large");
+        Need(args, 1, "import FILE|URL --game GAME [--into \"{game}/FOLDER\"] [--name NAME] [--version VERSION]");
+        using var place = new FromAddress.Landing(manager.DownloadsDir);
+        var (file, name, again) = (args[0], Path.GetFileName(args[0]), (string?)null);
+        var fetched = FromAddress.IsAddress(args[0]);
+        if (fetched)
+        {
+            var found = await FromAddress.Look(args[0], thunderstore: manager.AsksThunderstore);
+            if (found.Files is not [{ Kind: "zip" } zipThere]) throw new GdimmException($"What is at that address isn't an ordinary zip: gdimm-cli add {args[0]}");
+            Console.WriteLine($"Downloading {zipThere.Name} from {zipThere.Where}…");
+            var (here, problems) = await FromAddress.Get(found.Files, place, imports: true);
+            if (problems.Count > 0) throw new GdimmException(problems[0]);
+            if (here is not [{ Kind: "import" } item]) throw new GdimmException($"That zip has mods or plugins for GDIMM in it, and needs no import: gdimm-cli add {args[0]}");
+            (file, name, again) = (item.File!, item.Name, found.Again);
+            choices = choices with { From = item.Package };
+        }
+        else if (!File.Exists(file)) throw new GdimmException($"{file}: no such file");
+        else if (!ForeignZip.Is(file))
+        {
+            // a mod of ours, or a zip of them
+            if (_dryRun) throw new GdimmException($"{name} is for GDIMM already, and needs no import: gdimm-cli inspect, gdimm-cli add");
+            foreach (var result in Add(manager, file, trustKeys, ask: !_yes)) Console.WriteLine(result.Message);
+            return _leftOut ? 1 : 0;
+        }
+        var game = gameName is not null ? manager.FindGame(gameName) : (choices.From is { } package ? Import.GameFor(manager, package) : null)
+            ?? throw new GdimmException($"A zip doesn't say which game it is for. Say it with --game: {(manager.Games() is { Count: > 0 } games ? string.Join(", ", games.Select(g => g.Game.Name)) : "but there is no game in the list yet; add a mod for it first, such as its loader")}.");
+        var zip = ForeignZip.Open(file, name, large);
+        var import = new Import(manager, game, zip, choices);
+        if (!_yes && !_dryRun)
+        {
+            // where the zip itself says it, it is right
+            if (zip.Described is null && choices.Name is null && Asked($"Name [{import.Name}]: ") is { Length: > 0 } called) choices = choices with { Name = called };
+            if (zip.Described?.Version is null && choices.Version is null && Asked($"Version{(import.Version is { } v ? $" [{v}]" : "")}: ") is { Length: > 0 } version) choices = choices with { Version = version };
+            import = new Import(manager, game, zip, choices);
+        }
+        if (import.Way is null)
+        {
+            var (inZip, inGame) = import.ToChoose();
+            Console.WriteLine($"{(import.Ways.Count > 1 ? $"Several mods say where such a zip goes: choose with --rule {string.Join(" or --rule ", import.Ways.Select(w => w.Id))}." : $"Nothing says where the files of {Manifest.Clean(name)} go.")}\n\nIn the zip:\n  {string.Join("\n  ", inZip)}\n\nFolders of {game.Game.Name}:\n  {string.Join("\n  ", inGame)}\n");
+            if (!_yes && !_dryRun && Asked("Put it into which folder? (nothing: stop) ") is { Length: > 0 } folder) import = new Import(manager, game, zip, choices = choices with { Way = folder });
+            if (import.Way is null)
+            {
+                Console.Error.WriteLine("Not added. Say the folder with --into, like --into \"{game}/Mods\".");
+                return 1;
+            }
+        }
+        Console.Write(import.Text());
+        if (_dryRun)
+        {
+            if (import.Problem is not null) Console.WriteLine("It can't be added like this: " + import.Problem);
+            Console.WriteLine($"\nmod.json:\n{import.ManifestText()}\nNothing was added (--dry-run).");
+            return import.Problem is null ? 0 : 1;
+        }
+        if (import.Problem is not null) throw new GdimmException(import.Problem);
+        if (!Agreed("Add it?"))
+        {
+            Console.WriteLine("Nothing was added.");
+            return 0;
+        }
+        foreach (var result in Add(manager, import.Make(place.Dir), trustKeys, ask: !_yes))
+            Console.WriteLine(result.Message + (fetched && manager.RememberSource(result, again) is { } once ? " " + once : ""));
+        return _leftOut ? 1 : 0;
+    }
+
+    static string? Asked(string question)
+    {
+        Console.Write(question);
+        return Console.ReadLine()?.Trim();
+    }
+
     static int CheckUpdates(Manager manager, bool install, bool trustPlugins, bool trustKeys)
     {
-        var (found, problems) = Updates.Check(manager.NewestOfEach(), manager.Plugins(), manager.SourceOf).GetAwaiter().GetResult();
+        var (found, problems) = Updates.Check(manager.NewestOfEach(), manager.Plugins(), manager.SourceOf, manager.AsksThunderstore).GetAwaiter().GetResult();
         foreach (var problem in problems) Console.Error.WriteLine("note: " + problem);
         if (found.Count == 0) Console.WriteLine("Nothing newer than what you have.");
         foreach (var item in found)
         {
             Console.WriteLine($"{item.Name}: {item.Current} → {item.Version}   ({item.GameName})");
             if (!install) continue;
+            if (item.ImportFrom is { } again)
+            {
+                // what is in it, and where that goes, is looked at anew each time
+                Console.WriteLine($"  Not installed: it was imported. Look at the new version with  gdimm-cli import {again} --game {Quoted(item.GameName)}");
+                _leftOut = true;
+                continue;
+            }
             if (item.Kind == "plugin" && !trustPlugins)
             {
                 // a plugin is a program: a newer one is as much a decision as the first was
@@ -716,6 +832,11 @@ static class Program
         if (manager.PretendLine() is { } pretend) Console.WriteLine("note: " + pretend);
         Console.WriteLine($"{ctx.GameDir}  [{ctx.Platform}{(ctx.BuildId is { Length: > 0 } b ? ", build " + b : "")}]");
         if (ctx.Platform == "proton") Console.WriteLine("prefix: " + (ctx.PrefixDir ?? "not known (gdimm-cli prefix GAME DIR)"));
+        if (manager.RecordToDecide(game) is { } record)
+        {
+            Console.Write($"\n{record.Message}\n" + HowToDecide(game, record));
+            return 0;
+        }
         Console.Write(manager.Report(game));
         var plan = manager.Plan(game);
         if (!_dryRun) manager.NoteUpdate(plan);
@@ -726,9 +847,57 @@ static class Program
         if (state.Files.Count > 0) Console.WriteLine($"{state.Files.Count} file{(state.Files.Count == 1 ? "" : "s")} changed in the game; {state.Files.Values.Count(f => f.Original is not null)} original{(state.Files.Values.Count(f => f.Original is not null) == 1 ? "" : "s")} saved in .gdimm");
         Console.Write(HowStarted(args[0], manager.LaunchOf(game)));
         if (state.Applied.Count == 0 && manager.LeftIn(game) is { Count: > 0 }) Console.WriteLine(manager.WithoutMods(game, held: false));
-        if (manager.KeptFor(game.Game.Key) is { Files.Count: > 0 } kept)
-            Console.WriteLine($"{kept.Files.Count} file{(kept.Files.Count == 1 ? "" : "s")} that {(kept.Files.Count == 1 ? "was" : "were")} in the game before the mods, and that nothing put back, {(kept.Files.Count == 1 ? "is" : "are")} kept for you in {string.Join(" and ", kept.Folders)}");
+        foreach (var kept in manager.KeptWords(game.Game.Key)) Console.WriteLine(kept);
         Console.Write(HowToLift(game, plan));
+        return 0;
+    }
+
+    /// <summary>The commands that answer what to do with a record that isn't this manager's.</summary>
+    static string HowToDecide(GameInfo game, RecordClaims record)
+    {
+        var name = game.Game.SteamAppId?.ToString() ?? game.Game.Key;
+        return $"\n  gdimm-cli record {name}            what the record says\n" + (record.CanUse ? $"  gdimm-cli record {name} use        it is yours: use it\n" : "") + $"  gdimm-cli record {name} put-away   move it out of the game's folder\n";
+    }
+
+    static int Record(Manager manager, List<string> args)
+    {
+        const string usage = "record GAME [use|put-away]";
+        Need(args, 1, usage);
+        if (args.Count > 2 || args.Count == 2 && args[1] is not ("use" or "put-away")) throw new GdimmException("usage: gdimm-cli " + usage);
+        var game = manager.FindGame(args[0]);
+        if (game.Context is null) throw new GdimmException(game.WhyNot);
+        var record = manager.RecordToDecide(game);
+        if (record is null && !(args is [_, "put-away"] && manager.CanPutRecordAway(game)))
+        {
+            Console.WriteLine($"There is nothing to decide for {game.Game.Name}: {(manager.State(game.Context).IsEmpty ? "its folder has no record of mods" : "the record in its folder is this manager's own")}.");
+            return 0;
+        }
+        if (args.Count == 1)
+        {
+            if (record!.CanUse) Console.WriteLine(record.Message + "\n");
+            Console.Write(record.Text() + HowToDecide(game, record));
+            return 0;
+        }
+        if (args[1] == "use")
+        {
+            if (!record!.CanUse) throw new GdimmException(record.Message);
+            Console.WriteLine(record.Text());
+            if (_dryRun || !Agreed("Use this record?"))
+            {
+                Console.WriteLine("Nothing was changed.");
+                return 0;
+            }
+            manager.UseRecord(game, record);
+            Console.WriteLine($"The record is this manager's own now. gdimm-cli status {Quoted(args[0])} shows what is in the game.");
+            return 0;
+        }
+        Console.WriteLine($"The record is moved out of the game's folder, and the game is taken as it is now. {Manager.AwayMeansFor(game)}");
+        if (_dryRun || !Agreed("Put it away?"))
+        {
+            Console.WriteLine("Nothing was changed.");
+            return 0;
+        }
+        Console.WriteLine("The record is in " + manager.PutRecordAway(game));
         return 0;
     }
 
@@ -867,6 +1036,35 @@ static class Program
         if (plan.Settled.Count == 0 && open.Count == 0)
             Console.WriteLine(plan.CanApply ? "The mods that are on bring nothing that it has to decide now." : "There is nothing now that it can decide. What is in the way of the mods: gdimm-cli status " + args[0]);
         Console.Write(HowToSettle(game, plan));
+        if (plan is { CanApply: true, NothingToDo: false }) Console.WriteLine("Not applied yet: gdimm-cli apply " + Quoted(args[0]));
+        return 0;
+    }
+
+    static int Order(Manager manager, List<string> args)
+    {
+        Need(args, 1, "order GAME");
+        var game = manager.FindGame(args[0]);
+        var plan = manager.Plan(game);
+        var order = plan.Order;
+        if (order.Mods.Count == 0)
+        {
+            Console.WriteLine($"No mod of {game.Game.Name} is on.");
+            return 0;
+        }
+        Console.WriteLine($"The order of the mods of {game.Game.Name} that are on. Each is loaded after the ones above it, and goes over them:");
+        for (var i = 0; i < order.Mods.Count; i++)
+        {
+            var mod = order.Mods[i];
+            Console.WriteLine($"  {i + 1,3}. {mod.ModId,-28} {mod.Name}{(mod.Why is null ? "" : $"   ({mod.Why})")}");
+        }
+        foreach (var overruled in order.Overruled) Console.WriteLine("  Not as you ranked them: " + overruled);
+        foreach (var problem in plan.Blocking) Console.WriteLine("  In the way: " + problem.Message);
+        Console.WriteLine(order.Written.Count == 0 ? "\nThe game is told nothing of it: no two of these mods add lines to one list, and none has files that are named by an order." : "\nWhere the game reads it:");
+        foreach (var written in order.Written)
+            Console.WriteLine(written.LastWins is { } last
+                ? $"  file names, '{written.What}' (the {(last ? "last" : "first")} one wins): {string.Join(", ", written.Mods.Select(m => $"{m.Number} {m.Name}"))}"
+                : $"  lines in {written.What}: {(written.Arranged ? "you or the game have put them into an order of their own, and it stays. New ones go to the end. GDIMM's would be " : "")}{string.Join(", ", written.Mods.Select(m => m.Name))}");
+        if (order.Mods.Any(m => m is { Settled: false })) Console.WriteLine($"\nWhere nothing says which of two comes first, you can: gdimm-cli rank {Quoted(args[0])} ID over ID");
         if (plan is { CanApply: true, NothingToDo: false }) Console.WriteLine("Not applied yet: gdimm-cli apply " + Quoted(args[0]));
         return 0;
     }
@@ -1247,6 +1445,7 @@ static class Program
         Console.WriteLine($"for {m.Game.Name} ({m.Game.Key}; found by {string.Join(" or ", m.Game.Probe)})");
         if (m.Game.LookIn.Count > 0) Console.WriteLine($"looked for in {string.Join(", ", m.Game.LookIn.Select(GameHints.Shown))}");
         if (m.MadeFor is { } madeFor) Console.WriteLine("made for the game's version " + madeFor);
+        foreach (var rules in m.Imports) Console.WriteLine($"players can import ordinary zips for {rules.Kind}: {string.Join(", ", rules.Rules.Select(r => $"{string.Join(" ", r.From)} → {r.To}"))}");
         if (m.LoadsFrom.Count > 0) Console.WriteLine("the game loads everything from " + string.Join(", ", m.LoadsFrom.Select(l => l.In + (l.Only.Count > 0 ? $" ({string.Join(", ", l.Only)})" : ""))));
         if (m.Authors.Count > 0) Console.WriteLine("by " + string.Join(", ", m.Authors));
         if (m.Homepage is { Length: > 0 } homepage) Console.WriteLine("homepage: " + Manifest.Clean(homepage));
@@ -1262,6 +1461,10 @@ static class Program
         if (m.RequiresPlugins.Count > 0) Console.WriteLine("needs the plugin: " + string.Join(", ", m.RequiresPlugins.Select(r => r.Id + (r.Range is null ? "" : " " + r.Range))));
         if (m.Conflicts.Count > 0) Console.WriteLine("not together with: " + string.Join(", ", m.Conflicts));
         if (m.Overrides.Count > 0) Console.WriteLine("wins over: " + string.Join(", ", m.Overrides));
+        if (m.LoadAfter.Count > 0) Console.WriteLine("loaded after, when they are on: " + string.Join(", ", m.LoadAfter));
+        if (m.LoadBefore.Count > 0) Console.WriteLine("loaded before, when they are on: " + string.Join(", ", m.LoadBefore));
+        foreach (var (name, rules) in m.Orders)
+            Console.WriteLine($"the order '{name}': the {(rules.LastWins ?? OrderRules.UsuallyLastWins ? "last" : "first")} file by name wins, {rules.Width ?? OrderRules.UsualWidth} digits");
         if (m.Settings.Count > 0) Console.WriteLine("settings: " + string.Join(", ", m.Settings.Select(s => $"{s.Id} ({s.Type.ToString().ToLowerInvariant()}, default {s.Default}{(s.Personal ? ", personal" : "")})")));
         if (m.AfterInstall is { Length: > 0 } after) Console.WriteLine("says once it is in the game: " + after);
         foreach (var (kind, picture) in package.Art) Console.WriteLine(ArtLine(kind, picture.Path, package.ReadFile(picture.Path)));
@@ -1275,7 +1478,7 @@ static class Program
             }.Where(x => x is not null)) + "]";
             Console.WriteLine("  " + op switch
             {
-                CopyOp c => $"copy {c.From} → {c.To}  ({package.Expand(c.From).Count()} file(s){(c.Mode == CopyMode.Replace ? "" : ", " + c.Mode.ToString().ToLowerInvariant())}{(c.Executable ? ", executable" : "")}{Expecting(c.Expect)})",
+                CopyOp c => $"copy {c.From} → {c.To}  ({package.Expand(c.From).Count()} file(s){(c.Mode == CopyMode.Replace ? "" : ", " + c.Mode.ToString().ToLowerInvariant())}{(c.Executable ? ", executable" : "")}{Expecting(c.Expect)}{(c.Order is null ? "" : $", {{order}} is its number in '{c.Order}'")})",
                 RemoveOp r => $"remove {r.File}{(r.Expect.Count > 0 ? $"  ({Expecting(r.Expect)[2..]})" : "")}",
                 PatchOp p => $"patch {p.File}  ({p.Bytes.Count + p.Find.Count} change(s))",
                 DeltaOp d => $"delta {d.File}  ({string.Join("; ", d.Patches.Select(p => $"{p}, {package.Files[p].Size} bytes"))})",

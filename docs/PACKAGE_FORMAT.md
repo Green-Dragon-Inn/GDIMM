@@ -113,6 +113,32 @@ entry with its own `overrides` ("mine contains theirs") comes before both. Two m
 other are a conflict like any other. A manager from before 0.8.0 doesn't know the key and refuses the
 two mods, so add `"min_manager": "0.8.0"`.
 
+### Loaded after another mod: `load_after`, `load_before`
+
+```json
+"load_after": ["big.overhaul"], "load_before": ["some.patch"], "min_manager": "0.9.5"
+```
+
+If both are on, this mod is loaded after (or before) that one. It switches nothing on, and a mod that
+isn't there is no problem. It matters where the game goes by an order: the lines of a `lines` step, and
+files with a number in their name (`order` in a copy step). Loaded later means: has the last word. What
+a mod `requires` is always loaded before it. Mods that each want to be after the other can't be on
+together. The player's ranking decides only what the mods leave open. Both keys, and `orders`, count in
+the build id: for a mod that has one of them it is the first 8 digits of the SHA-256 of this text, each
+line ended by a line feed, with only the keys that aren't empty: `gdimm-order-1`,
+`content=<content hash>`, `load_after=<JSON>`, `load_before=<JSON>`, `orders=<JSON>`.
+
+### What holds for an order: `orders`
+
+```json
+"orders": { "~mods": { "wins": "last", "width": 3 } }, "min_manager": "0.9.5"
+```
+
+`wins` is `"last"` (the default) when the game uses the file whose name comes later, and `"first"` when
+it uses the first it finds. `width` is how many digits a number has, 1 to 6, normally 3. Best only one
+mod says it, the loader that the others `require`. Two mods that say different things can't be on
+together.
+
 ### Naming the game the way we agreed
 
 Every mod for a game must name it the same way, or the manager shows two games. For a Steam game
@@ -243,6 +269,20 @@ A `config` file that was there before the mod stays the player's at every Apply,
 `lines`, `patch`, also other mods') work on it as if the config copy weren't there. What they set is undone
 when they go; what the player wrote stays.
 
+`"order": "~mods"` (since 0.9.5; add `"min_manager": "0.9.5"`) puts the mod's place in the order of that
+name where `{order}` stands in `to`:
+
+```json
+{ "op": "copy", "from": "files/MyMod_P.pak", "to": "{game}/Game/Content/Paks/~mods/{order}_MyMod_P.pak", "order": "~mods" }
+```
+
+The mods that are on and use the same name are counted 001, 002, … The file gets another name when the
+order changes. All files of a mod in one order have the same number. Nothing that is there under such a
+name is replaced: the mod is refused then. It doesn't go with `expect`, nor with `"mode": "config"`,
+which it doesn't need: what the player or the mod changes in such a file stays, also when the mod is
+updated, and goes along to its next number, as do files that no mod brought. When the mod is switched
+off, a changed file is moved to the manager's `set-aside` folder.
+
 What each does when the game, the player or a cloud writes to the same folder, and which to choose then:
 [Files in folders that aren't only yours](PACKAGING.md#files-in-folders-that-arent-only-yours).
 
@@ -369,10 +409,11 @@ or mods, a launcher's arguments, or an ini file that has one key several times.
 - Line ends, encoding and a missing line end after the last line stay as they are. A file with only
   plain letters, or a new one, gets UTF-8 when a line has others.
 
-Any number of mods can add to one file, and never conflict by it. The order is the same on every PC: a
-mod's own lines stay together in the order it lists them; those of a mod it `requires` come before;
-otherwise mods with `"multiplayer": "everyone"` come first, and then the alphabet decides, by the lines
-themselves. They go in after everything else that is done to the file.
+Any number of mods can add to one file, and never conflict by it. The order is the same on every PC with
+the same mods and ranking: a mod's own lines stay together in the order it lists them; those of a mod it
+`requires` come before; then `load_after` and `load_before` count, then the player's ranking, the
+highest last (since 0.9.5). Where none of them says anything, mods with `"multiplayer": "everyone"` come
+first, and then the alphabet decides, by the lines themselves. They go in after everything else that is done to the file.
 
 "All off" takes out the lines that weren't there before, and a file that has nothing else in it. When
 only `lines` and `ini` steps change a file, the game and the player may change it, too: lines they
@@ -553,7 +594,9 @@ is written as `1`/`0` unless `true`/`false` say otherwise.
 `"section": "Hotkeys"` on a setting puts it under that heading on the mod's settings page; settings
 with the same section stand together.
 
-A `key` is a keyboard key. The player picks it by pressing it and only ever sees its name. It is
+A `key` is a keyboard key. The player picks it by pressing it and only ever sees its name. Shift, Ctrl and
+Alt can be picked by themselves (since 0.9.5: codes 16, 17 and 18, `"default": "Alt"`), for a mod that
+wants "hold this and click"; a combination of keys is not one setting. It is
 written as the Windows key code (`119` for F8), which is what most mods for Windows games read;
 `"write": "name"` writes `F8` instead. The default can be given either way. For a mod with `"multiplayer":
 "everyone"`, values that differ from the defaults count in the multiplayer fingerprint.
@@ -573,6 +616,19 @@ game's page, in `status`, in the copied mod list and after "All off", which then
 normal game. They are never moved or deleted, and don't count in a fingerprint. An entry is a folder, or
 `{ "in": folder, "only": ["*.dll"] }` to count only files with such names: leave out what the loader
 writes itself (settings, logs, caches). It isn't part of the build id. An older manager ignores it.
+
+## What ordinary zips for this game look like: `imports`
+
+Optional, for a loader mod, since 0.9.5; older managers ignore it. A list of
+`{ kind, community?, when_has?, stands_for?, rules, ignore? }`. `kind`: up to 32 of `a-z 0-9 _ -`, not
+`mirror` or `into`. A rule: `{ from, to, mode? }`; `from` is a pattern or a list of them, `to` a folder
+that may contain `{name}`, `mode` as for `copy`. Patterns count from the zip's top: `*` is any text in a
+name, `**` only as the first or last part; what a last `**` stands for is kept below `to`, folders before
+the last part are not. An entry with a mistake is ignored in a finished package and refused by `pack`.
+The guide has an example: [PACKAGING.md](PACKAGING.md#letting-players-import-ordinary-zips-for-your-game).
+
+`imported` is written by the manager into packages it made from a zip: `file`, `from_sha256`, `rule`. It
+isn't part of the build id. Ids that begin with `imported.` are the manager's to give.
 
 ## Documents
 

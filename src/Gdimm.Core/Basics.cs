@@ -229,11 +229,11 @@ public static class CanonicalJson
 
 public static class AtomicFile
 {
-    /// <summary>The file is either the old one or the complete new one, never half written.</summary>
+    /// <summary>The file is either the old one or the complete new one, never half written. A link that stands there is replaced, and not followed.</summary>
     public static void WriteAllBytes(string path, byte[] data)
     {
         var tmp = path + ".gdimm-new";
-        using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+        using (var f = SafeFile.Create(tmp))
         {
             f.Write(data);
             f.Flush(true);
@@ -245,26 +245,47 @@ public static class AtomicFile
 
     public static void WriteAllText(string path, string text) => WriteAllBytes(path, new UTF8Encoding(false).GetBytes(text));
 
-    /// <summary>Windows neither replaces nor deletes a file that is marked read-only.</summary>
+    /// <summary>Windows neither replaces nor deletes a file that is marked read-only. Elsewhere that is the folder's matter, and nothing is done.</summary>
     public static void MakeWritable(string path)
     {
-        if (!File.Exists(path)) return;
+        if (!OperatingSystem.IsWindows() || SafeFile.Look(path) != Thing.File) return;
         var attributes = File.GetAttributes(path);
         if ((attributes & FileAttributes.ReadOnly) != 0) File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
     }
 
-    /// <summary>Deletes a file, also one that is marked read-only.</summary>
+    /// <summary>Deletes a file, also one that is marked read-only. Of a link, the link.</summary>
     public static void Delete(string path)
     {
+        if (SafeFile.Look(path) == Thing.Link)
+        {
+            SafeFile.DeleteLink(path);
+            return;
+        }
         MakeWritable(path);
         File.Delete(path);
     }
 
-    /// <summary>Deletes a folder with all that is in it. The saved originals can be a game's own files by another name, and those of a CD are read-only.</summary>
+    /// <summary>Deletes a folder with all that is in it, and nothing that a link in it leads to. The saved originals can be a game's own files by another name, and those of a CD are read-only.</summary>
     public static void DeleteFolder(string dir)
     {
-        if (OperatingSystem.IsWindows()) foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)) MakeWritable(file);
-        Directory.Delete(dir, recursive: true);
+        if (SafeFile.Look(dir) == Thing.Link)
+        {
+            SafeFile.DeleteLink(dir);
+            return;
+        }
+        // by hand, and links first and by their name: on Windows a junction in it made Directory.Delete empty the folder and then fail
+        // ("Access to the path is denied"), and what a link leads to is nobody's to delete from here
+        foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
+            switch (SafeFile.Look(entry))
+            {
+                case Thing.Link: SafeFile.DeleteLink(entry); break;
+                case Thing.Folder: DeleteFolder(entry); break;
+                default:
+                    MakeWritable(entry);
+                    File.Delete(entry);
+                    break;
+            }
+        Directory.Delete(dir);
     }
 
     /// <summary>Who may read, write and run a file, on Linux and macOS; null on Windows and when there is no such file.</summary>
@@ -273,17 +294,19 @@ public static class AtomicFile
     /// <summary>How a file's permissions are changed. The tests put their own in, for a drive that takes the change and keeps nothing of it.</summary>
     internal static Action<string, UnixFileMode> ChangeMode { get; set; } = RealChangeMode;
 
-    internal static void RealChangeMode(string path, UnixFileMode mode)
-    {
-        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, mode);
-    }
+    internal static void RealChangeMode(string path, UnixFileMode mode) => SafeFile.ChangeMode(path, mode);
 
+    /// <summary>Only for an ordinary file: what a link leads to isn't the manager's to change.</summary>
     public static void SetMode(string path, UnixFileMode? mode)
     {
-        if (OperatingSystem.IsWindows() || mode is not { } wanted || ModeOf(path) == wanted) return;
+        if (OperatingSystem.IsWindows() || mode is not { } wanted || SafeFile.Look(path) != Thing.File || ModeOf(path) == wanted) return;
         try { ChangeMode(path, wanted); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }      // a drive that knows no such thing (a Windows one)
     }
+
+    /// <summary>The same permissions without that to run it: what a file outside the game's folder gets.</summary>
+    public static UnixFileMode? NotRunnable(UnixFileMode? mode) =>
+        mode & (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.OtherRead | UnixFileMode.OtherWrite);
 
     /// <summary>The same permissions, and whoever may read the file may also run it.</summary>
     public static UnixFileMode Runnable(UnixFileMode mode) => mode | (UnixFileMode)(((int)mode & 0b100_100_100) >> 2);
@@ -328,6 +351,14 @@ static class OneDrive
     {
         if (new FileInfo(from) is not { Exists: true, LinkTarget: null }) return false;
         try { return OperatingSystem.IsWindows() ? WindowsMove(Long(from), Long(to), ReplaceExisting) : UnixRename(from, to) == 0; }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return false; }
+    }
+
+    /// <summary>The same for a whole folder, to a name that nothing has. A link isn't moved.</summary>
+    public static bool MoveFolder(string from, string to)
+    {
+        if (SafeFile.Look(from) != Thing.Folder || SafeFile.Look(to) != Thing.Nothing) return false;
+        try { return OperatingSystem.IsWindows() ? WindowsMove(Long(from), Long(to), 0) : UnixRename(from, to) == 0; }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return false; }
     }
 

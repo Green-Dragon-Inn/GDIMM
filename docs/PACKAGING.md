@@ -402,6 +402,12 @@ in, with which settings. Two friends with the same code can have different Works
 files of their own, and a file that stayed because of `config` isn't in the code. If the game needs the
 same items on both sides, say so in the readme.
 
+**If your mod adds a container of its own** (`.scd`, `.pk3`, a `.pak` that is a zip, or EA's `.big`),
+GDIMM looks at the list of what is inside (since 0.9.5). When another mod's container has a file of the
+same name with other contents, the player gets a note that names both mods. Nothing is refused, because
+overriding by name is often meant. A readme or a `modinfo.json` at the top of a container doesn't count.
+Containers with other endings are not looked into.
+
 **If your mod is a loader**, name the folders it loads from in `loads_from`. A plugin that somebody put
 there by hand keeps loading when every mod is off, and two friends with the same code can differ by it.
 The manager then says which files those are.
@@ -553,6 +559,25 @@ a file version that goes up.
 `gdimm-cli on` switches on what a mod needs, as the window does; it goes off again with the last mod
 that needed it.
 
+## When the game goes by an order
+
+Many games load every file in a folder by the alphabet, and of two that change the same thing one wins.
+Don't name your file `zzz_MyMod`: let GDIMM number it (since 0.9.5). For an Unreal game:
+
+```json
+"load_after": ["big.overhaul"], "min_manager": "0.9.5",
+"install": [
+  { "op": "copy", "from": "files/MyMod_P.pak", "to": "{game}/Game/Content/Paks/~mods/{order}_MyMod_P.pak", "order": "~mods" }
+]
+```
+
+For a mod with .utoc and .ucas, write one step for each, with the same `order`. Name the order after the
+folder, and use the name that the game's other mods use: two names are two orders that know nothing of
+each other. A mod without a number stands where its own name puts it. If the game uses the *first* file,
+the loader says `"orders": { "NAME": { "wins": "first" } }` and the others `require` the loader. Test
+which one wins in your game. `gdimm-cli order GAME` shows the order and why;
+`gdimm-cli rank GAME ID over ID` changes what the mods leave open.
+
 ## The mod needs the game started in a certain way
 
 Don't tell players to paste launch options. Say it in the mod, and GDIMM's Play does it.
@@ -582,6 +607,39 @@ The script must begin with `#!` and start what it is given (`exec "$@"`), as the
 `%command%` do. For the Windows version under Proton use `dll-override` instead. Try it with
 `gdimm-cli play GAME --dry-run`, which shows what would be started. Say in the description that the mod
 loads only when the game is started from GDIMM.
+
+## Letting players import ordinary zips for your game
+
+Most mods in the world are plain zips. If your mod is a loader, you can say how zips made for it are
+laid out, and players can then drop them on the window (since 0.9.5). Add an `imports` block. It changes
+nothing about your own mod and needs no `min_manager`: managers before 0.9.5 pass it over.
+
+```json
+"imports": [ {
+  "kind": "bepinex",
+  "community": "valheim",
+  "when_has": ["**/*.dll"],
+  "stands_for": ["denikson-BepInExPack_Valheim", "BepInEx-BepInExPack*"],
+  "rules": [
+    { "from": ["BepInEx/plugins/**", "plugins/**"],   "to": "{game}/BepInEx/plugins/{name}" },
+    { "from": ["BepInEx/patchers/**", "patchers/**"], "to": "{game}/BepInEx/patchers/{name}" },
+    { "from": ["BepInEx/core/**", "core/**"],         "to": "{game}/BepInEx/core/{name}" },
+    { "from": ["BepInEx/monomod/**", "monomod/**", "**/*.mm.dll"], "to": "{game}/BepInEx/monomod/{name}" },
+    { "from": ["BepInEx/config/**", "config/**"],     "to": "{game}/BepInEx/config", "mode": "config" },
+    { "from": "**/*", "to": "{game}/BepInEx/plugins/{name}" }
+  ],
+  "ignore": ["manifest.json", "icon.png", "README.md", "CHANGELOG.md", "LICENSE*"]
+} ]
+```
+
+The first rule that fits a file decides. `to` is a folder, and `{name}` in it is the imported mod's own
+name, so that two mods never meet. Put `"mode": "config"` on settings. A pattern counts from the zip's
+top: `*.dll` is the top only, `**/*.dll` any folder. In `stands_for`, name the Thunderstore packages your
+mod is there instead of: a zip that needs one of them then needs yours. `community` is the game's name in
+Thunderstore's addresses. Try it with `gdimm-cli import SOME.zip --game GAME --dry-run`. Ids that begin
+with `imported.` are for imports; `pack` refuses them, and so does adding, unless the file is what
+importing makes. A mod can have up to 16 blocks, 64 rules in a block, 64 patterns in a list and 256
+patterns in all.
 
 ## A pack: one mod that switches on a set
 

@@ -677,7 +677,7 @@ public class BlindTests
             Assert.Null(game.RootDir(platform == "linux" ? "documents" : "config", out _));      // what a game has no such folder for, it hasn't here either
             foreach (var on in new[] { true, false })
             {
-                var state = GameState.Load(game, sb.Manager.Hashes);
+                var state = GameState.Load(game, sb.Manager.Hashes, new RecordKey("a test's"));
                 var plan = Planner.Build(game, state, on ? [EnabledMod.Of(package, null)] : [], sb.Manager.Hashes, Path.Combine(sb.Root, "aside"), null);
                 Assert.Equal(roots.Length, plan.Changes.Count);
                 Applier.Execute(plan, state, sb.Manager.Hashes);

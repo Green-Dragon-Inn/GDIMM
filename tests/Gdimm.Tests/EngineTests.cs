@@ -516,6 +516,7 @@ public class EngineTests
         // as if the power went after engine.dll was put back but before the record was saved:
         // the journal says "engine.dll: about to become the original again", the record still says "modded"
         File.WriteAllText(GameState.JournalFile(ctx), $$"""{"key":"game:engine.dll","entry":null}""" + "\n");
+        sb.MarkRecord();
         File.Copy(GameState.BackupFile(ctx, entry.Original!.Sha256), sb.PathOf("engine.dll"), overwrite: true);
 
         sb.Restart();

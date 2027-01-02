@@ -13,16 +13,20 @@ static class KnownKeys
     /// <summary>The keys of each kind of object. A new key goes into its line here, and is read in Manifest.cs.</summary>
     static readonly Dictionary<string, string> Of = new(StringComparer.Ordinal)
     {
-        ["a mod.json"] = "format id name version authors description changes homepage after_install game multiplayer requires requires_plugins conflicts overrides min_manager made_for loads_from settings install docs updates build",
+        ["a mod.json"] = "format id name version authors description changes homepage after_install game multiplayer requires requires_plugins conflicts overrides load_after load_before orders min_manager made_for loads_from imports settings install docs updates build imported",
         ["a plugin.json"] = "format id name version authors description homepage game assembly type min_manager updates build",
         ["the build note"] = "commit dirty",      // written by "pack"
         ["the game"] = "steam_appid id name probe tested_builds icon banner look_in",
         ["an entry of requires"] = "id version",
         ["an entry of loads_from"] = "in only",
+        ["an entry of imports"] = "kind community when_has stands_for rules ignore",
+        ["a rule for imports"] = "from to mode",
+        ["the import note"] = "file from_sha256 rule",      // written by importing a zip
+        ["an entry of orders"] = "wins width",
         ["a document"] = "title file",
         ["a setting"] = "id label type default min max choices note true false write section personal",
         ["a choice"] = "value label",
-        ["a copy step"] = "op when from to mode executable expect",
+        ["a copy step"] = "op when from to mode executable expect order",
         ["a remove step"] = "op when file expect",
         ["a patch step"] = "op when file expect bytes find",
         ["an entry of bytes"] = "offset old new name",
@@ -37,6 +41,8 @@ static class KnownKeys
         ["a dll-override step"] = "op when dlls",
         ["a launch step"] = "op when args through program env",
     };
+
+    internal static bool InMod(string key) => Of["a mod.json"].Split(' ').Contains(key);
 
     /// <summary>Values of the wrong kind that reading passes over in silence, as if the key weren't there.</summary>
     static string? WrongKind(string what, string key, JsonNode value) => (what, key) switch
@@ -78,6 +84,11 @@ static class KnownKeys
         Each(root["requires"], "an entry of requires", "requires");
         Each(root["requires_plugins"], "an entry of requires", "requires_plugins");
         Each(root["loads_from"], "an entry of loads_from", "loads_from");
+        Each(root["imports"], "an entry of imports", "imports");
+        if (root["imports"] is JsonArray imports)
+            for (var i = 0; i < imports.Count; i++) Each((imports[i] as JsonObject)?["rules"], "a rule for imports", $"imports[{i}].rules");
+        Look(root["imported"], "the import note", "imported.");
+        foreach (var (name, rules) in root["orders"] as JsonObject ?? []) Look(rules, "an entry of orders", $"orders.{name}.");
         Each(root["docs"], "a document", "docs");
         Each(root["settings"], "a setting", "settings");
         if (root["settings"] is JsonArray settings)

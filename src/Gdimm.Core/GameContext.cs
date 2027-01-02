@@ -24,6 +24,12 @@ public sealed class GameContext
         BuildId = buildId;
     }
 
+    /// <summary>Folders that a root stands for here whatever the PC says now: where they were when the mods went in.</summary>
+    IReadOnlyDictionary<string, string> _placed = new Dictionary<string, string>();
+
+    /// <summary>The same game with some of its roots somewhere else.</summary>
+    internal GameContext With(IReadOnlyDictionary<string, string> placed) => new(Game, GameDir, Platform, PrefixDir, BuildId) { UpdatedAt = UpdatedAt, _placed = placed };
+
     /// <summary>The probe file found in the folder (in the spelling it has there), or null when this isn't the game.</summary>
     public static string? MatchProbe(GameRef game, string dir)
     {
@@ -146,6 +152,7 @@ public sealed class GameContext
     {
         whyNot = "";
         if (root == "game") return GameDir;
+        if (_placed.TryGetValue(root, out var placed)) return placed;
         switch (Platform)
         {
             case "windows":
@@ -298,10 +305,12 @@ public sealed class GameContext
                 var hit = Inside(argv[0]) ? argv[0] : argv.FirstOrDefault(a => a.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && Inside(a));
                 if (hit is null)
                 {
-                    // Wine with another drive letter for the library: the exe's name, with the game's folder somewhere on the line
+                    // Wine with another drive letter for the library: the exe's name, with the game's folder somewhere on the line. That alone
+                    // is also true of ANOTHER copy of the game in a folder of the same name (C:\BFME2 in another prefix), which then kept
+                    // this one from being changed: so the program file that the process really has open decides
                     var name = argv[0].Replace('\\', '/').Split('/')[^1];
                     if (exeNames.Any(n => n.Equals(name, StringComparison.OrdinalIgnoreCase)) &&
-                        string.Join(' ', argv).Contains(Path.GetFileName(GameDir), StringComparison.OrdinalIgnoreCase)) hit = argv[0];
+                        string.Join(' ', argv).Contains(Path.GetFileName(GameDir), StringComparison.OrdinalIgnoreCase)) hit = WindowsProgram(dir, argv[0], real);
                 }
                 if (hit is null && program is not null && IsWine(program)) hit = WindowsProgram(dir, argv[0], real);
                 if (hit is not null) found.Add(hit.Replace('\\', '/').Split('/')[^1]);

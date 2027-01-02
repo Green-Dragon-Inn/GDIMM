@@ -254,13 +254,13 @@ public static partial class Revert
         var now = DateTime.Now;
         string folder;
         do folder = RealDir(ctx) + Mark + now.ToString("yyyy-MM-dd HH.mm.ss") + ")";
-        while (Directory.Exists(folder) && (now = now.AddSeconds(1)) > DateTime.MinValue);
+        while (SafeFile.Look(folder) != Thing.Nothing && (now = now.AddSeconds(1)) > DateTime.MinValue);
         Directory.CreateDirectory(folder);
-        File.WriteAllText(Path.Combine(folder, Record), new JsonObject
+        SafeFile.WriteText(Path.Combine(folder, Record), new JsonObject
         {
             ["format"] = 1, ["manager"] = ManagerInfo.Version, ["game"] = ctx.Game.Key, ["build_id"] = ctx.BuildId, ["date"] = now.ToString("yyyy-MM-dd HH:mm:ss"),
         }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        File.WriteAllText(Path.Combine(folder, "READ ME.txt"), $"""
+        SafeFile.WriteText(Path.Combine(folder, "READ ME.txt"), $"""
             GDIMM took these files out of the folder of {ctx.Game.Name}, because Steam didn't install them.
 
             "{MovedDir}" has them in the same folders they were in. "{ChangedDir}" has copies of the game's own files that
@@ -317,7 +317,8 @@ public static partial class Revert
                 progress?.Invoke($"{++step}/{scan.Changed.Count}  {file.Rel}");
                 var copy = At(Path.Combine(folder, ChangedDir), file.Rel);
                 Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
-                File.Copy(At(ctx.GameDir, file.Rel), copy, overwrite: true);
+                if (SafeFile.Look(At(ctx.GameDir, file.Rel)) != Thing.File) continue;      // a link since it was looked at: what it leads to isn't the game's
+                SafeFile.Copy(At(ctx.GameDir, file.Rel), copy);
             }
             return folder;
         }
@@ -341,7 +342,7 @@ public static partial class Revert
         {
             var dir = RealDir(ctx);
             return [.. new DirectoryInfo(Path.GetDirectoryName(dir)!).EnumerateDirectories()
-                .Where(d => d.Name.StartsWith(Path.GetFileName(dir) + Mark, StringComparison.OrdinalIgnoreCase) && File.Exists(Path.Combine(d.FullName, Record)))
+                .Where(d => d.Name.StartsWith(Path.GetFileName(dir) + Mark, StringComparison.OrdinalIgnoreCase) && SafeFile.Look(d.FullName) == Thing.Folder && SafeFile.Look(Path.Combine(d.FullName, Record)) == Thing.File)
                 .Select(d => d.FullName).OrderDescending(StringComparer.Ordinal)];
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
@@ -353,6 +354,9 @@ public static partial class Revert
     {
         if (!Earlier(ctx).Contains(folder)) throw new GdimmException($"{folder} isn't a folder that GDIMM moved files of {ctx.Game.Name} to.");
         var (back, stayed) = (0, 0);
+        // such a folder can have come with the game's from somebody else, and the game's can have a link in it that leads out
+        var behind = new Records.Behind(ctx);
+        bool Stays(string rel) => behind.LeadsTo(rel) is not null || rel.Split('/')[0].Equals(".gdimm", StringComparison.OrdinalIgnoreCase);
         try
         {
             var sameBuild = (JsonNode.Parse(File.ReadAllText(Path.Combine(folder, Record))) as JsonObject)?["build_id"]?.GetValue<string>() == ctx.BuildId;
@@ -360,7 +364,7 @@ public static partial class Revert
             foreach (var file in Directory.Exists(moved) ? Walk(moved).ToList() : [])
             {
                 var to = At(ctx.GameDir, file.Rel);
-                if (File.Exists(to) || Directory.Exists(to)) stayed++;
+                if (SafeFile.Look(to) != Thing.Nothing || Stays(file.Rel)) stayed++;
                 else
                 {
                     Move(At(moved, file.Rel), to);
@@ -371,12 +375,12 @@ public static partial class Revert
             foreach (var file in Directory.Exists(changed) ? Walk(changed).ToList() : [])
             {
                 // a changed file of another version of the game would break this one
-                if (!sameBuild) stayed++;
+                if (!sameBuild || file.Link || Stays(file.Rel)) stayed++;
                 else
                 {
                     var to = At(ctx.GameDir, file.Rel);
-                    AtomicFile.MakeWritable(to);
-                    File.Move(At(changed, file.Rel), to, overwrite: true);
+                    Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                    SafeFile.MoveOver(At(changed, file.Rel), to);
                     back++;
                 }
             }
@@ -384,7 +388,7 @@ public static partial class Revert
             {
                 DeleteEmpty(moved);
                 DeleteEmpty(changed);
-                foreach (var own in new[] { Record, "READ ME.txt" }) File.Delete(Path.Combine(folder, own));
+                foreach (var own in new[] { Record, "READ ME.txt" }) SafeFile.Clear(Path.Combine(folder, own));
                 if (!Directory.EnumerateFileSystemEntries(folder).Any()) Directory.Delete(folder);
             }
         }

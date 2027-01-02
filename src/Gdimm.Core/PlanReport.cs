@@ -10,6 +10,7 @@ public static class PlanReport
 {
     static (string Title, string What, string Fix) About(ProblemKind kind, bool steam) => kind switch
     {
+        ProblemKind.Record => ("A record of mods that you have to decide on", "", ""),
         ProblemKind.UnexpectedFiles => ("Unexpected files in the game folder",
             "These files weren't put there by GDIMM. Another mod manager or an earlier install by hand may have done it. GDIMM doesn't write over them, so nothing was changed.",
             "Take that mod out the way it was put in" + (steam ? ", or use \"Revert to the original game\" in GDIMM." : ".")),

@@ -16,7 +16,7 @@ public partial class MainWindow
         var page = new StackPanel();
         page.Children.Add(PageHead("Library",
             [
-                Ui.Btn("Add mod", "add", click: async () => await PickFiles(), tip: "A .gdimod or .gdiplugin file, or a zip of them. Dropping it on the window works too."),
+                Ui.Btn("Add mod", "add", click: async () => await PickFiles(), tip: "A .gdimod or .gdiplugin file, or a .zip. Dropping it on the window works too."),
                 Ui.Btn("Refresh games", "refresh", click: () =>
                 {
                     _manager.Refresh();
@@ -105,12 +105,14 @@ public partial class MainWindow
         var key = game.Game.Key;
         var mods = _manager.Mods(game);
         Plan? plan = null;
+        RecordClaims? record = null;
         IReadOnlyList<AppliedMod> applied = [];
         if (game.Context is not null)
         {
             try
             {
-                plan = key == _gameKey ? _plan : _manager.Plan(game);
+                record = key == _gameKey ? _record : _manager.RecordToDecide(game);
+                plan = record is not null ? null : key == _gameKey ? _plan : _manager.Plan(game);
                 if (plan is not null) _manager.NoteUpdate(plan);
                 applied = _manager.State(game.Context).Applied;
             }
@@ -137,6 +139,7 @@ public partial class MainWindow
         void Pill(Border pill) => pills.Children.Add(pill.Margin(0, 0, 5, 0));
         var updates = _downloads.Count(d => d.Item is { } a && a.GameKey == key && d.State != "failed");
         if (game.Context is null) Pill(Ui.Pill("Not found on this PC", "crit", "warn", game.WhyNot));
+        else if (record is not null) Pill(Ui.Pill("Needs a decision", "warn", "info", record.Message));
         else if (plan is not { CanApply: true }) Pill(Ui.Pill("Needs attention", "warn", "warn", plan is null ? "“Manage mods” says what is wrong" : PlanReport.Brief(plan)));
         else if (plan is { NothingToDo: false }) Pill(Ui.Pill("Changes not applied", "warn", "info"));
         if (plan is { Held.Count: > 0 and var held }) Pill(Ui.Pill($"{held} mod{(held == 1 ? "" : "s")} held", "warn", "warn", "A game update changed files that mods replace. “Manage mods” says more"));
@@ -145,7 +148,8 @@ public partial class MainWindow
         if (pills.Children.Count == 0) Pill(Ui.Pill("All good", "ok", "check"));
         body.Children.Add(pills);
 
-        if (game.Context is not null) body.Children.Add(Fingerprints(applied, "cap"));
+        if (game.Context is not null && record is null) body.Children.Add(Fingerprints(applied, "cap"));
+        else if (record is not null) body.Children.Add(Ui.Text(record.Changed ? "The record of mods in its folder was changed. “Manage mods” asks what to do with it." : record.CanUse ? "Its folder has a record of mods from another GDIMM. “Manage mods” asks what to do with it." : "The record of mods in its folder can't be used. “Manage mods” says more.", "cap"));
         if (_adv)
         {
             // where the game is and which build: a line each, that never wraps. The whole of it is in the tip
@@ -218,7 +222,12 @@ public partial class MainWindow
             Item("Copy mod list", "copy", async () =>
             {
                 if (Clipboard is null) return;
-                await Clipboard.SetTextAsync(_manager.Report(game));
+                try { await Clipboard.SetTextAsync(_manager.Report(game)); }
+                catch (GdimmException e)
+                {
+                    Say(e.Message);
+                    return;
+                }
                 Say("Copied the list of mods in the game. A friend can paste it next to their fingerprint and sees what differs.");
             });
             if (onPage)

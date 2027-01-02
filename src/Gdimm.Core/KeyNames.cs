@@ -11,6 +11,9 @@ public static class KeyNames
     {
         var names = new Dictionary<int, string>
         {
+            // a modifier can be a key of its own: "hold Alt and click". 16 to 18 are either side's, which is what games ask for
+            [16] = "Shift", [17] = "Ctrl", [18] = "Alt", [91] = "Win",
+            [160] = "LeftShift", [161] = "RightShift", [162] = "LeftCtrl", [163] = "RightCtrl", [164] = "LeftAlt", [165] = "RightAlt",
             [8] = "Backspace", [9] = "Tab", [13] = "Enter", [19] = "Pause", [20] = "CapsLock", [27] = "Escape", [32] = "Space",
             [33] = "PageUp", [34] = "PageDown", [35] = "End", [36] = "Home", [37] = "Left", [38] = "Up", [39] = "Right", [40] = "Down",
             [44] = "PrintScreen", [45] = "Insert", [46] = "Delete",
